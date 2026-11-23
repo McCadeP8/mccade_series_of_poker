@@ -1,0 +1,41 @@
+{
+  "name": "mccade-series-of-poker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "play": "tsx src/cli/play.ts",
+    "skill-matches": "tsx src/cli/skillMatches.ts",
+    "skill-peaks": "tsx src/cli/skillPeaks.ts",
+    "make-players": "tsx src/cli/makePlayers.ts",
+    "sng-sim": "tsx src/cli/sitAndGoSim.ts",
+    "mtt-sim": "tsx src/cli/mttSim.ts",
+    "big-sim": "tsx src/cli/bigSim.ts",
+    "reentry-sim": "tsx src/cli/reEntrySim.ts",
+    "reentry-odds": "tsx src/cli/reEntryOdds.ts",
+    "event-sim": "tsx src/cli/eventSim.ts",
+    "bust-sim": "tsx src/cli/bustSim.ts",
+    "band-matches": "tsx src/cli/bandMatches.ts",
+    "deep-peaks": "tsx src/cli/deepPeaks.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "flag-icons": "^7.2.3",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.0"
+  }
+}

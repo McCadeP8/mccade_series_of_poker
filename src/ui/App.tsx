@@ -1,0 +1,1822 @@
+import eventsCsv from "../../data/events/events.csv?raw";
+import structuresCsv from "../../data/events/structures.csv?raw";
+import { eventOptions as libraryEventOptions, readLibrary } from "../events/library";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { botView } from "../bots/botInput";
+import { chooseSkilledAction } from "../bots/skilledBot";
+import { loadPlayerPool } from "../players/pool";
+import { drawField, fieldToughness, QUALITIES, type Quality } from "../players/field";
+import type { Player } from "../players/createPlayer";
+import { countryCode } from "../players/names";
+import { PlayerCard, STATS } from "./PlayerCard";
+import { FinishScreen } from "./FinishScreen";
+import { Structure } from "./Structure";
+import { setSoundOn, sound, unlockOnGesture } from "./sound";
+import { thinkTime, tempoFor } from "../bots/thinkTime";
+import { bankAfter, formatBank, TIME_BANK_MS, TURN_DELAY_MS, turnClock } from "../game/clock";
+import { HandViewer } from "./HandViewer";
+import { Leaderboard, type LeaderRow } from "./Leaderboard";
+import { summarize } from "../bots/skillStats";
+import { StatTracker } from "../bots/skillStats";
+import { legalActions, potTotal, type Action, type ActionRecord, type LegalActions } from "../engine/betting";
+import type { Card } from "../engine/cards";
+import { combineLogs, positionNames } from "../engine/handLog";
+import { icmEquities } from "../engine/icm";
+import { bestFive, describeHand } from "../engine/handRank";
+import { createRng, randomSeed } from "../engine/rng";
+import { chipsFor, chipsForStack, chipsInBb, money } from "./chips";
+import { pointOnTable, seatAngle, tableGeometry, tableInsets } from "./tableGeometry";
+import {
+  currentLevel,
+  handsLeftAtLevel,
+  levelTimeLeft,
+  handOverhead,
+  isSessionOver,
+  nextLevel,
+  placeOf,
+  prizeFor,
+  seatsWithChips,
+  tableSeatToAct,
+  type Session,
+} from "../game/session";
+import {
+  actAt,
+  activeTables,
+  canDeal,
+  dealAt,
+  BIG_EVENT,
+  EIGHTEEN_PLAYER,
+  LATE_REG_EVENT,
+  totalEntries,
+  type TournamentOptions,
+  icmStacks,
+  newTournament,
+  clockText,
+  playerToAct,
+  playersLeft as playersLeftIn,
+  tableOf,
+  tableView,
+  latestEntry,
+  hasDays,
+  parseDays,
+  splitFlights,
+  flightLetter,
+  canReEnter,
+  entriesOf,
+  reEnter,
+  tourInfo,
+  type TourEvent,
+  type Tournament,
+} from "../game/tournament";
+import { trackFromLog } from "../bots/skillStats";
+import { rushed, type FieldInit, type Progress } from "../game/offscreen";
+import { tourRunner } from "../game/tourRunner";
+import type { HandLog } from "../engine/handLog";
+
+/** You, as a person: every entry of yours has this `person` (your first entry is player 0). */
+const HERO_PERSON = 0;
+/** You. */
+const HERO_PROFILE = { name: "McCade Pearson", country: "United States" };
+
+/** Your plate's colours: the table's blues. */
+const HERO_COLORS = { main: "#12306e", accent: "#6fa6ee" };
+
+/**
+ * Display options, remembered between visits:
+ * See Skill - click an opponent to see their skills (on for now, for testing).
+ * See Stats - click any player, you included, to see their stats in this tournament.
+ * Chip Mode - chips on the table with no amount labels; off shows amounts instead of chips.
+ * BB Mode - every amount in big blinds (to one decimal), and bets are entered in big blinds.
+ * 4-Color - a four-colour deck: spades black, hearts red, diamonds blue, clubs green.
+ */
+type OptionName = "seeSkill" | "seeStats" | "chipMode" | "bbMode" | "fourColor" | "sound" | "fastBots";
+const OPTION_DEFAULTS: Record<OptionName, boolean> = { seeSkill: true, seeStats: true, chipMode: false, bbMode: false, fourColor: false, sound: true, fastBots: true };
+function readOption(name: OptionName): boolean {
+  try {
+    const saved = localStorage.getItem(name);
+    return saved === null ? OPTION_DEFAULTS[name] : saved === "on";
+  } catch {
+    return OPTION_DEFAULTS[name];
+  }
+}
+function saveOption(name: OptionName, on: boolean): void {
+  try {
+    localStorage.setItem(name, on ? "on" : "off");
+  } catch {
+    // Not saved; it still applies for this visit.
+  }
+}
+/** Bots act on screen this fast (ms, from-to); their full think time is still charged to the clocks. */
+const BOT_SHOWN_MS = [250, 750] as const;
+/** Bet size buttons, as shares of the pot (a third is a true third). */
+const POT_PRESETS: [string, number][] = [["25%", 0.25], ["33%", 1 / 3], ["50%", 0.5], ["75%", 0.75], ["100%", 1]];
+/** All-in runout pacing, in milliseconds. */
+const RUNOUT = { allInPause: 5000, betweenFlopCards: 1000, beforeTurn: 5000, beforeRiver: 8000, afterRiver: 1500 };
+const BOARD_CARDS = { preflop: 0, flop: 3, turn: 4, river: 5 } as const;
+/** Dealing: the gap between cards going out, in ms. */
+const DEAL_STEP = 150;
+/** Board cards: the burn goes first, then each card this long after the last. */
+const BURN_LEAD = 350;
+const BOARD_STEP = 260;
+/** How long the pot takes to be pushed to the winner. */
+const AWARD_DELAY = 350;
+
+/** How long a finished hand stays on screen before the next is dealt. */
+const NEXT_HAND_DELAY = 2500;
+
+/**
+ * How amounts read. BB Mode: big blinds to one decimal ("12.5 BB"). Otherwise
+ * Chip Mode shows chip counts ("1,500") and the default shows money ("$1,500").
+ * Set by the game on each render.
+ */
+let chipMode = false;
+let bbMode = false;
+let currentBb = 10;
+const inBb = (amount: number, bb = currentBb) => `${Number((amount / bb).toFixed(1)).toLocaleString("en-US")} BB`;
+const chips = (amount: number) => (bbMode ? inBb(amount) : chipMode ? amount.toLocaleString("en-US") : money(amount));
+
+const CHIP_NAMES: Record<string, string> = { darkgreen: "dark green" };
+
+/**
+ * An amount drawn as chips: one chip per colour, with the number on it saying
+ * how many of that chip there are. A red chip marked 10 is ten $5 chips.
+ */
+function ChipStack({ amount, asStack }: { amount: number; asStack?: boolean }) {
+  // Chip Mode off: no chips anywhere, just the dollar amount.
+  if (!chipMode) return amount > 0 ? <span className={`amount-tag${asStack ? " amount-stack" : ""}`}>{chips(amount)}</span> : null;
+  // In BB Mode each chip counts big blinds: 100 BB is four green (25 BB) chips.
+  const piles = bbMode ? chipsInBb(amount / currentBb, asStack) : asStack ? chipsForStack(amount) : chipsFor(amount);
+  if (piles.length === 0) return null;
+  const spoken = piles.map((pile) => `${pile.count} ${CHIP_NAMES[pile.color] ?? pile.color}`).join(", ");
+  return (
+    <span className="chip-stack" role="img" aria-label={`Chips: ${spoken}`}>
+      {piles.map((pile) => (
+        <span
+          key={pile.color}
+          className={`chip chip-${pile.color}${pile.count > 99 ? " chip-many" : ""}`}
+          data-value={bbMode ? `${Number((pile.count * pile.value).toFixed(1))} BB` : chips(pile.count * pile.value)}
+        >
+          {pile.count}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+interface LogLine {
+  key: string;
+  text: string;
+  kind?: "hand" | "street" | "win";
+  /** How long the turn took, e.g. "4.2s". */
+  took?: string;
+  /** On a hand heading: which hand, to open it in the viewer. */
+  hand?: number;
+}
+
+const cardText = (card: Card) => `${RANK_LABEL[card.rank] ?? card.rank}${SUIT_SYMBOL[card.suit]}`;
+
+/** The log lines for the session's current hand, headed "Hand N". */
+function handLogLines(session: Session, withResult = true): LogLine[] {
+  const hand = session.hand;
+  if (!hand) return [];
+  const n = session.handNumber;
+  // "Hand 1.14 · 0:42:10–0:43:55": table 1's 14th hand, dealt and ended on the tournament clock.
+  const times = session.handStartMs !== undefined ? ` · ${clockText(session.handStartMs)}${session.result ? `–${clockText(session.clockMs)}` : ""}` : "";
+  const lines: LogLine[] = [{ key: `h${n}`, text: `Hand ${session.handLabel ?? n}${times}`, kind: "hand", hand: n }];
+  const positions = positionNames(hand.betting.players.length, hand.betting.button);
+  const nameOf = (seat: number) => session.players[session.seats[seat]!]!.name;
+  const who = (seat: number) => `${positions[seat]} ${nameOf(seat)}`;
+  let street = "";
+  hand.betting.log.forEach((record, index) => {
+    if (record.street !== street) {
+      street = record.street;
+      lines.push({ key: `${n}s${index}`, text: street[0]!.toUpperCase() + street.slice(1), kind: "street" });
+    }
+    const took = session.turnMs[index];
+    lines.push({ key: `${n}a${index}`, text: `${who(record.seat)}: ${actionText(record)}`, took: took ? `${(took / 1000).toFixed(1)}s` : undefined });
+  });
+  const result = withResult ? session.result : null;
+  if (result) {
+    // The board as it ran out, when the hand got that far.
+    if (hand.board.length > 0) lines.push({ key: `${n}b`, text: `Board: ${hand.board.map(cardText).join(" ")}` });
+    lines.push({ key: `${n}r`, text: "Result", kind: "street" });
+    // At a showdown, lay the hands out: each player's best five cards, winners first.
+    if (hand.betting.status === "showdown" && hand.board.length === 5) {
+      const winning = new Set(result.pots.flatMap((pot) => pot.winners));
+      const shown = hand.betting.players
+        .map((p, seat) => ({ seat, rank: result.ranks[seat] }))
+        .filter((x) => !hand.betting.players[x.seat]!.folded && x.rank)
+        .sort((x, y) => Number(winning.has(y.seat)) - Number(winning.has(x.seat)) || y.rank!.score - x.rank!.score);
+      shown.forEach(({ seat, rank }, i) => {
+        const five = bestFive([...hand.holeCards[seat]!, ...hand.board]).map(cardText).join(" ");
+        const verb = winning.has(seat) ? "won with" : i > 0 && winning.size > 0 ? "over" : "showed";
+        const text = winning.has(seat) ? `${who(seat)} won with ${five} (${describeHand(rank!)})` : `${verb} ${who(seat)} ${five} (${describeHand(rank!)})`;
+        lines.push({ key: `${n}sd${seat}`, text, kind: winning.has(seat) ? "win" : undefined });
+      });
+    }
+    result.pots.forEach((pot, index) => {
+      const names = pot.winners.map(nameOf).join(" and ");
+      const label = index === 0 ? "Main pot" : `Side pot ${index}`;
+      const verb = pot.winners.length > 1 ? "split by" : "won by";
+      lines.push({ key: `${n}p${index}`, text: `${label} ${chips(pot.amount)} ${verb} ${names}` });
+    });
+    result.refunds.forEach((amount, seat) => {
+      if (amount > 0) lines.push({ key: `${n}u${seat}`, text: `${chips(amount)} uncalled returned to ${nameOf(seat)}` });
+    });
+  }
+  return lines;
+}
+
+/** The size of an element, kept up to date as the window changes. */
+function useElementSize<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const measure = () => setSize({ width: element.clientWidth, height: element.clientHeight });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, size] as const;
+}
+
+const at = (point: { x: number; y: number }) => ({ left: point.x, top: point.y });
+
+/** Prize money in buy-in units: 1 -> "1 unit", 5.5 -> "5.5 units". */
+/** Money: dollars for an event from the library (it has a real buy-in), units for the test events. */
+const units = (amount: number) =>
+  LIBRARY_EVENT ? `$${Math.round(amount).toLocaleString("en-US")}` : `${Number(amount.toFixed(2))} ${amount === 1 ? "unit" : "units"}`;
+
+/** Each player's time bank at the start: 10 minutes, or `?bank=<seconds>` in the address (for testing). */
+function startingBank(): number {
+  const seconds = Number(new URLSearchParams(window.location.search).get("bank"));
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : TIME_BANK_MS;
+}
+
+/** 1 -> "1st", 2 -> "2nd", 3 -> "3rd", 4 -> "4th". */
+function ordinal(place: number): string {
+  const suffix = place % 100 >= 11 && place % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][place % 10] ?? "th");
+  return `${place}${suffix}`;
+}
+
+/**
+ * The event: 8 players start, more register through the first two levels (see
+ * `LATE_REG_EVENT`). ?field=10 to 18 in the address instead plays a fixed field
+ * with no late registration (for testing the final table quickly).
+ */
+const FIXED_FIELD = (() => {
+  const n = Number(new URLSearchParams(window.location.search).get("field"));
+  return Number.isInteger(n) && n >= 10 && n <= 18 ? n : null;
+})();
+/** ?event=1000 plays the big event: 200 at the start, about 1,000 by the end of late registration. */
+const BIG = new URLSearchParams(window.location.search).get("event") === "1000";
+/** The event library (`data/events`): McCade's event and structure sheets. */
+const LIBRARY = readLibrary(eventsCsv, structuresCsv);
+/** ?event=2 plays event #2 from the library (any number but 1000, which is the big test event). */
+const LIBRARY_EVENT = (() => {
+  const n = Number(new URLSearchParams(window.location.search).get("event"));
+  return n === 1000 ? null : (LIBRARY.events.find((e) => e.number === n) ?? null);
+})();
+if (LIBRARY.problems.length > 0) console.warn(`Event library: ${LIBRARY.problems.length} problems\n${LIBRARY.problems.join("\n")}`);
+/** ?days=2,2 sets how many levels each day plays (testing; Day 1 must last until late registration closes). */
+/** The event table colours, each one colour throughout. Every final table is the championship gold instead. */
+const TABLE_COLORS = ["blue", "green", "red", "purple", "yellow", "white", "black"] as const;
+/** ?table=green (any of TABLE_COLORS) sets the table colour; otherwise each event has its own, from its seed. */
+const TABLE_COLOR = (() => {
+  const c = new URLSearchParams(window.location.search).get("table");
+  return (TABLE_COLORS as readonly string[]).includes(c ?? "") ? c! : null;
+})();
+const colorFor = (t: Tournament) => t.options.tableColor ?? TABLE_COLOR ?? TABLE_COLORS[(t.options.seed >>> 0) % TABLE_COLORS.length]!;
+
+/** ?max=6 sets the table max (2 to 10 seats a table; default 9): six-max, eight-handed high rollers, heads-up events. */
+const TABLE_MAX = (() => {
+  const n = Number(new URLSearchParams(window.location.search).get("max"));
+  return Number.isInteger(n) && n >= 2 && n <= 10 ? n : null;
+})();
+/** ?flights=3 plays Day 1 as three starting flights (1A, 1B, 1C); &flight=B puts you in 1B (default A). */
+const FLIGHTS = (() => {
+  const params = new URLSearchParams(window.location.search);
+  const count = Number(params.get("flights"));
+  if (!Number.isInteger(count) || count < 2 || count > 8) return null;
+  const letter = (params.get("flight") ?? "A").toUpperCase();
+  const yours = Math.min(count - 1, Math.max(0, letter.charCodeAt(0) - 65));
+  return { count, yours };
+})();
+/**
+ * ?days=2,2 sets the days as in the event sheet: "2,2" is two 2-level days then
+ * play to a winner; "2,F5,Winner" ends Day 2 at 5 players left; "3|F9" is
+ * whichever comes first. A list without "Winner" gets one added. Day 1 must
+ * last until late registration closes.
+ */
+const DAYS = (() => {
+  const raw = new URLSearchParams(window.location.search).get("days");
+  if (!raw) return null;
+  try {
+    return parseDays(/w(inner)?\s*$/i.test(raw) ? raw : `${raw},Winner`);
+  } catch {
+    return null;
+  }
+})();
+const eventOptions = (seed: number): Omit<TournamentOptions, "names"> => {
+  const base: Omit<TournamentOptions, "names"> = LIBRARY_EVENT
+    ? { ...libraryEventOptions(LIBRARY_EVENT), seed, heroId: HERO_PERSON }
+    : FIXED_FIELD
+      ? { ...EIGHTEEN_PLAYER, playerCount: FIXED_FIELD, seed, heroId: HERO_PERSON }
+      : { ...(BIG ? BIG_EVENT : LATE_REG_EVENT), seed, heroId: HERO_PERSON };
+  const sized = TABLE_MAX ? { ...base, seatsPerTable: TABLE_MAX } : base;
+  const withDays = DAYS ? { ...sized, days: DAYS, dayLevels: undefined } : sized;
+  // Flights need days: two by default if the address gives none.
+  return FLIGHTS ? { ...withDays, ...(hasDays(withDays) ? {} : { dayLevels: [10, 10] }), flights: FLIGHTS.count, heroFlight: FLIGHTS.yours } : withDays;
+};
+/** Everyone who will play this event, late entrants included: the number of pool players to draw. */
+const fieldSize = (seed: number) => totalEntries(eventOptions(seed));
+
+/**
+ * Opponent quality: ?quality=very-soft, soft, standard (the default), tough or
+ * very-tough shifts the event's own field character (step 12b).
+ */
+const QUALITY: Quality = (() => {
+  const q = new URLSearchParams(window.location.search).get("quality")?.replace(/-/g, " ") ?? "";
+  return (QUALITIES as readonly string[]).includes(q) ? (q as Quality) : "standard";
+})();
+
+/** Opponents for a game: drawn from the saved pool, weighted by the field's toughness; the same ones for the same seed. */
+function pickOpponents(pool: readonly Player[], seed: number, count: number): Player[] {
+  const event = eventOptions(seed);
+  // Players also weigh whether they can afford the buy-in, so pricier events draw players for whom it's spending money.
+  return drawField(pool, count, seed, fieldToughness(event.fieldToughness ?? 0, QUALITY), event.buyInDollars ?? 1500);
+}
+
+const nameOf = (p: Player) => `${p.firstName} ${p.lastName}`;
+
+/** A new tournament: you and the opponents (player ids 1 and up), seated at random over two tables. */
+function startTournament(seed: number, opponents: readonly Player[]): Tournament {
+  const options = eventOptions(seed);
+  // Bots re-enter by their Rebuy skill (you choose on screen).
+  const reEntry = options.reEntry ? { ...options.reEntry, skills: [null, ...opponents.map((p) => p.skills)] } : undefined;
+  return newTournament({ ...options, reEntry, names: [HERO_PROFILE.name, ...opponents.map(nameOf)] });
+}
+
+/** A seed from the page address (?seed=123) replays the same game. */
+function initialSeed(): number {
+  const fromUrl = Number(new URLSearchParams(window.location.search).get("seed"));
+  return Number.isInteger(fromUrl) && fromUrl > 0 ? fromUrl : randomSeed();
+}
+
+/** The hand a player went out on: kept by the tournament (big fields keep only a few hands per table), else found in the history. */
+function outHandOf(session: Session, player: number): HandLog | undefined {
+  return session.outHands?.[player] ?? session.history.find((h) => h.players.some((p) => p.tableSeat === player && p.finalStack === 0 && p.startingStack > 0));
+}
+
+/** Downloads every finished hand of the game as one JSON file holding the three log tables. */
+function saveHandLog(session: Session): void {
+  const tables = combineLogs(session.history);
+  const file = new Blob([JSON.stringify(tables, null, 1)], { type: "application/json" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(file);
+  link.download = `poker-hands-${session.options.seed}.json`;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+const SUIT_SYMBOL ={ c: "♣", d: "♦", h: "♥", s: "♠" } as const;
+const RANK_LABEL: Record<number, string> = { 10: "10", 11: "J", 12: "Q", 13: "K", 14: "A" };
+
+function CardView({ card, small, className = "", style }: { card?: Card; small?: boolean; className?: string; style?: CSSProperties }) {
+  const size = small ? " card-small" : "";
+  const extra = className ? ` ${className}` : "";
+  if (!card) return <span className={`card card-back${size}${extra}`} style={style} aria-label="Face-down card" />;
+  const rank = RANK_LABEL[card.rank] ?? String(card.rank);
+  return (
+    <span className={`card suit-${card.suit}${size}${extra}`} style={style} aria-label={`${rank} of ${card.suit}`}>
+      <span className="card-rank">{rank}</span>
+      <span className="card-suit">{SUIT_SYMBOL[card.suit]}</span>
+    </span>
+  );
+}
+
+function actionText(record: ActionRecord): string {
+  const allIn = record.allIn ? ", all-in" : "";
+  switch (record.type) {
+    case "fold":
+      return "Fold";
+    case "check":
+      return "Check";
+    case "call":
+      return `Call ${chips(record.amount)}${allIn}`;
+    case "bet":
+      return `Bet ${chips(record.to)}${allIn}`;
+    case "raise":
+      return `Raise to ${chips(record.to)}${allIn}`;
+  }
+}
+
+
+function ActionBar({ legal, pot, currentBet, bigBlind, onAction }: {
+  legal: LegalActions;
+  pot: number;
+  /** The highest bet on this street, which a raise goes on top of. */
+  currentBet: number;
+  bigBlind: number;
+  onAction: (action: Action) => void;
+}) {
+  const [amount, setAmount] = useState(legal.minRaiseTo);
+  // In BB Mode bets go in steps of a tenth of a big blind (2.1 BB, not 2.11 BB).
+  const step = bbMode ? Math.max(1, Math.round(bigBlind / 10)) : 1;
+  const clamp = (value: number) => {
+    if (value >= legal.maxRaiseTo) return legal.maxRaiseTo;
+    const stepped = Math.round(value / step) * step;
+    return Math.min(legal.maxRaiseTo, Math.max(legal.minRaiseTo, stepped));
+  };
+
+  // A pot-sized raise: match the bet, then raise by the size of the pot that makes.
+  const potRaise = (fraction: number) => clamp(currentBet + fraction * (pot + legal.callAmount));
+  const valid = Number.isInteger(amount) && amount >= legal.minRaiseTo && amount <= legal.maxRaiseTo;
+  const verb = legal.canCheck ? "Bet" : "Raise to";
+  // Enter in the amount box bets or raises that amount, as if the button were clicked.
+  const submitOnEnter = (event: { key: string; preventDefault: () => void }) => {
+    if (event.key !== "Enter" || !legal.canRaise) return;
+    event.preventDefault();
+    onAction({ type: "raise", to: clamp(amount) });
+  };
+
+  return (
+    <div className="action-bar">
+      <div className="action-buttons">
+        <button className="btn btn-fold" onClick={() => onAction({ type: "fold" })}>Fold</button>
+        {legal.canCheck ? (
+          <button className="btn btn-call" onClick={() => onAction({ type: "check" })}>Check</button>
+        ) : (
+          <button className="btn btn-call" onClick={() => onAction({ type: "call" })}>
+            Call {chips(legal.callAmount)}
+          </button>
+        )}
+        {legal.canRaise && (
+          <button className="btn btn-raise" disabled={!valid} onClick={() => onAction({ type: "raise", to: amount })}>
+            {amount === legal.maxRaiseTo ? `All-in ${chips(amount)}` : `${verb} ${chips(amount)}`}
+          </button>
+        )}
+      </div>
+      {legal.canRaise && legal.minRaiseTo < legal.maxRaiseTo && (
+        <div className="sizing">
+          <div className="presets">
+            <button onClick={() => setAmount(legal.minRaiseTo)}>Min</button>
+            {POT_PRESETS.map(([label, fraction]) => (
+              <button key={label} onClick={() => setAmount(potRaise(fraction))}>{label}</button>
+            ))}
+            <button onClick={() => setAmount(legal.maxRaiseTo)}>All-in</button>
+          </div>
+          <input
+            type="range"
+            aria-label="Bet size"
+            min={legal.minRaiseTo}
+            max={legal.maxRaiseTo}
+            step={bbMode ? step : Math.max(1, Math.floor(bigBlind / 2))}
+            value={amount}
+            onChange={(event) => setAmount(clamp(Number(event.target.value)))}
+          />
+          {!chipMode && !bbMode && <span className="dollar" aria-hidden="true">$</span>}
+          {bbMode ? (
+            <input
+              type="number"
+              aria-label="Bet amount in big blinds"
+              min={Number((legal.minRaiseTo / bigBlind).toFixed(1))}
+              max={Number((legal.maxRaiseTo / bigBlind).toFixed(1))}
+              step={0.1}
+              value={Number((amount / bigBlind).toFixed(1))}
+              onChange={(event) => setAmount(Math.round(Math.round(Number(event.target.value) * 10) * (bigBlind / 10)))}
+              onBlur={() => setAmount(clamp(amount))}
+              onKeyDown={submitOnEnter}
+            />
+          ) : (
+            <input
+              type="number"
+              aria-label="Bet amount"
+              min={legal.minRaiseTo}
+              max={legal.maxRaiseTo}
+              value={amount}
+              onChange={(event) => setAmount(Math.round(Number(event.target.value)))}
+              onBlur={() => setAmount(clamp(amount))}
+              onKeyDown={submitOnEnter}
+            />
+          )}
+          {bbMode && <span className="dollar" aria-hidden="true">BB</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function App() {
+  const [pool, setPool] = useState<Player[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    loadPlayerPool().then(setPool, (e: unknown) => setError(String(e)));
+  }, []);
+  if (error) return <div className="loading">Could not load the players: {error}</div>;
+  if (!pool) return <div className="loading">Finding your table…</div>;
+  return <Game pool={pool} />;
+}
+
+function Game({ pool }: { pool: readonly Player[] }) {
+  const [seed, setSeed] = useState(initialSeed);
+  const [opponents, setOpponents] = useState(() => pickOpponents(pool, seed, fieldSize(seed) - 1));
+  const opponentNames = useMemo(() => opponents.map(nameOf), [opponents]);
+  // Time banks by player id (backgammon style: 10 s free each turn, then the bank runs).
+  // A ref, because the other table's bots spend theirs while the tournament runs on.
+  const banksRef = useRef<number[]>(Array.from({ length: fieldSize(seed) }, () => startingBank()));
+  const botRng = useRef(createRng(seed ^ 0x9e3779b9));
+  // Stats: what you've seen (hands at your table) and everyone's whole tournament.
+  const tracker = useRef(new StatTracker());
+  const fullTracker = useRef(new StatTracker());
+  /** Other tables' hands already counted into the whole-tournament stats, by hand number. */
+  const counted = useRef(new Set<number>());
+
+  // The tables you aren't watching run in a background worker (`src/game/tourWorker.ts`):
+  // between your hands they catch up to your table's clock; once you're out they play to the end.
+  const runner = tourRunner();
+  const fieldFor = useRef<readonly Player[] | null>(null);
+  if (fieldFor.current !== opponents) {
+    fieldFor.current = opponents;
+    const init: FieldInit = { heroId: HERO_PERSON, field: [null, ...opponents.map((p) => ({ skills: p.skills, tempoId: p.id }))] };
+    runner.setField(init, seed);
+  }
+  /** Bumped by a new game, so a job still running for the old one is ignored. */
+  const generation = useRef(0);
+  /** The rest of the event being played out after you're done: how far it has got. */
+  const [playingOut, setPlayingOut] = useState<Progress | null>(null);
+
+  const [tour, setTourState] = useState(() => {
+    const t = startTournament(seed, opponents);
+    return dealAt(t, tableOf(t, HERO_PERSON)!);
+  });
+  /** You: your latest entry's player id (a re-entry is a new player id). */
+  const HERO = latestEntry(tour, HERO_PERSON);
+  /** The person playing an entry: re-entries share their first entry's profile and stats. */
+  const personOf = (id: number, t: Tournament = tour) => t.players[id]?.person ?? id;
+  /** An entry's profile (name, flag, skills), or null for you. */
+  const profileOf = (id: number) => {
+    const person = personOf(id);
+    return person === HERO_PERSON ? null : opponents[person - 1]!;
+  };
+  const isYou = (id: number) => personOf(id) === HERO_PERSON;
+  // Re-entries and late entrants start with a full time bank.
+  while (banksRef.current.length < tour.players.length) banksRef.current.push(startingBank());
+  /** Your table: where you sit, or where you last sat once you're out. */
+  const lastTable = useRef(tableOf(tour, HERO) ?? 0);
+  // You switch tables only when your next hand is dealt (see the deal below), so a hand you
+  // played stays on screen to its end. Out of the tournament, follow the table that's left.
+  {
+    // Which table you watch. Normally yours. After a move, the old table stays on screen only
+    // while it still shows the hand you played, until the next deal switches you; you switch at
+    // once if the old table has dealt on without you, or your new table has dealt you in.
+    const mine = tableOf(tour, HERO);
+    const shown = tour.tables[lastTable.current]!;
+    if (mine === null) {
+      // Out: stay on the hand you went out in; follow the table that's left otherwise.
+      if (shown.broken && !shown.seats.includes(HERO)) lastTable.current = activeTables(tour)[0]?.id ?? lastTable.current;
+    } else if (mine !== lastTable.current) {
+      const oldHandIsMine = shown.hand !== null && shown.seats.includes(HERO);
+      const dealtInThere = tour.tables[mine]!.hand !== null && tour.tables[mine]!.seats.includes(HERO) && !tour.tables[mine]!.result;
+      if (!oldHandIsMine || dealtInThere) lastTable.current = mine;
+    }
+  }
+  const tableId = lastTable.current;
+
+  /** Hands finished in the background go into the whole-tournament stats (hands you watched were counted live). */
+  const countLogs = (logs: readonly HandLog[], t: Tournament) => {
+    for (const log of logs) {
+      const n = log.hand.handNumber;
+      if (counted.current.has(n)) continue;
+      counted.current.add(n);
+      if (!liveCounted.current.has(n)) trackFromLog(fullTracker.current, log, (id) => personOf(id, t));
+    }
+  };
+  /** Hands at your table counted live (into both trackers). */
+  const liveCounted = useRef(new Set<number>());
+  /** Everyone you've been dealt a hand with, for the leaderboard. */
+  const met = useRef(new Set<number>());
+
+  const viewRef = useRef<Session | null>(null);
+  const freshView = useMemo(() => tableView(tour, tableId, opponentNames), [tour, tableId, opponentNames]);
+  // A table between a redraw and its first deal has no hand to show: keep showing the last one.
+  const session: Session = freshView.hand || !viewRef.current ? freshView : viewRef.current;
+  if (freshView.hand) viewRef.current = freshView;
+  const [display, setDisplay] = useState(() => ({
+    seeSkill: readOption("seeSkill"),
+    seeStats: readOption("seeStats"),
+    chipMode: readOption("chipMode"),
+    bbMode: readOption("bbMode"),
+    fourColor: readOption("fourColor"),
+    sound: readOption("sound"),
+    fastBots: readOption("fastBots"),
+  }));
+  setSoundOn(display.sound);
+  useEffect(() => unlockOnGesture(), []);
+  chipMode = display.chipMode;
+  bbMode = display.bbMode;
+  currentBb = session.hand?.betting.bigBlind ?? currentLevel(session).bigBlind;
+  /** The hand open in the hand viewer, by hand number. */
+  const [viewing, setViewing] = useState<number | null>(null);
+  const [showLeaderboard, setShowLeaderboard] = useState(false);
+  const [showStructure, setShowStructure] = useState(false);
+  /** The finish screen, once the tournament ends for you; closed means "let me look at the table". */
+  const [finishClosed, setFinishClosed] = useState(false);
+  const toggle = (name: OptionName) => {
+    const next = { ...display, [name]: !display[name] };
+    setDisplay(next);
+    saveOption(name, next[name]);
+  };
+  /** The table seat whose card is open. */
+  const [inspected, setInspected] = useState<number | null>(null);
+  /** Opened from the final standings: skills and the whole tournament, whatever the options. */
+  const [inspectFull, setInspectFull] = useState(false);
+
+  const banks = banksRef.current;
+  /** When the current turn started, and whose it is. */
+  const turnStart = useRef<{ key: string; at: number }>({ key: "", at: 0 });
+  const [now, setNow] = useState(() => Date.now());
+
+  // Live stats for the hands at your table, by player id (you are 0).
+  const tracked = useRef({ started: 0, ended: 0 });
+  /** Finished hands' log lines, oldest first. */
+  const pastLog = useRef<{ hand: number; lines: LogLine[] }[]>([]);
+  useEffect(() => {
+    if (session.hand && tracked.current.started !== session.handNumber) {
+      tracked.current.started = session.handNumber;
+      // Stats by person, so a re-entry carries on the same numbers.
+      tracker.current.startHand(session.seats.map((id) => personOf(id)));
+      fullTracker.current.startHand(session.seats.map((id) => personOf(id)));
+      liveCounted.current.add(session.handNumber);
+      for (const id of session.seats) met.current.add(id);
+    }
+    if (session.result && session.hand && tracked.current.ended !== session.handNumber) {
+      tracked.current.ended = session.handNumber;
+      pastLog.current = [...pastLog.current, { hand: session.handNumber, lines: handLogLines(session) }];
+      for (const stats of [tracker.current, fullTracker.current]) {
+        stats.endHand(
+          session.hand,
+          session.seats.map((t) => session.startStacks[t]!),
+          session.seats.map((t) => session.players[t]!.stack),
+        );
+      }
+    }
+  }, [session]);
+  /** Every action, yours and the bots', goes through here so it is counted. */
+  const act = (current: Session, action: Action, charged?: number) => {
+    const seat = legalActions(current.hand!.betting)?.seat;
+    if (seat !== undefined) {
+      tracker.current.action(current.hand!, seat, action);
+      fullTracker.current.action(current.hand!, seat, action);
+      const tableSeat = current.seats[seat]!;
+      // Bots are charged their sampled think time; you, the real time you took.
+      const elapsed = charged ?? Date.now() - turnStart.current.at;
+      banksRef.current[tableSeat] = bankAfter(banksRef.current[tableSeat]!, elapsed);
+      const live = tour.tables[tableId]!;
+      // Only your table moves during a hand; the others catch up between hands, in the background.
+      if (live.hand && !live.result) setTourState(actAt(tour, tableId, action, elapsed));
+    }
+  };
+  /** Bets on the table this street (rebuilt every render), and the last street's, being swept in. */
+  type TableBet = { seat: number; x: number; y: number; amount: number };
+  const liveBets = useRef<{ key: string; items: TableBet[] }>({ key: "", items: [] });
+  const sweeping = useRef<{ key: string; items: TableBet[] }>({ key: "", items: [] });
+  /** Bots wait for the deal or a new street to finish landing before they act. */
+  const animBusy = useRef({ key: "", until: 0 });
+
+  const hand = session.hand!;
+  const betting = hand.betting;
+  const { result, options } = session;
+  const toAct = tableSeatToAct(session);
+  const heroHandSeat = session.seats.indexOf(HERO);
+  // Your turn only if the live tournament agrees (the screen never shows an out-of-date hand as yours to act in).
+  const heroToAct = toAct === HERO && session === freshView && playerToAct(tour, tableId) === HERO;
+  const legal = useMemo(() => legalActions(betting), [betting]);
+  const sessionOver = isSessionOver(session);
+  const heroOut = session.players[HERO]!.stack === 0 && result !== null;
+  const [declinedReEntry, setDeclinedReEntry] = useState(false);
+  /** Your bank ran out: you sit out and are blinded down. */
+  const heroTimedOut = (banks[HERO] ?? TIME_BANK_MS) <= 0 && !heroOut;
+  /** Out while re-entry is open: you're offered another entry before the event plays on without you. */
+  const reEntryOffer = heroOut && !declinedReEntry && canReEnter(tour, HERO_PERSON);
+  const yourEntries = entriesOf(tour, HERO_PERSON);
+  const blinds = currentLevel(session);
+  const upcoming = nextLevel(session);
+  const handsLeft = handsLeftAtLevel(session);
+  const playerCount = session.players.length;
+  const playersLeft = seatsWithChips(session).length;
+  // Chips already pulled into the middle: everything except bets still in front of players.
+  const betsInFront = result ? 0 : betting.players.reduce((sum, p) => sum + p.committed, 0);
+  const potInMiddle = potTotal(betting) - betsInFront;
+  const lastLevel = session.history[session.history.length - 1]?.hand.level;
+  const blindsJustRose = session.levelIndex > 0 && (options.levelMs ? lastLevel !== undefined && lastLevel < session.levelIndex + 1 : handsLeft === options.handsPerLevel);
+
+  // All-in before the river: the rest of the board comes out slowly. Cards are
+  // tabled at once; after a pause the flop comes one card a second, then the
+  // turn, then the river, each after a longer wait.
+  const runoutFrom = useMemo(() => {
+    if (!result || betting.status !== "showdown") return null;
+    const last = betting.log[betting.log.length - 1];
+    const shownAtEnd = last ? BOARD_CARDS[last.street] : 0;
+    return shownAtEnd < 5 ? shownAtEnd : null;
+  }, [result, betting]);
+  const [runout, setRunout] = useState({ hand: 0, shown: 0, done: true });
+  useEffect(() => {
+    if (runoutFrom === null) return;
+    const handNumber = session.handNumber;
+    setRunout({ hand: handNumber, shown: runoutFrom, done: false });
+    const times: { at: number; shown: number }[] = [];
+    let t = RUNOUT.allInPause;
+    for (let card = runoutFrom; card < 5; card++) {
+      if (card === 3) t += card === runoutFrom ? 0 : RUNOUT.beforeTurn;
+      else if (card === 4) t += card === runoutFrom ? 0 : RUNOUT.beforeRiver;
+      else if (card > runoutFrom) t += RUNOUT.betweenFlopCards;
+      times.push({ at: t, shown: card + 1 });
+    }
+    const timers = times.map(({ at, shown }) => window.setTimeout(() => setRunout({ hand: handNumber, shown, done: false }), at));
+    timers.push(window.setTimeout(() => setRunout({ hand: handNumber, shown: 5, done: true }), t + RUNOUT.afterRiver));
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
+  }, [runoutFrom, session.handNumber]);
+  const runningOut = runoutFrom !== null && !(runout.hand === session.handNumber && runout.done);
+  const boardShown = runningOut ? hand.board.slice(0, runout.hand === session.handNumber ? runout.shown : runoutFrom!) : hand.board;
+  /** The result, once it can be shown (after any runout). */
+  const shownResult = runningOut ? null : result;
+
+  /** "Day 2 · " in a multi-day event. */
+  const yourFlight = tour.tables[tableId]?.flight ?? 0;
+  const dayLabel = hasDays(tour.options) ? `Day ${tour.day}${splitFlights(tour) ? flightLetter(yourFlight) : ""} · ` : "";
+  /** On a split Day 1, news from other flights' tables isn't yours. */
+  const inYourFlight = (table: number) => !splitFlights(tour) || tour.tables[table]?.flight === yourFlight;
+
+  // ---- Tournament moments: popups for the final table and the money, notices for moves ----
+  const [moment, setMoment] = useState<{ kind: "final" | "money" | "day"; text: string } | null>(null);
+  const [notices, setNotices] = useState<{ id: number; text: string }[]>([]);
+  const seenEvents = useRef(0);
+  useEffect(() => {
+    // Nothing is announced while cards are still running out.
+    if (runningOut) return;
+    const fresh = tour.events.slice(seenEvents.current);
+    seenEvents.current = tour.events.length;
+    const heroIn = tableOf(tour, HERO) !== null;
+    const mine = tableOf(tour, HERO);
+    const say: string[] = [];
+    for (const e of fresh as TourEvent[]) {
+      if (e.type === "finalTable" && heroIn) {
+        const redrawn = fresh.some((x) => x.type === "break");
+        setMoment({ kind: "final", text: `You've made the final table, with ${tour.players.filter((p) => p.stack > 0).length} players left.${redrawn ? " Seats have been redrawn." : ""}` });
+      } else if (e.type === "money" && heroIn) {
+        const left = tour.players.filter((p) => p.stack > 0).length;
+        setMoment({ kind: "money", text: `The bubble has burst. You're guaranteed at least ${units(tour.payouts[left - 1] ?? 0)}.` });
+      } else if (e.type === "dayEnd" && heroIn) {
+        const mineNow = tour.players[HERO]!.stack;
+        const rank = 1 + tour.players.filter((p) => p.stack > mineNow).length;
+        const seat = mine === null ? -1 : tour.tables[mine]!.chairs.indexOf(HERO);
+        setMoment({
+          kind: "day",
+          text: `Day ${e.day} is over${(tour.options.flights ?? 1) > 1 && e.day === 1 ? (tour.options.flights === 2 ? " in both flights" : ` in all ${tour.options.flights} flights`) : ""}, with ${e.playersLeft} players left. You bag ${chips(mineNow)}, ${ordinal(rank)} in chips.${
+            e.redrawn
+              ? ` For Day ${e.day + 1} the seats are redrawn over ${e.tables} ${e.tables === 1 ? "table" : "tables"}: you're at Table ${(mine ?? 0) + 1}, seat ${seat + 1}.`
+              : ` Day ${e.day + 1} picks up at the same table: same seats, same button.`
+          }`,
+        });
+      } else if (e.type === "move") {
+        const who = tour.players[e.player]!.name;
+        if (e.player === HERO) say.push(`You move to Table ${e.to + 1}, seat ${e.chair + 1}.`);
+        else if (e.to === mine) say.push(`${who} joins your table from Table ${e.from + 1}.`);
+        else if (e.from === lastTable.current) say.push(`${who} moves to Table ${e.to + 1}.`);
+      } else if (e.type === "break" && tour.tables.filter((x) => !x.broken).length > 1 && inYourFlight(e.table)) {
+        say.push(`Table ${e.table + 1} breaks.`);
+      } else if (e.type === "register") {
+        if (isYou(e.player)) say.push(`You re-enter: Table ${e.table + 1}, seat ${e.chair + 1}.`);
+        else if (e.table === mine) say.push(`${tour.players[e.player]?.name ?? "A new player"} ${e.entry > 1 ? "re-enters" : "registers"} and takes seat ${e.chair + 1}.`);
+      } else if (e.type === "newTable" && inYourFlight(e.table)) {
+        say.push(`Table ${e.table + 1} opens for late registration.`);
+      } else if (e.type === "registrationClosed") {
+        const pool = tour.payouts.reduce((a, b) => a + b, 0);
+        say.push(`Registration closed: ${e.entries} entries, ${units(Number(pool.toFixed(1)))} prize pool, ${tour.payouts.length} paid.`);
+      } else if (e.type === "handForHand") {
+        say.push(e.on ? "Hand-for-hand: every table plays one hand at a time until the bubble bursts." : "Hand-for-hand is over.");
+      }
+    }
+    if (say.length) {
+      const stamp = Date.now();
+      setNotices((n) => [...n, ...say.map((text, i) => ({ id: stamp + i, text }))]);
+      window.setTimeout(() => setNotices((n) => n.filter((x) => x.id < stamp || x.id >= stamp + say.length)), 5000);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tour.events.length, runningOut]);
+  useEffect(() => {
+    if (moment) (moment.kind === "final" ? sound.champion : sound.levelUp)();
+  }, [moment]);
+
+  // A finished hand stays up for a moment, then the next one is dealt by itself.
+  useEffect(() => {
+    if (!result || runningOut || sessionOver || heroOut || moment) return;
+    // While the result is on show, the background catches the other tables up to your clock,
+    // makes the moves and table breaks, and gets your table ready to deal (waiting on the others if it must).
+    let cancelled = false;
+    let timer = 0;
+    const started = Date.now();
+    const gen = generation.current;
+    void runner.run({ kind: "between", tour, tableId, banks: banksRef.current }).then(({ tour: ready, banks: after, logs }) => {
+      if (cancelled || gen !== generation.current) return;
+      timer = window.setTimeout(() => {
+        if (cancelled || gen !== generation.current) return;
+        banksRef.current = after;
+        countLogs(logs, ready);
+        let next = ready;
+        const at = tableOf(next, HERO) ?? tableId;
+        // The final table or the money just arrived: hold the deal until you've seen the popup.
+        const big = next.events.slice(tour.events.length).some((e) => e.type === "finalTable" || e.type === "money" || e.type === "dayEnd");
+        if (big && tableOf(next, HERO) !== null) {
+          setTourState(next);
+          return;
+        }
+        if (canDeal(next, at)) next = dealAt(next, at);
+        // Moved: now you watch your new table (its hand in progress, if you arrived mid-hand).
+        lastTable.current = at;
+        setTourState(next);
+      }, Math.max(0, NEXT_HAND_DELAY - (Date.now() - started)));
+    });
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [session, result, runningOut, sessionOver, heroOut, moment, tour]);
+
+  // A new turn starts its clock.
+  const turnKey = toAct === null ? "" : `${session.handNumber}:${betting.log.length}`;
+  if (turnStart.current.key !== turnKey) turnStart.current = { key: turnKey, at: Date.now() };
+  // While anyone is on the clock, tick so the timers move.
+  // Ticks too while a hand is being settled (all-in runouts, the pause before the next deal).
+  const settling = result !== null && !sessionOver;
+  useEffect(() => {
+    if (toAct === null && !settling) return;
+    const interval = window.setInterval(() => setNow(Date.now()), 200);
+    return () => window.clearInterval(interval);
+  }, [toAct, settling]);
+  // When the current hand finished, for the clock between hands.
+  const resultAt = useRef({ hand: 0, at: 0 });
+  if (result && resultAt.current.hand !== session.handNumber) resultAt.current = { hand: session.handNumber, at: Date.now() };
+
+  // Bots decide at once, then take as long as a real player would to act.
+  useEffect(() => {
+    if (toAct === null || toAct === HERO) return;
+    const options = legalActions(session.hand!.betting);
+    if (!options) return;
+    // Each opponent plays by their own skills, seeing only what a player at the table could see.
+    const player = profileOf(session.seats[options.seat]!)!;
+    const action = chooseSkilledAction(botView(session.hand!, options.seat), options, rushed(player.skills, banks[toAct]!), botRng.current, {
+      equityTrials: 80,
+      tournament: tourInfo(tour, session.seats[options.seat]!),
+    });
+    const think = thinkTime({
+      betting: session.hand!.betting,
+      legal: options,
+      action,
+      tempo: tempoFor(player.id),
+      bankLeft: banks[toAct]!,
+      delay: TURN_DELAY_MS,
+      rng: botRng.current,
+    });
+    // Fast Bots: act in a moment (the clocks are still charged the full think time). Off: really take it.
+    const wait = display.fastBots ? BOT_SHOWN_MS[0] + Math.random() * (BOT_SHOWN_MS[1] - BOT_SHOWN_MS[0]) : think;
+    const shown = Math.max(0, animBusy.current.until - Date.now()) + wait;
+    const timer = window.setTimeout(() => act(session, action, think), shown);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, toAct, opponents]);
+
+  // Knocked out, or out of time: the rest of the tournament is played out at
+  // once, so the final standings (and everyone's stats) are ready on the
+  // finish screen. Out of time, you sit out and fold every hand until the
+  // blinds take your chips (or the others finish without you).
+  useEffect(() => {
+    if (!(heroOut || heroTimedOut) || reEntryOffer || runningOut || sessionOver) return;
+    let cancelled = false;
+    const gen = generation.current;
+    const before = tour.handsDealt;
+    // Hands you sit out at your table aren't watched live: they're counted from the logs.
+    tracked.current = { started: Number.MAX_SAFE_INTEGER, ended: Number.MAX_SAFE_INTEGER };
+    setPlayingOut({ playersLeft: playersLeftIn(tour), entries: tour.players.length, handsDealt: tour.handsDealt });
+    void runner
+      .run({ kind: "playOut", tour, banks: banksRef.current }, (p) => {
+        if (!cancelled && gen === generation.current) setPlayingOut(p);
+      })
+      .then(({ tour: done, banks: after, logs }) => {
+        if (cancelled || gen !== generation.current) return;
+        banksRef.current = after;
+        countLogs(logs, done);
+        const simulated = done.handsDealt - before;
+        // Shown as its own block (a half-step number, so it is never taken for a hand on the table).
+        if (simulated > 0) pastLog.current = [...pastLog.current, { hand: done.handsDealt + 0.5, lines: [{ key: "simulated", text: `The last ${simulated} ${simulated === 1 ? "hand was" : "hands were"} played out at once.`, kind: "win" }] }];
+        setPlayingOut(null);
+        setTourState(done);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [heroOut, heroTimedOut, reEntryOffer, runningOut, sessionOver]);
+
+  // ?autopilot in the address (for testing): your hands are played by a bot, at once.
+  useEffect(() => {
+    if (!heroToAct || !legal || !new URLSearchParams(window.location.search).has("autopilot")) return;
+    const timer = window.setTimeout(() => {
+      const action = chooseSkilledAction(botView(session.hand!, legal.seat), legal, opponents[0]!.skills, botRng.current, { equityTrials: 40, tournament: tourInfo(tour, HERO) });
+      act(session, action, 2000);
+    }, Math.max(0, animBusy.current.until - Date.now()) + 300);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [heroToAct, turnKey]);
+
+  // Your clock: when the free 10 seconds and your bank are both gone, you check if you can, else fold.
+  const turnElapsed = toAct === null ? 0 : Math.max(0, now - turnStart.current.at);
+  const clockNow = toAct === null ? null : turnClock(banks[toAct]!, turnElapsed);
+  useEffect(() => {
+    if (!heroToAct || !clockNow?.timedOut || !legal) return;
+    act(session, legal.canCheck ? { type: "check" } : { type: "fold" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [heroToAct, clockNow?.timedOut]);
+
+  // Each remaining player's prize equity by ICM, from the stacks as currently shown.
+  const icmNow = useMemo(() => {
+    if (!showLeaderboard) return new Map<number, number>();
+    const payouts = options.payouts ?? [];
+    // Everyone still in, at every table. At your table, stacks as shown, so a runout gives nothing away.
+    const { ids, stacks: live } = icmStacks(tour);
+    const stacks = ids.map((t, i) => {
+      if (session.chairs[t]! < 0) return live[i]!;
+      const handSeat = session.seats.indexOf(t);
+      const state = handSeat >= 0 ? betting.players[handSeat]! : null;
+      return shownResult || !state ? session.players[t]!.stack : state.stack + state.totalCommitted;
+    });
+    const equities = payouts.length ? icmEquities(stacks, payouts) : stacks.map(() => 0);
+    return new Map(ids.map((t, i) => [t, equities[i]!]));
+  }, [tour, session, betting, shownResult, options.payouts, showLeaderboard]);
+
+  const [tableArea, areaSize] = useElementSize<HTMLElement>();
+  const table = tableGeometry(areaSize.width, areaSize.height, session.tableSize);
+  // Players are spaced evenly round the table in chair order, turned so the
+  // human always sits at the bottom. There are no empty seats.
+  const seatedOrder = session.players
+    .map((_, seat) => seat)
+    .filter((seat) => session.chairs[seat]! >= 0)
+    .sort((a, b) => session.chairs[a]! - session.chairs[b]!);
+  const heroIndex = Math.max(0, seatedOrder.indexOf(HERO));
+  const playerAngle = (tableSeat: number) =>
+    seatAngle((seatedOrder.indexOf(tableSeat) - heroIndex + seatedOrder.length) % seatedOrder.length, seatedOrder.length);
+  const insets = tableInsets(table);
+
+  // Along the straight top and bottom the table edge runs flat; round the ends it curves.
+  const onStraight = (angle: number) =>
+    Math.abs(pointOnTable(table, angle, 0).x - table.cx) <= (table.width - table.height) / 2;
+  // How wide a bet is: chips at 24px each plus the dollar label.
+  const betHalfWidth = (amount: number) =>
+    (display.chipMode ? (display.bbMode ? chipsInBb(amount / currentBb) : chipsFor(amount)).length * 24 : chips(amount).length * 8 + 18) / 2;
+  // A bet sits just over the line. Round the ends, where the line runs up and down,
+  // a wide bet reaches back sideways toward the player's chips, so it is pushed in
+  // just far enough to stay clear of them (stacks there are at most 58px wide).
+  const betInset = (angle: number, halfWidth: number) => {
+    if (onStraight(angle)) return insets.bet;
+    const radians = (angle * Math.PI) / 180;
+    const reach = halfWidth * Math.abs(Math.cos(radians)) + 13 * Math.abs(Math.sin(radians));
+    return Math.max(insets.bet, insets.stack + 29 + 6 + reach);
+  };
+
+  // The logo, board and pot in the middle, by their fixed sizes round the centre
+  // (the pot is widest with its "with bets" note).
+  const centreBoxes = [
+    { x: table.cx, y: table.cy - 66, halfWidth: 86, halfHeight: 26 },
+    { x: table.cx, y: table.cy + 10, halfWidth: 176, halfHeight: 45 },
+    { x: table.cx, y: table.cy + 77, halfWidth: 102, halfHeight: 15 },
+  ];
+
+  // Where each bet sits, for keeping the dealer and blind buttons clear of them.
+  const betBoxes = result
+    ? []
+    : session.players.flatMap((_, tableSeat) => {
+        const handSeat = session.seats.indexOf(tableSeat);
+        const committed = handSeat >= 0 ? betting.players[handSeat]!.committed : 0;
+        if (committed <= 0 || session.chairs[tableSeat]! < 0) return [];
+        const angle = playerAngle(tableSeat);
+        const halfWidth = betHalfWidth(committed);
+        const point = pointOnTable(table, angle, betInset(angle, halfWidth));
+        return [{ seat: tableSeat, x: point.x, y: point.y, halfWidth }];
+      });
+
+  const newGame = () => {
+    generation.current++;
+    setPlayingOut(null);
+    const next = randomSeed();
+    botRng.current = createRng(next ^ 0x9e3779b9);
+    tracker.current = new StatTracker();
+    fullTracker.current = new StatTracker();
+    counted.current = new Set();
+    liveCounted.current = new Set();
+    met.current = new Set();
+    tracked.current = { started: 0, ended: 0 };
+    pastLog.current = [];
+    viewRef.current = null;
+    setInspected(null);
+    setViewing(null);
+    setFinishClosed(false);
+    banksRef.current = Array.from({ length: fieldSize(next) }, () => startingBank());
+    const nextOpponents = pickOpponents(pool, next, fieldSize(next) - 1);
+    setSeed(next);
+    setOpponents(nextOpponents);
+    const fresh = startTournament(next, nextOpponents);
+    const at = tableOf(fresh, HERO_PERSON)!;
+    setDeclinedReEntry(false);
+    lastTable.current = at;
+    setTourState(dealAt(fresh, at));
+  };
+
+  // The latest action each player took on the current street, shown on their plate.
+  const lastAction = new Map<number, ActionRecord>();
+  for (const record of betting.log) {
+    if (record.street === betting.street || record.type === "fold") lastAction.set(record.seat, record);
+  }
+  const winners = new Set(shownResult?.pots.flatMap((pot) => pot.winners.map((seat) => session.seats[seat]!)));
+  const showdown = shownResult !== null && betting.status === "showdown";
+  // After a showdown: the five cards that won the main pot (each winner's, if it was split).
+  const cardKey = (c: Card) => `${c.rank}${c.suit}`;
+  const winningCards = new Set<string>(
+    showdown && hand.board.length === 5
+      ? (shownResult!.pots[0]?.winners ?? []).flatMap((seat) => bestFive([...hand.holeCards[seat]!, ...hand.board]).map(cardKey))
+      : [],
+  );
+  const highlight = (card: Card | undefined, owner: "board" | number) => {
+    if (!card || winningCards.size === 0) return "";
+    if (winningCards.has(cardKey(card)) && (owner === "board" || winners.has(owner))) return " card-win";
+    return owner === "board" || winners.has(owner) ? " card-dim" : "";
+  };
+
+  // ---- Animation bookkeeping ----
+  const potY = table.cy + 77;
+  const burns = boardShown.length >= 5 ? 3 : boardShown.length >= 4 ? 2 : boardShown.length >= 3 ? 1 : 0;
+  // In a runout from preflop the flop comes a card a second, so its cards don't stagger.
+  const flopTogether = !(runoutFrom !== null && runoutFrom < 3);
+  const streetKey = `${session.handNumber}-${betting.street}-${result ? "end" : "live"}`;
+  if (liveBets.current.key !== streetKey) {
+    if (liveBets.current.items.length > 0) sweeping.current = { key: liveBets.current.key, items: liveBets.current.items };
+    else if (!liveBets.current.key.startsWith(`${session.handNumber}-`)) sweeping.current = { key: "", items: [] };
+    liveBets.current = { key: streetKey, items: [] };
+  } else {
+    liveBets.current.items = [];
+  }
+  const animKey = `${session.handNumber}-${boardShown.length}`;
+  if (animBusy.current.key !== animKey) {
+    const dealing = boardShown.length === 0 ? session.seats.length * 2 * DEAL_STEP + 350 : BURN_LEAD + 3 * BOARD_STEP + 350;
+    animBusy.current = { key: animKey, until: Date.now() + dealing };
+  }
+
+  // ---- Sounds ----
+  // The deal: a flick for every card going out, and a fanfare when the blinds go up.
+  useEffect(() => {
+    if (!session.hand || session.result) return;
+    for (let i = 0; i < session.seats.length * 2; i++) sound.card(i * DEAL_STEP);
+    if (blindsJustRose) sound.levelUp();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.handNumber]);
+  // Each action: knocks, swishes and chips.
+  const heardActions = useRef({ hand: 0, count: 0 });
+  useEffect(() => {
+    const log = betting.log;
+    const heard = heardActions.current;
+    if (heard.hand !== session.handNumber) heardActions.current = { hand: session.handNumber, count: 0 };
+    const from = heardActions.current.count;
+    heardActions.current.count = log.length;
+    const record = log.length > from ? log[log.length - 1] : undefined;
+    if (!record) return;
+    if (record.allIn) return sound.allIn();
+    if (record.type === "fold") return sound.fold();
+    if (record.type === "check") return sound.check();
+    const put = record.type === "call" ? record.amount : record.to;
+    sound.chips(Math.min(9, 2 + Math.round(Math.log2(1 + put / blinds.bigBlind))));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [betting.log.length, session.handNumber]);
+  // A new street: the burn, then the cards.
+  const heardBoard = useRef({ hand: 0, count: 0 });
+  useEffect(() => {
+    const before = heardBoard.current.hand === session.handNumber ? heardBoard.current.count : 0;
+    heardBoard.current = { hand: session.handNumber, count: boardShown.length };
+    if (boardShown.length <= before) return;
+    // The last street's bets pushed in, then the burn.
+    if (sweeping.current.items.length > 0) sound.chips(5);
+    sound.burn(120);
+    for (let k = 0; k < boardShown.length - before; k++) sound.card(BURN_LEAD + (flopTogether ? k * BOARD_STEP : 0));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [boardShown.length, session.handNumber]);
+  // The pot pushed, a bust, the tournament won.
+  const heardResult = useRef(0);
+  useEffect(() => {
+    if (!shownResult || heardResult.current === session.handNumber) return;
+    heardResult.current = session.handNumber;
+    const timer = window.setTimeout(() => {
+      sound.pot();
+      if (session.history[session.history.length - 1]?.players.some((p) => p.finalStack === 0 && p.startingStack > 0)) {
+        window.setTimeout(() => (isSessionOver(session) && session.players[HERO]!.stack > 0 ? sound.champion() : sound.bust()), 450);
+      }
+    }, AWARD_DELAY);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shownResult]);
+  // Your turn, your bank starting, and the last ten seconds ticking.
+  useEffect(() => {
+    if (heroToAct) sound.yourTurn();
+  }, [heroToAct, turnKey]);
+  const heroBankSecond = heroToAct && clockNow && clockNow.delayLeft === 0 ? Math.ceil(clockNow.bankLeft / 1000) : null;
+  const heardBank = useRef<number | null>(null);
+  useEffect(() => {
+    const previous = heardBank.current;
+    heardBank.current = heroBankSecond;
+    if (heroBankSecond === null) return;
+    if (previous === null) sound.bankStarts();
+    else if (heroBankSecond < previous && heroBankSecond <= 10) sound.tick();
+  }, [heroBankSecond]);
+
+  // The hand log keeps every hand of the game, newest at the bottom; earlier
+  // hands are kept as they were when they finished.
+  const currentLines = handLogLines(session, !runningOut);
+  const shownPast = pastLog.current.filter((block) => block.hand !== session.handNumber);
+  const logLines = [...shownPast.flatMap((block) => block.lines), ...currentLines];
+
+  const logEnd = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    logEnd.current?.scrollIntoView({ block: "nearest" });
+  }, [logLines.length]);
+
+  let status = "";
+  // Nothing about who busted shows until an all-in runout is over.
+  // The level clock: tournament time, plus your turn's time so far while you think.
+  // Between hands the clock runs in real time (runout, awarding the pot, the deal)
+  // up to the time the next deal charges anyway, so it never stops or jumps back.
+  const betweenHands = result ? Math.min(Math.max(0, now - resultAt.current.at), handOverhead(options, session.seats.length)) : 0;
+  const levelLeft = levelTimeLeft(session, heroToAct ? turnElapsed : betweenHands);
+  // Late registration: time left on the same clock, while it is open.
+  const lateClose = tour.options.lateRegistration?.closeMs;
+  const lateRegLeft = tour.registrationOpen && lateClose !== undefined ? Math.max(0, lateClose - (session.clockMs + (heroToAct ? turnElapsed : betweenHands))) : null;
+  const prizeText = (place: number) => {
+    const prize = prizeFor(session, place);
+    return prize > 0 ? ` You win ${units(prize)}.` : " No prize.";
+  };
+  if (heroOut && !runningOut) status = `You finished ${ordinal(placeOf(session, HERO)!)} of ${playerCount}.${prizeText(placeOf(session, HERO)!)}`;
+  else if (sessionOver && !runningOut) status = `You won the tournament!${prizeText(1)}`;
+  else if (runningOut) status = "All-in!";
+  else if (result) {
+    const heroChange = session.players[HERO]!.stack - session.startStacks[HERO]!;
+    status =
+      heroChange > 0 ? `You won ${chips(heroChange)}.` : heroChange < 0 ? `You lost ${chips(-heroChange)}.` : "Hand over.";
+  } else if (heroToAct) status = "Your turn.";
+  else if (toAct !== null) status = `${session.players[toAct]!.name} is thinking…`;
+
+  return (
+    <div className={`app${display.fourColor ? " four-color" : ""}`}>
+      <header className="top-bar">
+        <h1>McCade Series of Poker</h1>
+        {LIBRARY_EVENT && <span className="event-name">{LIBRARY_EVENT.name}</span>}
+        <div className="tournament-info">
+          <span className="info-main">
+            {dayLabel}Level {session.levelIndex + 1} ·{" "}
+            {display.bbMode
+              ? `Blinds ${inBb(blinds.smallBlind, blinds.bigBlind)} / ${inBb(blinds.bigBlind, blinds.bigBlind)} · Ante ${inBb(blinds.ante, blinds.bigBlind)}`
+              : `Blinds ${chips(blinds.smallBlind)}/${chips(blinds.bigBlind)} · Ante ${chips(blinds.ante)}`}
+            {blindsJustRose && <span className="blinds-up">Blinds up</span>}
+          </span>
+          <span>
+            {upcoming
+              ? `Next: ${display.bbMode ? `${inBb(upcoming.smallBlind)} / ${inBb(upcoming.bigBlind)}` : `${chips(upcoming.smallBlind)}/${chips(upcoming.bigBlind)}`} ${
+                  levelLeft !== null
+                    ? levelLeft > 0
+                      ? `in ${formatBank(levelLeft)}`
+                      : "next hand"
+                    : `in ${handsLeft} ${handsLeft === 1 ? "hand" : "hands"}`
+                }`
+              : "Final level"}
+          </span>
+          <span>Hand {session.handLabel ?? session.handNumber}</span>
+          {lateRegLeft !== null && (
+            <span className="late-reg" title="Late registration: new players can still buy in">
+              Late reg {formatBank(lateRegLeft)} · {tour.players.length} entries
+            </span>
+          )}
+          <span className="table-label">{activeTables(tour).length === 1 && !tour.registrationOpen ? "Final table" : `Table ${tableId + 1}`}</span>
+          <span>{runningOut ? playersLeft + session.seats.filter((t) => session.players[t]!.stack === 0).length : playersLeft} of {playerCount} left</span>
+          <button className="test-toggle leaderboard-button" onClick={() => setShowLeaderboard(true)}>
+            Leaderboard
+          </button>
+          <button className="test-toggle leaderboard-button" onClick={() => setShowStructure(true)}>
+            Structure
+          </button>
+          <span className="options">
+            {([
+              ["seeSkill", "See Skill"],
+              ["seeStats", "See Stats"],
+              ["chipMode", "Chip Mode"],
+              ["bbMode", "BB Mode"],
+              ["fourColor", "4-Color"],
+              ["fastBots", "Fast Bots"],
+              ["sound", "Sound"],
+            ] as [OptionName, string][]).map(([name, label]) => (
+              <button key={name} className={`test-toggle${display[name] ? " on" : ""}`} onClick={() => toggle(name)} aria-pressed={display[name]}>
+                {label}
+              </button>
+            ))}
+          </span>
+        </div>
+      </header>
+
+      <main className="layout">
+        <section
+          className={`table-area table-theme-${activeTables(tour).length === 1 && !tour.registrationOpen && !splitFlights(tour) ? "final" : colorFor(tour)}`}
+          aria-label="Poker table"
+          ref={tableArea}
+        >
+          {/* The level clock, big, in the corner behind the table. */}
+          <div className={`level-clock${levelLeft !== null && levelLeft < 60_000 ? " soon" : ""}`} aria-label="Level clock">
+            <div className="level-clock-level">{dayLabel}Level {session.levelIndex + 1}</div>
+            <div className="level-clock-time">
+              {levelLeft === null ? "Final" : levelLeft > 0 ? formatBank(levelLeft) : "0:00"}
+            </div>
+            <div className="level-clock-blinds">
+              {display.bbMode
+                ? `${inBb(blinds.smallBlind, blinds.bigBlind)} / ${inBb(blinds.bigBlind, blinds.bigBlind)} · ante ${inBb(blinds.ante, blinds.bigBlind)}`
+                : `${chips(blinds.smallBlind)} / ${chips(blinds.bigBlind)} · ante ${chips(blinds.ante)}`}
+            </div>
+            {upcoming && (
+              <div className="level-clock-next">
+                {levelLeft === 0 ? "Up next hand: " : "Next: "}
+                {display.bbMode ? `${inBb(upcoming.smallBlind)} / ${inBb(upcoming.bigBlind)}` : `${chips(upcoming.smallBlind)} / ${chips(upcoming.bigBlind)}`}
+              </div>
+            )}
+            {lateRegLeft !== null && (
+              <div className="level-clock-latereg">
+                Late reg closes in {formatBank(lateRegLeft)} · {tour.players.length} entries
+              </div>
+            )}
+          </div>
+          <div
+            className="felt"
+            style={
+              {
+                left: table.left,
+                top: table.top,
+                width: table.width,
+                height: table.height,
+                borderWidth: table.rail,
+                // The final table's travelling gleam runs round the rail.
+                "--rail-width": `${table.rail}px`,
+              } as CSSProperties
+            }
+          >
+            <div className="felt-inner" style={{ inset: table.ring, borderWidth: table.line }}>
+              <div className="centre">
+                {activeTables(tour).length === 1 && !tour.registrationOpen && !tour.tables[tableId]!.broken ? (
+                  <div className="felt-table felt-table-final">Final Table</div>
+                ) : (
+                  <div className="felt-table">Table {tableId + 1}</div>
+                )}
+                <div className="logo" aria-hidden="true">
+                  <span className="logo-name">McCade</span>
+                  <span className="logo-line">Series of Poker</span>
+                </div>
+                <div className="board">
+                  {/* One burn card goes face down before each street. */}
+                  <div className="burn-pile" aria-label={`${burns} burned`}>
+                    {Array.from({ length: burns }, (_, k) => (
+                      <CardView key={`${session.handNumber}-burn${k}`} small className="burn-in" style={{ "--burn-offset": `${k * 3}px` } as CSSProperties} />
+                    ))}
+                  </div>
+                  {[0, 1, 2, 3, 4].map((index) => {
+                    const card = boardShown[index];
+                    if (!card) return <span key={index} className="card card-empty" />;
+                    // The flop's three cards land one after another, after the burn.
+                    const delay = BURN_LEAD + (index < 3 && flopTogether ? index * BOARD_STEP : 0);
+                    return (
+                      <CardView
+                        key={`${session.handNumber}-b${index}`}
+                        card={card}
+                        className={"board-in" + highlight(card, "board")}
+                        style={{ "--board-delay": `${delay}ms` } as CSSProperties}
+                      />
+                    );
+                  })}
+                </div>
+                <div className="pot">
+                  {!shownResult && <ChipStack amount={potInMiddle} />}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {session.players.map((player, tableSeat) => {
+            // Players knocked out before this hand have left the table.
+            if (session.chairs[tableSeat]! < 0) return null;
+            const handSeat = session.seats.indexOf(tableSeat);
+            const dealtIn = handSeat >= 0;
+            const state = dealtIn ? betting.players[handSeat]! : null;
+            const stack = shownResult || !state ? player.stack : state.stack;
+            const action = dealtIn ? lastAction.get(handSeat) : undefined;
+            // Cards are tabled at a showdown, and as soon as an all-in runout starts.
+            const reveal = dealtIn && (tableSeat === HERO || ((showdown || runningOut) && !state!.folded));
+            const allInNow = dealtIn && state!.allIn && !state!.folded && !shownResult;
+            const rank = showdown && dealtIn ? result!.ranks[handSeat] : null;
+            const place = placeOf(session, tableSeat);
+            const out = !runningOut && place !== null && place > 1;
+            const profile = profileOf(tableSeat);
+            // A plate opens a card when there is something to show: stats for anyone, skills for opponents.
+            const canOpen = display.seeStats || (display.seeSkill && profile !== null);
+            const classes = [
+              "seat",
+              tableSeat === toAct ? "seat-active" : "",
+              state?.folded ? "seat-folded" : "",
+              !dealtIn ? "seat-out" : "",
+              winners.has(tableSeat) ? "seat-winner" : "",
+              allInNow ? "seat-allin" : "",
+            ].join(" ");
+            const markers = [
+              tableSeat === session.button ? "D" : "",
+              handSeat >= 0 && handSeat === betting.smallBlindSeat ? "SB" : "",
+              handSeat >= 0 && handSeat === betting.bigBlindSeat ? "BB" : "",
+            ].filter(Boolean);
+            const angle = playerAngle(tableSeat);
+            const seatPoint = pointOnTable(table, angle, insets.seat);
+            const stackPoint = pointOnTable(table, angle, insets.stack);
+            // The buttons sit just past the edge of the player's own bet: on the
+            // player's right if that is clear of every other bet, else on the left.
+            const ownBet = betBoxes.find((box) => box.seat === tableSeat);
+            const myBetInset = betInset(angle, ownBet?.halfWidth ?? 30);
+            const betPoint = pointOnTable(table, angle, myBetInset);
+            const fromCentre = Math.max(1, Math.hypot(betPoint.x - table.cx, betPoint.y - table.cy));
+            const discsHalf = (markers.length * 34 - 4) / 2;
+            const shiftFor = (gap: number) => ((gap / fromCentre) * 180) / Math.PI;
+            const clearOfBets = (point: { x: number; y: number }) =>
+              centreBoxes.every(
+                (box) =>
+                  Math.abs(point.x - box.x) >= box.halfWidth + discsHalf + 2 ||
+                  Math.abs(point.y - box.y) >= box.halfHeight + 15 + 2,
+              ) &&
+              betBoxes.every(
+                (box) =>
+                  box.seat === tableSeat ||
+                  Math.abs(point.x - box.x) >= box.halfWidth + discsHalf + 2 ||
+                  Math.abs(point.y - box.y) >= 13 + 15 + 2,
+              );
+            const ownHalf = ownBet?.halfWidth ?? 30;
+            const gap = ownHalf + discsHalf + 6;
+            const right = angle - shiftFor(gap);
+            const left = angle + shiftFor(gap);
+            // Right of the bet, else left. If neither is clear (two bets close together
+            // at a crowded table), the buttons sit on the betting line just behind the
+            // bet, between it and the player's chips, a little to the right.
+            const rightPoint = pointOnTable(table, right, myBetInset);
+            const leftPoint = pointOnTable(table, left, myBetInset);
+            const buttonPoint = clearOfBets(rightPoint)
+              ? rightPoint
+              : clearOfBets(leftPoint)
+                ? leftPoint
+                : pointOnTable(table, angle - shiftFor(discsHalf + 4), myBetInset - 28);
+            // Along the straight top and bottom there is room to lay chips in one row.
+            const onStraightSide =
+              Math.abs(pointOnTable(table, angle, 0).x - table.cx) <= (table.width - table.height) / 2;
+            // What the plate says under the name: a finishing place, a shown hand, or the last action.
+            const plateLine = out
+              ? `Out · ${ordinal(place)}`
+              : rank
+                ? describeHand(rank)
+                : action
+                  ? actionText(action)
+                  : stack === 0 && dealtIn
+                    ? "All-in"
+                    : " ";
+
+            return (
+              <div key={tableSeat}>
+                <div className={classes} style={at(seatPoint)}>
+                  <div className="seat-cards">
+                    {dealtIn &&
+                      [0, 1].map((round) => {
+                        // Dealt one at a time from the small blind round, flying in from the middle;
+                        // on a fold the cards slide back toward the middle and vanish.
+                        const n = session.seats.length;
+                        const order = round * n + ((handSeat - session.seats.indexOf(session.button) - 1 + n) % n);
+                        const style = {
+                          "--dx": `${table.cx - seatPoint.x}px`,
+                          "--dy": `${table.cy - seatPoint.y}px`,
+                          "--deal-delay": `${order * DEAL_STEP}ms`,
+                        } as CSSProperties;
+                        return (
+                          <CardView
+                            key={`${session.handNumber}-${round}`}
+                            card={reveal ? hand.holeCards[handSeat]![round] : undefined}
+                            small={tableSeat !== HERO}
+                            className={(state!.folded ? "deal-in muck" : "deal-in") + highlight(reveal ? hand.holeCards[handSeat]![round] : undefined, tableSeat)}
+                            style={style}
+                          />
+                        );
+                      })}
+                  </div>
+                  <div
+                    className={`plate${tableSeat === HERO ? " plate-hero" : ""}${canOpen ? " plate-clickable" : ""}`}
+                    style={profile ? ({ "--main": profile.colors.main, "--accent": profile.colors.accent } as CSSProperties) : undefined}
+                    onClick={canOpen ? () => setInspected(tableSeat) : undefined}
+                  >
+                    <div className="plate-name">
+                      <span className="plate-name-text">{player.name}</span>
+                      <span className={`fi fi-${countryCode(profile?.country ?? HERO_PROFILE.country)} flag`} title={profile?.country ?? HERO_PROFILE.country} />
+                    </div>
+                    <div className="plate-action">{plateLine}</div>
+                    {!out && (() => {
+                      const onClock = toAct === tableSeat && clockNow && !result;
+                      const bank = onClock ? clockNow.bankLeft : banks[tableSeat]!;
+                      return (
+                        <div className={`plate-clock${onClock ? " ticking" : ""}${onClock && clockNow.delayLeft === 0 ? " in-bank" : ""}${bank < 60_000 ? " low" : ""}`}>
+                          {onClock && clockNow.delayLeft > 0 && <span className="shot" style={{ width: `${(clockNow.delayLeft / TURN_DELAY_MS) * 100}%` }} />}
+                          <span className="bank">{onClock && clockNow.delayLeft > 0 ? `${Math.ceil(clockNow.delayLeft / 1000)}s · ` : ""}{formatBank(bank)}</span>
+                        </div>
+                      );
+                    })()}
+                    {allInNow && <span className="allin-badge">ALL-IN</span>}
+                  </div>
+                </div>
+                {/* The player's chips, on the table in the player area in front of them. */}
+                {stack > 0 && (
+                  <div
+                    className={`stack${onStraightSide ? " stack-row" : ""}`}
+                    style={at(pointOnTable(table, angle, insets.stack))}
+                  >
+                    <ChipStack amount={stack} asStack />
+                  </div>
+                )}
+                {/* Dealer and blind buttons sit over the betting line, beside where the bet goes. */}
+                {markers.length > 0 && (
+                  <div className="buttons" style={at(buttonPoint)}>
+                    {markers.map((marker) => (
+                      <span
+                        key={marker}
+                        className={`button-disc button-${marker.toLowerCase()}`}
+                        title={marker === "D" ? "Dealer" : marker === "SB" ? "Small blind" : "Big blind"}
+                      >
+                        {marker}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {state && state.committed > 0 && !result && (() => {
+                  liveBets.current.items.push({ seat: tableSeat, x: betPoint.x, y: betPoint.y, amount: state.committed });
+                  return (
+                    <div key={`${session.handNumber}-${betting.street}-${state.committed}`} className="bet" style={at(betPoint)}>
+                      <div
+                        className="bet-in"
+                        style={{ "--dx": `${stackPoint.x - betPoint.x}px`, "--dy": `${stackPoint.y - betPoint.y}px` } as CSSProperties}
+                      >
+                        <ChipStack amount={state.committed} />
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            );
+          })}
+          {/* Bets from the street just finished, swept into the pot. */}
+          {sweeping.current.items.map((bet) => (
+            <div key={`${sweeping.current.key}-${bet.seat}`} className="bet" style={at(bet)}>
+              <div className="bet-sweep" style={{ "--dx": `${table.cx - bet.x}px`, "--dy": `${potY - bet.y}px` } as CSSProperties}>
+                <ChipStack amount={bet.amount} />
+              </div>
+            </div>
+          ))}
+          {/* The pot pushed to each winner. */}
+          {shownResult &&
+            shownResult.winnings.map((won, handSeat) => {
+              if (won <= 0) return null;
+              const tableSeat = session.seats[handSeat]!;
+              const to = pointOnTable(table, playerAngle(tableSeat), insets.stack);
+              const from = { x: table.cx, y: potY };
+              return (
+                <div key={`${session.handNumber}-award-${handSeat}`} className="bet" style={at(from)}>
+                  <div className="pot-award" style={{ "--dx": `${to.x - from.x}px`, "--dy": `${to.y - from.y}px`, "--award-delay": `${AWARD_DELAY}ms` } as CSSProperties}>
+                    <ChipStack amount={won} />
+                  </div>
+                </div>
+              );
+            })}
+        </section>
+
+        {/* ?sounds in the address: a panel to audition every sound. */}
+        {new URLSearchParams(window.location.search).has("sounds") && (
+          <div className="sound-test">
+            {(Object.keys(sound) as (keyof typeof sound)[]).map((name) => (
+              <button key={name} className="test-toggle" onClick={() => (sound[name] as (n?: number) => void)()}>
+                {name}
+              </button>
+            ))}
+            <button className="test-toggle" onClick={() => sound.chips(1)}>1 chip</button>
+            <button className="test-toggle" onClick={() => sound.chips(8)}>big bet</button>
+          </div>
+        )}
+        <aside className="log" aria-label="Hand log">
+          <h2>Hand log</h2>
+          <div className="log-lines">
+            {logLines.map((line) => (
+              line.kind === "hand" && session.history.some((h) => h.hand.handNumber === line.hand) ? (
+                <button key={line.key} className="log-hand log-hand-link" onClick={() => setViewing(line.hand!)} title="See every player's cards">
+                  {line.text} <span aria-hidden="true">›</span>
+                </button>
+              ) : (
+                <div key={line.key} className={line.kind === "hand" ? "log-hand" : line.kind === "street" ? "log-heading" : line.kind === "win" ? "log-line log-win" : "log-line"}>{line.text}{line.took && <span className="log-took">{line.took}</span>}</div>
+              )
+            ))}
+            <div ref={logEnd} />
+          </div>
+        </aside>
+      </main>
+
+      {playingOut && !runningOut && (
+        <div className="card-backdrop">
+          <div className="player-card moment playing-out" role="status" aria-label="Playing out the tournament">
+            <div className="moment-title">Playing out the rest</div>
+            <p className="moment-text">
+              {playingOut.playersLeft.toLocaleString()} of {playingOut.entries.toLocaleString()} players left · {playingOut.handsDealt.toLocaleString()} hands dealt
+            </p>
+            <div className="playing-out-bar">
+              <div style={{ width: `${Math.round((100 * (playingOut.entries - playingOut.playersLeft)) / Math.max(1, playingOut.entries - 1))}%` }} />
+            </div>
+          </div>
+        </div>
+      )}
+      {reEntryOffer && !runningOut && viewing === null && (
+        <div className="card-backdrop">
+          <div className="player-card moment moment-money" role="dialog" aria-label="Re-enter">
+            <div className="moment-title">You're Out</div>
+            <p className="moment-text">
+              Your {ordinal(yourEntries)} entry finished {ordinal(placeOf(session, HERO) ?? 0)}. Late registration is still open
+              {lateRegLeft !== null ? ` for ${formatBank(lateRegLeft)}` : ""}: re-enter for {units(options.buyIn ?? 1)} with a fresh {chips(tour.options.startingStack)} stack at a new seat
+              {tour.options.reEntry && Number.isFinite(tour.options.reEntry.maxReEntries)
+                ? ` (re-entry ${yourEntries} of ${tour.options.reEntry.maxReEntries} allowed)`
+                : ""}.
+            </p>
+            <div className="moment-buttons">
+              <button className="btn btn-raise" onClick={() => setTourState(reEnter(tour, HERO_PERSON))}>Re-enter</button>
+              <button className="btn btn-call" onClick={() => setDeclinedReEntry(true)}>No thanks</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {(sessionOver || (heroOut && !reEntryOffer)) && !runningOut && !playingOut && !finishClosed && viewing === null && (() => {
+        const place = placeOf(session, HERO) ?? 1;
+        const heroStats = tracker.current.of(HERO_PERSON);
+        return (
+          <FinishScreen
+            place={place}
+            playerCount={playerCount}
+            prize={prizeFor(session, place)}
+            buyIn={(options.buyIn ?? 1) * yourEntries}
+            history={session.history}
+            heroSeat={HERO}
+            standings={session.players.map((player, tableSeat) => {
+              const p = placeOf(session, tableSeat);
+              return {
+                tableSeat,
+                name: player.name,
+                country: profileOf(tableSeat)?.country ?? HERO_PROFILE.country,
+                place: p,
+                prize: p === null ? 0 : prizeFor(session, p),
+                isHero: isYou(tableSeat),
+              };
+            })}
+            stats={heroStats.hands ? STATS.map((s) => {
+              const r = s.rate(heroStats);
+              return { label: s.label, title: s.name, value: r.chances ? `${((r.taken / r.chances) * 100).toFixed(2)}%` : "–" };
+            }) : []}
+            amount={chips}
+            units={units}
+            ordinal={ordinal}
+            winningHand={tour.winningHand}
+            onViewHand={(n) => setViewing(n)}
+            onNewGame={newGame}
+            onClose={() => setFinishClosed(true)}
+            onOpenPlayer={(tableSeat) => {
+              setInspectFull(true);
+              setInspected(tableSeat);
+            }}
+            timedOut={(banks[HERO] ?? TIME_BANK_MS) <= 0}
+          />
+        );
+      })()}
+      {notices.length > 0 && (
+        <div className="notices" role="status">
+          {notices.map((n) => (
+            <div key={n.id} className="notice">{n.text}</div>
+          ))}
+        </div>
+      )}
+      {moment && (
+        <div className="card-backdrop" onClick={() => setMoment(null)}>
+          <div className={`player-card moment moment-${moment.kind}`} onClick={(e) => e.stopPropagation()} role="dialog" aria-label={moment.kind === "final" ? "Final table" : moment.kind === "day" ? "End of the day" : "In the money"}>
+            <div className="moment-title">{moment.kind === "final" ? "Final Table" : moment.kind === "day" ? "Chips Bagged" : "In The Money"}</div>
+            <p className="moment-text">{moment.text}</p>
+            {moment.kind === "final" && (
+              <ol className="moment-list">
+                {[...tour.players]
+                  .filter((p) => p.stack > 0)
+                  .sort((a, b) => b.stack - a.stack)
+                  .map((p) => (
+                    <li key={p.id} className={isYou(p.id) ? "lb-hero" : ""}>
+                      <span>{p.name}</span>
+                      <span>{chips(p.stack)}</span>
+                    </li>
+                  ))}
+              </ol>
+            )}
+            {moment.kind === "money" && (
+              <p className="moment-text">
+                Pays {tour.payouts.map((p, i) => `${ordinal(i + 1)} ${units(p)}`).join(" · ")}
+              </p>
+            )}
+            <button className="btn btn-raise" onClick={() => setMoment(null)}>Let's go</button>
+          </div>
+        </div>
+      )}
+      {showStructure && (
+        <Structure
+          levels={options.levels}
+          current={session.levelIndex}
+          levelMinutes={options.levelMs ? options.levelMs / 60_000 : null}
+          handsPerLevel={options.handsPerLevel}
+          timeLeft={levelLeft !== null ? formatBank(levelLeft) : null}
+          payouts={options.payouts ?? []}
+          entries={tour.players.length}
+          projected={tour.registrationOpen}
+          buyIn={options.buyIn ?? 1}
+          winners={(options.payouts ?? []).map((_, i) => {
+            const seat = session.players.findIndex((_, t) => !runningOut && placeOf(session, t) === i + 1);
+            return seat >= 0 ? session.players[seat]!.name : null;
+          })}
+          blinds={(amount, bb) => (display.bbMode ? inBb(amount, bb) : chips(amount))}
+          units={units}
+          ordinal={ordinal}
+          onClose={() => setShowStructure(false)}
+        />
+      )}
+      {showLeaderboard && (
+        <Leaderboard
+          units={units}
+          rows={session.players.map((player, tableSeat): LeaderRow => {
+            const handSeat = session.seats.indexOf(tableSeat);
+            const state = handSeat >= 0 ? betting.players[handSeat]! : null;
+            // During an all-in runout nothing gives the result away: stacks are as they stand.
+            const stack = shownResult || !state ? player.stack : state.stack;
+            const place = runningOut && handSeat >= 0 ? null : placeOf(session, tableSeat);
+            const eliminated = place !== null && place > 1;
+            const stats = tracker.current.of(personOf(tableSeat));
+            const summary = stats.hands ? summarize(stats) : null;
+            const bustLog = eliminated ? outHandOf(session, tableSeat) : undefined;
+            const profile = profileOf(tableSeat);
+            return {
+              tableSeat,
+              name: player.name,
+              country: profile?.country ?? HERO_PROFILE.country,
+              stack: eliminated ? null : stack,
+              place: eliminated ? place : null,
+              bustHand: bustLog ? `${bustLog.hand.label ?? bustLog.hand.handNumber}${bustLog.hand.endClockMs !== undefined ? ` · ${clockText(bustLog.hand.endClockMs)}` : ""}` : null,
+              prize: eliminated ? prizeFor(session, place!) : null,
+              icm: eliminated ? null : (icmNow.get(tableSeat) ?? null),
+              vpip: summary ? summary.vpip : null,
+              pfr: summary ? summary.pfr : null,
+              hands: stats.hands,
+              isHero: isYou(tableSeat),
+              table: tableOf(tour, tableSeat),
+            };
+          })}
+          tables={activeTables(tour).map((x) => ({ id: x.id, players: x.chairs.filter((c) => c !== null).length, chips: x.chairs.reduce<number>((s, c) => s + (c === null ? 0 : tour.players[c]!.stack), 0) }))}
+          yourTable={tableOf(tour, HERO)}
+          met={met.current}
+          amount={chips}
+          canOpen={(row) => display.seeStats || (display.seeSkill && !row.isHero)}
+          onOpen={(tableSeat) => setInspected(tableSeat)}
+          onClose={() => setShowLeaderboard(false)}
+        />
+      )}
+
+      {inspected !== null && (display.seeStats || (display.seeSkill && !isYou(inspected))) && (
+        <PlayerCard
+          key={`${inspected}-${inspectFull}`}
+          profile={
+            isYou(inspected)
+              ? { name: HERO_PROFILE.name, country: HERO_PROFILE.country, colors: HERO_COLORS }
+              : (() => {
+                  const p = profileOf(inspected)!;
+                  return { name: `${p.firstName} ${p.lastName}`, country: p.country, colors: p.colors, player: p };
+                })()
+          }
+          stats={display.seeStats || inspectFull ? tracker.current.of(personOf(inspected)) : null}
+          fullStats={display.seeStats || inspectFull ? fullTracker.current.of(personOf(inspected)) : null}
+          startWith={inspectFull ? "full" : "seen"}
+          knockedOut={(() => {
+            const place = placeOf(session, inspected);
+            if (place === null) return null;
+            if (place === 1) {
+              const log = tour.winningHand;
+              if (!log) return null;
+              const me = log.players.find((p) => p.tableSeat === inspected);
+              const beaten = log.players.filter((p) => p.tableSeat !== inspected && p.finalStack === 0 && p.startingStack > 0);
+              return {
+                place,
+                won: true,
+                label: log.hand.label ?? String(log.hand.handNumber),
+                clock: log.hand.endClockMs !== undefined ? clockText(log.hand.endClockMs) : null,
+                cards: me?.holeCards || null,
+                by: beaten.length > 0 ? beaten.map((p) => `${p.name}${p.holeCards ? ` (${p.holeCards})` : ""}`).join(" and ") : null,
+                handNumber: log.hand.handNumber,
+                board: log.hand.fullBoard || log.hand.board,
+                level: log.hand.level,
+              };
+            }
+            const log = outHandOf(session, inspected);
+            if (!log) return { place, label: null, clock: null, cards: null, by: null, handNumber: null };
+            const me = log.players.find((p) => p.tableSeat === inspected)!;
+            const by = [...log.players].filter((p) => p.tableSeat !== inspected).sort((a, b) => b.won - a.won)[0];
+            return {
+              place,
+              label: log.hand.label ?? String(log.hand.handNumber),
+              clock: log.hand.endClockMs !== undefined ? clockText(log.hand.endClockMs) : null,
+              cards: me.holeCards || null,
+              by: by && by.won > 0 ? `${by.name}${by.holeCards ? ` (${by.holeCards})` : ""}` : null,
+              handNumber: log.hand.handNumber,
+              board: log.hand.fullBoard || log.hand.board,
+              level: log.hand.level,
+            };
+          })()}
+          onViewHand={(n) => {
+            setInspected(null);
+            setViewing(n);
+          }}
+          showSkills={display.seeSkill || inspectFull}
+          onClose={() => {
+            setInspected(null);
+            setInspectFull(false);
+          }}
+        />
+      )}
+
+      {viewing !== null &&
+        (() => {
+          const log =
+            session.history.find((h) => h.hand.handNumber === viewing) ??
+            Object.values(session.outHands ?? {}).find((h) => h.hand.handNumber === viewing) ??
+            (tour.winningHand?.hand.handNumber === viewing ? tour.winningHand : undefined);
+          return log ? (
+            <HandViewer log={log} money={(amount) => (bbMode ? inBb(amount, log.hand.bigBlind) : chips(amount))} onClose={() => setViewing(null)} />
+          ) : null;
+        })()}
+
+      <footer className="bottom-bar">
+        <div className="status-block">
+          <div className="status" role="status">{status}</div>
+          {/* The pot you are playing for, and on your turn what it costs to stay in. No pot odds: that maths is yours. */}
+          {!shownResult && (
+            <div className="pot-info">
+              <span>
+                Pot <strong>{chips(potTotal(betting))}</strong>
+              </span>
+              {heroToAct && legal && legal.callAmount > 0 && (
+                <span>
+                  To call <strong>{chips(legal.callAmount)}</strong>
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+        {heroToAct && legal && heroHandSeat >= 0 && (
+          <ActionBar
+            key={betting.log.length}
+            legal={legal}
+            pot={potTotal(betting)}
+            currentBet={betting.currentBet}
+            bigBlind={blinds.bigBlind}
+            onAction={(action) => act(session, action)}
+          />
+        )}
+        {(sessionOver || heroOut) && !runningOut && (
+          <>
+            {finishClosed && <button className="btn btn-call" onClick={() => setFinishClosed(false)}>Result</button>}
+            <button className="btn btn-raise" onClick={newGame}>New game</button>
+          </>
+        )}
+        <span className="seed">
+          {session.history.length > 0 && (
+            <button className="link-button" onClick={() => saveHandLog(session)}>
+              Save hand log ({session.history.length} {session.history.length === 1 ? "hand" : "hands"})
+            </button>
+          )}
+          Game seed {seed}
+        </span>
+      </footer>
+    </div>
+  );
+}

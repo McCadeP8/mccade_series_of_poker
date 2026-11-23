@@ -1,0 +1,948 @@
+:root {
+  --bg: #080d1c;
+  --panel: #131c33;
+  --panel-edge: #26345a;
+  --text: #e9eef8;
+  --muted: #93a3c2;
+
+  /* The table: dark blue felt inside a black betting line, medium blue player area outside it. */
+  --felt: #12306e;
+  --felt-deep: #0b1f4d;
+  --line: #03060f;
+  --logo: #6fa6ee;
+  --player-area: #3f86e0;
+  --player-area-deep: #2f6fd0;
+  --rail: #050a1a;
+
+  --gold: #f2c14e;
+  --red: #d64545;
+  --green: #2f9e6b;
+  --blue: #3d7dd8;
+
+  /* Card size follows the window so the table still fits when it is narrow. */
+  --card-w: clamp(40px, 4.8vw, 68px);
+
+  font-family: system-ui, "Segoe UI", Roboto, sans-serif;
+  color: var(--text);
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  min-height: 100vh;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  min-height: 620px;
+}
+
+.top-bar {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--panel-edge);
+  color: var(--muted);
+  font-size: 14px;
+}
+.top-bar h1 {
+  margin: 0;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 20px;
+  font-weight: 700;
+  font-style: italic;
+  letter-spacing: 0.01em;
+  color: var(--text);
+  white-space: nowrap;
+}
+.tournament-info {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 18px;
+  font-variant-numeric: tabular-nums;
+}
+.info-main { color: var(--text); font-weight: 600; }
+.blinds-up {
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--gold);
+  color: #16181d;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.layout {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+/* ---------- Table ---------- */
+
+.table-area {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  margin: 16px;
+}
+
+/* The whole table top. Its outer band is the player area, where chips sit.
+   Position and size are set from the layout code in tableGeometry.ts. */
+.felt {
+  position: absolute;
+  border-radius: 999px;
+  background: radial-gradient(ellipse at center, var(--player-area) 60%, var(--player-area-deep) 100%);
+  border: 16px solid var(--rail);
+  box-shadow: 0 14px 44px rgba(0, 0, 0, 0.65), inset 0 0 0 2px rgba(255, 255, 255, 0.18);
+}
+
+/* Inside the betting line. */
+.felt-inner {
+  position: absolute;
+  container-type: size;
+  border-radius: 999px;
+  background: radial-gradient(ellipse at center, var(--felt) 0%, var(--felt-deep) 100%);
+  border: 5px solid var(--line);
+  box-shadow: inset 0 0 36px rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Logo on top, then the five board cards, then the pot. */
+.centre {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(4px, 2.4cqh, 9px);
+}
+
+.logo {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-family: Georgia, "Times New Roman", serif;
+  color: var(--logo);
+  line-height: 1;
+  text-align: center;
+  user-select: none;
+}
+.logo-name {
+  font-size: clamp(18px, 13cqh, 40px);
+  font-style: italic;
+  font-weight: 700;
+}
+.logo-line {
+  margin-top: 0.3em;
+  font-size: clamp(8px, 4.2cqh, 13px);
+  font-weight: 700;
+  letter-spacing: 0.34em;
+  margin-right: -0.34em;
+  text-transform: uppercase;
+}
+
+.board { display: flex; gap: clamp(4px, 0.6vw, 8px); }
+/* Board cards shrink with the table so logo, cards and pot always fit inside the line. */
+.board .card { --card-w: min(clamp(38px, 4.8vw, 68px), 23cqh); }
+
+.pot { display: flex; align-items: center; gap: 8px; min-height: 26px; }
+.pot-label {
+  background: rgba(3, 8, 24, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  padding: 3px 12px;
+  border-radius: 999px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ---------- Cards ---------- */
+
+.card {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: var(--card-w);
+  height: calc(var(--card-w) * 1.4);
+  border-radius: calc(var(--card-w) * 0.11);
+  background: #fbfbf8;
+  color: #16181d;
+  font-weight: 800;
+  line-height: 0.95;
+  box-shadow: 0 3px 7px rgba(0, 0, 0, 0.5);
+  user-select: none;
+}
+.card-rank { font-size: calc(var(--card-w) * 0.56); letter-spacing: -0.04em; }
+.card-suit { font-size: calc(var(--card-w) * 0.58); }
+.card.suit-h, .card.suit-d { color: #c9302c; }
+/* Four-colour deck: diamonds blue, clubs green (hearts stay red, spades black). */
+.four-color .card.suit-d { color: #1f5fd1; }
+.four-color .card.suit-c { color: #13873f; }
+.card-small { --card-w: clamp(30px, 3.2vw, 44px); }
+.card-back {
+  background: repeating-linear-gradient(45deg, #1d3f8f, #1d3f8f 4px, #2f5cc0 4px, #2f5cc0 8px);
+  border: 2px solid #f1f3f6;
+}
+/* A board card not dealt yet: an outline in the logo's colour, part of the table's print. */
+.card-empty {
+  background: color-mix(in srgb, var(--logo) 7%, transparent);
+  border: 2px solid var(--logo);
+  box-shadow: none;
+  opacity: 0.75;
+}
+
+/* ---------- Chips ---------- */
+
+/* One chip per colour. The number on a chip is how many of that chip there are. */
+.chip-stack { display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 3px; max-width: 84px; }
+.chip {
+  --chip: #fff;
+  --edge: rgba(255, 255, 255, 0.95);
+  --number: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--chip);
+  border: 3px dashed var(--edge);
+  color: var(--number);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  /* A white ring and a dark shadow so every colour stands out on both blues. */
+  box-shadow: 0 0 0 1.5px #fff, 0 2px 4px rgba(0, 0, 0, 0.7);
+}
+.chip-many { font-size: 9px; letter-spacing: -0.04em; }
+/* Chips take the mouse even inside stacks and bets that don't, so hovering shows their value. */
+.chip { position: relative; pointer-events: auto; cursor: default; }
+
+/* The chip's total value, shown the moment the mouse is over it. */
+.chip:hover::after {
+  content: attr(data-value);
+  position: absolute;
+  bottom: calc(100% + 7px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #03060f;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 50;
+}
+/* Lift the group being hovered so its tooltip draws over neighbouring seats and chips. */
+.stack:hover, .bet:hover, .pot:hover { z-index: 40; }
+.pot { position: relative; }
+.chip-white { --chip: #f5f5f0; --edge: #8a96ab; --number: #16181d; }
+/* BB Mode: a tenth of a big blind. */
+.chip-pink { --chip: #f39bc4; --edge: #b0577f; --number: #2a0f1c; }
+.chip-red { --chip: #d42a2a; }
+.chip-blue { --chip: #1848d6; }
+.chip-green { --chip: #2aa456; }
+.chip-black { --chip: #141518; }
+.chip-yellow { --chip: #f4cb1f; --edge: #7a5f00; --number: #16181d; }
+.chip-orange { --chip: #ef7d14; }
+.chip-darkgreen { --chip: #0a5a31; }
+.chip-gray { --chip: #7e8793; }
+
+/* ---------- Seats ---------- */
+
+.seat {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 150px;
+}
+.seat-cards { display: flex; gap: 4px; min-height: calc(clamp(30px, 3.2vw, 44px) * 1.4); align-items: flex-end; }
+
+.plate {
+  width: 100%;
+  background: var(--panel);
+  border: 2px solid var(--panel-edge);
+  border-radius: 10px;
+  padding: 6px 8px;
+  text-align: center;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.5);
+}
+.plate-name { font-size: 14px; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; }
+.plate-name-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.flag { flex: none; width: 18px; height: 13.5px; border-radius: 2px; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35); }
+
+/* Each opponent's plate wears their own colours: deep main colour, bright accent edge. */
+.plate[style] {
+  background: linear-gradient(160deg, color-mix(in srgb, var(--main) 88%, #ffffff), var(--main));
+  border-color: var(--accent);
+}
+.plate[style] .plate-action { color: color-mix(in srgb, var(--accent) 55%, #ffffff); }
+/* Yours is always the original blue (blue player area into blue felt, light blue trim), whatever the table's colour. */
+.plate-hero {
+  background: linear-gradient(160deg, #3f86e0, #12306e);
+  border-color: #6fa6ee;
+  color: var(--text);
+}
+.plate-hero .plate-action { color: #cfe0fb; }
+.plate-clickable { cursor: pointer; }
+/* Long names: the plate grows past the seat a little rather than cutting the name. */
+.plate { width: max-content; min-width: 100%; max-width: 186px; }
+.plate-clickable:hover { filter: brightness(1.2); }
+
+.test-toggle {
+  font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 999px; cursor: pointer;
+  background: transparent; color: var(--muted); border: 1px solid var(--panel-edge);
+}
+.test-toggle.on { color: var(--gold); border-color: var(--gold); }
+
+/* Test mode player card, in the player's own colours. */
+.card-backdrop { position: fixed; inset: 0; background: rgba(3, 6, 15, 0.7); display: grid; place-items: center; z-index: 50; padding: 16px; }
+.player-card {
+  width: min(560px, 100%); max-height: calc(100vh - 32px); overflow: auto;
+  background: linear-gradient(180deg, var(--main), var(--panel) 220px);
+  border: 2px solid var(--accent); border-radius: 14px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
+}
+.player-card-head { display: flex; align-items: center; gap: 16px; padding: 16px 18px; border-bottom: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); }
+.player-card-head > div:first-child { flex: 1; min-width: 0; }
+.player-card-name { font-size: 22px; font-weight: 800; display: flex; align-items: center; gap: 8px; }
+.player-card-name .flag { width: 24px; height: 18px; }
+.player-card-sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+.player-card-overall { display: grid; justify-items: center; line-height: 1; }
+.player-card-overall span { font-size: 34px; font-weight: 800; color: var(--accent); }
+.player-card-overall small { font-size: 11px; color: var(--muted); }
+.player-card-close { font-size: 24px; background: none; border: none; color: var(--muted); cursor: pointer; align-self: flex-start; }
+.player-card-body { padding: 8px 18px 14px; display: grid; gap: 12px; }
+.player-card-body h3 { font-size: 13px; margin: 6px 0 4px; color: var(--accent); text-transform: uppercase; letter-spacing: 0.05em; }
+.player-card-body h3 small { text-transform: none; letter-spacing: 0; color: var(--muted); font-weight: 400; }
+.skill-row { display: grid; grid-template-columns: 140px 1fr 28px; align-items: center; gap: 10px; font-size: 13px; padding: 2px 0; }
+.skill-bar { height: 8px; background: rgba(255, 255, 255, 0.08); border-radius: 4px; overflow: hidden; position: relative; }
+.skill-bar::after { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: rgba(255, 255, 255, 0.25); }
+.skill-bar span { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
+.skill-value { text-align: right; font-variant-numeric: tabular-nums; }
+.player-card-foot { padding: 10px 18px 14px; font-size: 11px; color: var(--muted); }
+@media (max-width: 480px) { .skill-row { grid-template-columns: 110px 1fr 28px; } }
+.loading { min-height: 100vh; display: grid; place-items: center; color: var(--muted); font-size: 18px; }
+.plate-action { font-size: 12px; color: var(--muted); min-height: 15px; }
+
+.seat-active .plate { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(242, 193, 78, 0.3), 0 3px 10px rgba(0, 0, 0, 0.5); }
+.seat-winner .plate { border-color: var(--green); box-shadow: 0 0 0 3px rgba(47, 158, 107, 0.4), 0 3px 10px rgba(0, 0, 0, 0.5); }
+.seat-winner .plate-action { color: #8fe0b8; }
+.seat-folded { opacity: 0.5; }
+.seat-out { opacity: 0.32; }
+
+/* A player's chips, in the player area in front of them, with any dealer or blind button beside. */
+.stack {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.button-disc {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 800;
+  color: #16181d;
+  border: 2px solid #16181d;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.7);
+  pointer-events: auto;
+}
+.button-d { background: #fbfbf8; }
+.button-sb { background: #ffd9e6; }
+.button-bb { background: var(--gold); }
+
+/* A bet pushed over the line: chips with the amount beside them. */
+.bet {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+.bet .chip-stack, .stack-row .chip-stack, .pot .chip-stack { flex-wrap: nowrap; max-width: none; }
+.bet-label {
+  background: rgba(3, 8, 24, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: #fff;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ---------- Hand log ---------- */
+
+.log {
+  width: 250px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--panel-edge);
+  min-height: 0;
+  background: var(--panel);
+}
+.log h2 { margin: 0; padding: 12px 14px 8px; font-size: 14px; font-weight: 600; }
+.log-lines { flex: 1; min-height: 0; overflow-y: auto; padding: 0 14px 12px; font-size: 13px; }
+.log-heading {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.log-line { padding: 2px 0; }
+
+/* ---------- Bottom bar ---------- */
+
+.bottom-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  min-height: 84px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--panel-edge);
+  background: var(--panel);
+}
+.status { min-width: 170px; font-weight: 600; }
+.status-block { display: grid; gap: 3px; min-width: 190px; }
+.pot-info { display: flex; gap: 12px; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.pot-info strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.seed { margin-left: auto; display: flex; align-items: center; gap: 14px; color: var(--muted); font-size: 12px; }
+.link-button {
+  border: 1px solid var(--panel-edge);
+  background: transparent;
+  color: var(--text);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+.link-button:hover { background: var(--panel-edge); }
+.link-button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+
+.action-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; }
+.action-buttons { display: flex; gap: 8px; }
+
+.btn {
+  border: 0;
+  border-radius: 8px;
+  padding: 11px 20px;
+  min-width: 108px;
+  font: inherit;
+  font-weight: 700;
+  color: #fff;
+  cursor: pointer;
+}
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn:focus-visible, .presets button:focus-visible, .sizing input:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 2px;
+}
+.btn-fold { background: var(--red); }
+.btn-call { background: var(--blue); }
+.btn-raise { background: var(--green); }
+.btn:hover:not(:disabled) { filter: brightness(1.12); }
+
+.sizing { display: flex; align-items: center; gap: 10px; }
+.presets { display: flex; gap: 4px; }
+.presets button {
+  border: 1px solid var(--panel-edge);
+  background: transparent;
+  color: var(--text);
+  border-radius: 6px;
+  padding: 6px 9px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.presets button:hover { background: var(--panel-edge); }
+.sizing input[type="range"] { width: 170px; accent-color: var(--green); }
+.dollar { margin-right: -6px; font-weight: 700; color: var(--muted); }
+.sizing input[type="number"] {
+  width: 96px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--panel-edge);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 900px) {
+  .log { display: none; }
+  .seat { width: 132px; }
+  .plate { padding: 5px 6px; }
+  .plate-name { font-size: 12.5px; gap: 5px; }
+  .flag { width: 16px; height: 12px; }
+  .chip { width: 22px; height: 22px; font-size: 10px; }
+}
+
+/* Dealer and blind buttons, over the betting line beside the player's bet. */
+.buttons {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  gap: 4px;
+}
+.button-disc { width: 30px; height: 30px; font-size: 12px; border-color: #fff; box-shadow: 0 0 0 2px #03060f, 0 3px 6px rgba(0, 0, 0, 0.8); }
+
+/* The pot with this street's bets added, shown while bets are still in front of players. */
+.pot-total { color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap; }
+
+
+/* Round the ends the player area is narrow, so stacks there are two chips wide. */
+.stack:not(.stack-row) .chip-stack { max-width: 58px; }
+
+/* Display options in the top bar. */
+.options { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+
+/* Live stats on the player card. */
+.stat-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+@media (max-width: 520px) { .stat-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.stat {
+  display: grid; justify-items: center; padding: 6px 4px; border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.stat-name { font-size: 11px; color: var(--muted); font-weight: 700; letter-spacing: 0.04em; }
+.stat-value { font-size: 16px; font-weight: 800; color: var(--accent); font-variant-numeric: tabular-nums; }
+.stat-count { font-size: 10px; color: var(--muted); }
+
+/* Chip Mode off: amounts instead of chips, for stacks, bets and the pot. */
+.amount-tag {
+  background: rgba(3, 8, 24, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: #fff;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pot .amount-tag { font-size: 16px; padding: 3px 14px; }
+.amount-stack { background: rgba(3, 8, 24, 0.55); }
+
+/* Each hand in the log starts with its number. */
+.log-hand {
+  margin-top: 14px;
+  padding-top: 8px;
+  border-top: 1px solid var(--panel-edge);
+  color: var(--gold);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+.log-lines > .log-hand:first-child { margin-top: 0; border-top: none; padding-top: 0; }
+
+/* All-in: a red, pulsing glow and a badge on the plate until the hand is decided. */
+.seat-allin .plate {
+  border-color: #ff3b3b !important;
+  box-shadow: 0 0 0 3px rgba(255, 59, 59, 0.45), 0 0 22px rgba(255, 40, 40, 0.75);
+  animation: allin-pulse 1.1s ease-in-out infinite;
+}
+.plate { position: relative; }
+.allin-badge {
+  position: absolute; top: -10px; right: -8px;
+  background: #d61f1f; color: #fff; font-size: 10px; font-weight: 900; letter-spacing: 0.08em;
+  padding: 2px 6px; border-radius: 6px; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
+}
+@keyframes allin-pulse {
+  0%, 100% { box-shadow: 0 0 0 3px rgba(255, 59, 59, 0.45), 0 0 14px rgba(255, 40, 40, 0.55); }
+  50% { box-shadow: 0 0 0 4px rgba(255, 59, 59, 0.7), 0 0 30px rgba(255, 40, 40, 0.95); }
+}
+
+/* Hand headings in the feed open the hand viewer. */
+.log-hand-link { display: block; width: 100%; text-align: left; background: none; border-left: none; border-right: none; border-bottom: none; font-family: inherit; cursor: pointer; }
+.log-hand-link:hover { color: #ffe08a; }
+
+/* Hand viewer. */
+.hand-viewer { --main: #12306e; --accent: #6fa6ee; width: min(640px, 100%); }
+.viewer-board { display: flex; gap: 6px; }
+.card-unseen { opacity: 0.4; }
+.viewer-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.viewer-table td { padding: 5px 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); vertical-align: middle; }
+.viewer-pos { color: var(--muted); font-weight: 700; width: 52px; }
+.viewer-name { font-weight: 600; }
+.viewer-cards { display: flex; gap: 4px; }
+.viewer-what { color: var(--muted); }
+.viewer-net { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.viewer-net.up { color: #8fe0b8; }
+.viewer-net.down { color: #f19a9a; }
+.viewer-winner .viewer-name { color: #8fe0b8; }
+.viewer-folded { opacity: 0.6; }
+
+/* The winning hand at a showdown, in the feed. */
+.log-win { color: #8fe0b8; font-weight: 600; }
+
+/* Leaderboard. */
+.leaderboard-button { color: var(--text); border-color: var(--logo); }
+.leaderboard { --main: #12306e; --accent: #6fa6ee; width: min(560px, 100%); }
+.lb-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.lb-table th { text-align: left; font-size: 11px; color: var(--muted); font-weight: 700; padding: 4px 6px; }
+.lb-table td { padding: 6px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+.lb-table .lb-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lb-rank { color: var(--muted); width: 44px; }
+.lb-name { font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.lb-muted { color: var(--muted); }
+.lb-hero td { background: rgba(63, 134, 224, 0.18); }
+.lb-open { cursor: pointer; }
+.lb-open:hover td { background: rgba(255, 255, 255, 0.07); }
+
+.lb-prize { color: #f2c14e; }
+
+/* Finish screen */
+.finish { --main: #12306e; --accent: #6fa6ee; width: min(600px, 100%); }
+.finish-head { display: flex; align-items: center; gap: 16px; padding: 18px; border-bottom: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); }
+.finish-head > div:nth-child(2) { flex: 1; min-width: 0; }
+.finish-place { font-size: 44px; font-weight: 900; line-height: 1; color: var(--muted); min-width: 72px; text-align: center; }
+.finish-itm .finish-place { color: #c9d4e8; }
+.finish-win .finish-place { color: #f2c14e; text-shadow: 0 0 18px rgba(242, 193, 78, 0.5); }
+.finish-win { background: linear-gradient(90deg, rgba(242, 193, 78, 0.16), transparent); }
+.finish-up { color: #5fd38a; font-weight: 700; }
+.finish-down { color: #ef6b6b; font-weight: 700; }
+.finish-bust { margin: 4px 0 0; font-size: 14px; }
+.finish-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.finish-grid > div { background: rgba(255, 255, 255, 0.04); border-radius: 8px; padding: 8px 4px; display: grid; justify-items: center; gap: 2px; }
+.finish-grid span, .finish-grid .link-button { font-size: 15px; font-weight: 800; }
+.finish-grid small { font-size: 11px; color: var(--muted); }
+.finish-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 18px 16px; }
+@media (max-width: 520px) { .finish-grid { grid-template-columns: repeat(3, 1fr); } }
+
+/* Player clocks: 10 s free each turn (the bar), then the 10-minute bank runs */
+.plate-clock { position: relative; margin-top: 3px; height: 14px; border-radius: 7px; background: rgba(0, 0, 0, 0.35); overflow: hidden; font-size: 10px; line-height: 14px; text-align: center; color: rgba(255, 255, 255, 0.55); font-variant-numeric: tabular-nums; }
+.plate-clock .shot { position: absolute; inset: 0 auto 0 0; background: linear-gradient(90deg, #2f9e5b, #5fd38a); transition: width 0.2s linear; }
+.plate-clock .bank { position: relative; }
+.plate-clock.ticking { color: #fff; font-weight: 700; }
+.plate-clock.in-bank { background: #b8862b; color: #fff; }
+.plate-clock.in-bank.low { background: #c0392b; animation: allin-pulse 1s infinite; }
+
+.log-took { float: right; margin-left: 8px; color: var(--muted); font-size: 0.85em; font-variant-numeric: tabular-nums; }
+
+/* The big level clock, bottom left behind the table */
+.level-clock { position: absolute; left: 0; bottom: 0; z-index: 0; padding: 10px 16px; border-radius: 12px; background: rgba(10, 22, 48, 0.85); border: 1px solid rgba(111, 166, 238, 0.35); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4); pointer-events: none; min-width: 150px; }
+.level-clock-level { font-size: 12px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; color: #6fa6ee; }
+.level-clock-time { font-size: 56px; font-weight: 900; line-height: 1.05; font-variant-numeric: tabular-nums; color: #fff; }
+.level-clock-blinds { font-size: 14px; font-weight: 700; color: #dfe7f5; }
+.level-clock-next { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.level-clock.soon .level-clock-time { color: #ef6b6b; animation: allin-pulse 1s infinite; }
+@media (max-height: 700px) { .level-clock { padding: 6px 10px; min-width: 0; } .level-clock-time { font-size: 32px; } .level-clock-blinds { font-size: 12px; } }
+
+/* Structure */
+.lb-table tr.lvl-done td { opacity: 0.45; }
+.lb-table tr.lvl-now td { background: rgba(111, 166, 238, 0.18); font-weight: 800; color: #fff; }
+.lvl-tag { margin-left: 6px; font-size: 10px; font-weight: 800; padding: 1px 5px; border-radius: 4px; background: #6fa6ee; color: #0a1630; vertical-align: middle; }
+
+/* ---- Animations ---- */
+/* Hole cards fly in from the middle, one at a time round the table. */
+.deal-in { animation: deal-in 0.45s cubic-bezier(0.2, 0.8, 0.3, 1) var(--deal-delay, 0ms) both; }
+@keyframes deal-in {
+  from { transform: translate(var(--dx), var(--dy)) scale(0.55) rotate(-25deg); opacity: 0; }
+  20% { opacity: 1; }
+  to { transform: none; opacity: 1; }
+}
+/* A fold: the cards slide toward the middle and vanish. */
+.deal-in.muck { animation: muck 0.38s ease-in 0ms forwards; }
+@keyframes muck {
+  from { transform: none; opacity: 1; }
+  to { transform: translate(calc(var(--dx) * 0.45), calc(var(--dy) * 0.45)) scale(0.6) rotate(20deg); opacity: 0; }
+}
+/* Board cards flip over onto the felt. */
+.board { position: relative; }
+.board-in { animation: board-in 0.42s cubic-bezier(0.2, 0.8, 0.3, 1) var(--board-delay, 0ms) both; transform-origin: center; }
+@keyframes board-in {
+  from { transform: translateY(-26px) rotateY(90deg) scale(0.9); opacity: 0; }
+  50% { opacity: 1; }
+  to { transform: none; opacity: 1; }
+}
+/* Burn cards: one face down to the left of the board before each street. */
+.burn-pile { position: absolute; right: calc(100% + 10px); top: 50%; width: 30px; height: 42px; transform: translateY(-50%); }
+.board .burn-pile .card { position: absolute; left: 0; top: 0; --card-w: clamp(20px, 2.2vw, 30px); }
+.burn-in { animation: burn-in 0.3s ease-out both; }
+@keyframes burn-in {
+  from { transform: translate(60px, -40px) rotate(25deg); opacity: 0; }
+  to { transform: translate(var(--burn-offset), var(--burn-offset)) rotate(-8deg); opacity: 0.85; }
+}
+/* Bets slide out from the player's chips. */
+.bet-in { animation: bet-in 0.28s cubic-bezier(0.2, 0.8, 0.3, 1) both; }
+@keyframes bet-in {
+  from { transform: translate(var(--dx), var(--dy)) scale(0.85); opacity: 0.2; }
+  to { transform: none; opacity: 1; }
+}
+/* The street's bets swept into the pot. */
+.bet-sweep { animation: bet-sweep 0.42s ease-in 0.05s forwards; }
+@keyframes bet-sweep {
+  from { transform: none; opacity: 1; }
+  85% { opacity: 1; }
+  to { transform: translate(var(--dx), var(--dy)) scale(0.8); opacity: 0; }
+}
+/* The pot pushed to the winner. */
+.pot-award { animation: pot-award 0.65s cubic-bezier(0.5, 0, 0.3, 1) var(--award-delay, 0ms) both; }
+@keyframes pot-award {
+  from { transform: none; opacity: 1; }
+  85% { opacity: 1; }
+  to { transform: translate(var(--dx), var(--dy)) scale(0.9); opacity: 0; }
+}
+/* The acting player's plate breathes a little. */
+.seat-active .plate { animation: turn-glow 1.4s ease-in-out infinite; }
+@keyframes turn-glow {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(242, 193, 78, 0.9), 0 0 10px rgba(242, 193, 78, 0.35); }
+  50% { box-shadow: 0 0 0 2px rgba(242, 193, 78, 1), 0 0 22px rgba(242, 193, 78, 0.7); }
+}
+/* A winner's plate flashes gold. */
+.seat-winner .plate { animation: win-flash 0.9s ease-out 0.4s both; }
+@keyframes win-flash {
+  0% { box-shadow: 0 0 0 0 rgba(95, 211, 138, 0); }
+  30% { box-shadow: 0 0 0 4px rgba(95, 211, 138, 1), 0 0 30px rgba(95, 211, 138, 0.9); }
+  100% { box-shadow: 0 0 0 3px rgba(47, 158, 107, 0.5), 0 0 12px rgba(47, 158, 107, 0.4); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .deal-in, .board-in, .burn-in, .bet-in, .bet-sweep, .pot-award, .seat-active .plate, .seat-winner .plate { animation-duration: 1ms !important; animation-delay: 0ms !important; }
+}
+
+/* After a showdown: the winning five lift and glow, the other cards fade. */
+.card.card-win { box-shadow: 0 0 0 3px #f2c14e, 0 0 16px rgba(242, 193, 78, 0.85); translate: 0 -6px; transition: translate 0.3s ease, box-shadow 0.3s ease; }
+.card.card-dim { filter: brightness(0.5) saturate(0.6); transition: filter 0.3s ease; }
+
+.sound-test { position: fixed; left: 50%; top: 70px; transform: translateX(-50%); z-index: 60; display: flex; flex-wrap: wrap; gap: 6px; max-width: 520px; padding: 10px; border-radius: 10px; background: rgba(10, 22, 48, 0.95); border: 1px solid rgba(111, 166, 238, 0.5); }
+
+.stats-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.stats-switch { display: inline-flex; border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent); border-radius: 6px; overflow: hidden; }
+.stats-switch button { background: none; border: none; color: var(--muted); font-size: 11px; padding: 3px 8px; cursor: pointer; text-transform: none; letter-spacing: 0; }
+.stats-switch button.on { background: var(--accent); color: #0a1630; font-weight: 700; }
+
+.lb-tables { display: flex; gap: 8px; flex-wrap: wrap; }
+.lb-table-chip { display: grid; gap: 2px; padding: 6px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.05); font-size: 12px; color: var(--muted); }
+.lb-table-chip strong { color: var(--text); font-size: 13px; }
+.lb-table-chip.yours { outline: 1px solid #6fa6ee; }
+.lb-same-table { color: #6fa6ee !important; font-weight: 700; }
+
+/* Final Table / In The Money popups */
+.moment { --main: #12306e; --accent: #f2c14e; width: min(460px, 100%); padding: 24px 24px 20px; text-align: center; display: grid; gap: 12px; justify-items: center; }
+.moment-title { font-size: 40px; font-weight: 900; letter-spacing: 0.02em; color: #f2c14e; text-shadow: 0 0 24px rgba(242, 193, 78, 0.55); animation: moment-in 0.6s cubic-bezier(0.2, 0.9, 0.3, 1.3) both; }
+.moment-money .moment-title { color: #5fd38a; text-shadow: 0 0 24px rgba(95, 211, 138, 0.55); }
+.moment-text { margin: 0; color: #dfe7f5; font-size: 15px; }
+.moment-list { margin: 0; padding: 0; list-style: none; width: 100%; display: grid; gap: 3px; counter-reset: seat; }
+.moment-list li { display: flex; justify-content: space-between; padding: 4px 10px; border-radius: 6px; background: rgba(255, 255, 255, 0.04); font-size: 13px; }
+@keyframes moment-in { from { transform: scale(0.4); opacity: 0; } to { transform: none; opacity: 1; } }
+/* Move notices */
+.notices { position: fixed; top: 64px; left: 50%; transform: translateX(-50%); z-index: 70; display: grid; gap: 6px; pointer-events: none; }
+.notice { padding: 8px 14px; border-radius: 8px; background: rgba(10, 22, 48, 0.95); border: 1px solid rgba(111, 166, 238, 0.5); color: #fff; font-size: 14px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4); animation: notice-in 0.3s ease-out both; }
+@keyframes notice-in { from { transform: translateY(-10px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+.table-label { font-weight: 800; color: #6fa6ee; }
+
+.knocked-out p { margin: 2px 0 0; font-size: 13px; line-height: 1.5; }
+
+/* The table's number, printed on the felt above the logo */
+.felt-table { font-size: 12px; font-weight: 800; letter-spacing: 0.25em; text-transform: uppercase; color: color-mix(in srgb, var(--logo) 70%, transparent); margin-bottom: 2px; }
+
+.late-reg { color: #5fd38a; font-weight: 700; }
+.level-clock-latereg { font-size: 12px; color: #5fd38a; margin-top: 4px; font-weight: 700; }
+
+.playing-out .moment-text { font-variant-numeric: tabular-nums; }
+.playing-out-bar { height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.12); overflow: hidden; margin: 12px 0 4px; }
+.playing-out-bar > div { height: 100%; background: #5fd38a; transition: width 0.15s linear; }
+
+.lb-filters { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 12px; }
+.lb-search { flex: 1 1 200px; min-width: 0; padding: 6px 10px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.2); background: rgba(0, 0, 0, 0.25); color: inherit; font: inherit; }
+.lb-toggle { display: flex; gap: 6px; align-items: center; font-size: 0.9em; cursor: pointer; }
+
+
+/* ---------- Table colours ----------
+   Every table is one colour: felt, betting line, logo and print, player area
+   and rail are shades of it. Each event gets one (`tableTheme` in App.tsx);
+   every final table is the championship gold. Blue is the original table. */
+.table-theme-green {
+  --felt: #0f5a32; --felt-deep: #093d22; --line: #020a05; --logo: #62d394;
+  --player-area: #2f9e5c; --player-area-deep: #23824a; --rail: #03140b;
+}
+.table-theme-red {
+  --felt: #7a1620; --felt-deep: #520e15; --line: #0d0203; --logo: #f28b91;
+  --player-area: #d6404b; --player-area-deep: #b8323c; --rail: #170405;
+}
+.table-theme-purple {
+  --felt: #45207a; --felt-deep: #2e1454; --line: #07030d; --logo: #bd98f2;
+  --player-area: #7d4fd6; --player-area-deep: #6a3fbf; --rail: #0e0618;
+}
+.table-theme-yellow {
+  --felt: #b8900f; --felt-deep: #8c6a06; --line: #1a1300; --logo: #fff0a6;
+  --player-area: #f2cd2e; --player-area-deep: #dcb41c; --rail: #1f1700;
+}
+/* White: an ivory table with dark print. */
+.table-theme-white {
+  --felt: #e4e7ec; --felt-deep: #c3c9d3; --line: #2a2f38; --logo: #5a6375;
+  --player-area: #f8f9fb; --player-area-deep: #e2e6ec; --rail: #22262e;
+}
+/* Black: a black table with silver print. */
+.table-theme-black {
+  --felt: #1a1b1f; --felt-deep: #0d0e10; --line: #000000; --logo: #a9adb7;
+  --player-area: #3a3c43; --player-area-deep: #2c2e34; --rail: #050506;
+}
+
+/* ---------- The final table: championship gold ----------
+   Everything else in the series is one plain colour; the final table is the
+   one table that is dressed up. A spotlight in a darkened room, a black
+   leather rail with gold piping and a travelling gleam, satin gold rail
+   inside, a deep gold brocade felt with a sheen and a few sparkles, a gold
+   betting line, gold-foil lettering, and a golden flash as it is revealed. */
+.table-theme-final {
+  --felt: #4a3200; --felt-deep: #1f1400; --line: #e9bd4c; --logo: #ffd977;
+  --player-area: #e8b93a; --player-area-deep: #b9851a; --rail: #0d0904;
+  isolation: isolate;
+}
+/* The room: dim, with a warm spotlight on the table. */
+.table-theme-final::before {
+  content: "";
+  position: absolute;
+  inset: -16px;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: 18px;
+  background:
+    radial-gradient(ellipse 46% 42% at 50% 46%, rgba(255, 214, 120, 0.22), transparent 70%),
+    linear-gradient(180deg, rgba(255, 226, 150, 0.10), transparent 35%),
+    radial-gradient(ellipse at 50% 50%, transparent 45%, rgba(0, 0, 0, 0.55) 100%);
+  animation: final-room 1.6s ease-out both;
+}
+/* The rail: black leather, gold piping on both edges, a gleam that travels round it. */
+.table-theme-final .felt {
+  border-color: var(--rail);
+  background:
+    linear-gradient(115deg, rgba(255, 255, 255, 0) 30%, rgba(255, 248, 220, 0.35) 45%, rgba(255, 255, 255, 0) 60%),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.05) 0 1px, transparent 1px 4px),
+    radial-gradient(ellipse at 50% 20%, #f7d877 0%, var(--player-area) 45%, var(--player-area-deep) 100%);
+  box-shadow:
+    0 0 0 2px #f3cf6b,
+    0 0 0 5px #1a1206,
+    0 0 0 7px #b98a22,
+    0 0 50px 6px rgba(245, 196, 66, 0.42),
+    0 24px 60px rgba(0, 0, 0, 0.75),
+    inset 0 0 0 2px #f6d77c,
+    inset 0 0 0 4px rgba(26, 18, 6, 0.65),
+    inset 0 2px 18px rgba(255, 240, 190, 0.45);
+  animation: final-reveal 1.4s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@property --gleam { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+.table-theme-final .felt::before {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--rail-width, 16px));
+  border-radius: 999px;
+  border: var(--rail-width, 16px) solid transparent;
+  background: conic-gradient(from var(--gleam), transparent 0deg, rgba(255, 233, 160, 0.0) 300deg, rgba(255, 236, 170, 0.75) 340deg, rgba(255, 255, 240, 0.95) 350deg, transparent 360deg) border-box;
+  -webkit-mask: linear-gradient(#000 0 0) padding-box, linear-gradient(#000 0 0) border-box;
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) padding-box exclude, linear-gradient(#000 0 0) border-box;
+  pointer-events: none;
+  animation: final-gleam 9s linear infinite;
+}
+/* Inside the line: deep gold felt with a faint brocade, a sheen, and a gold double line. */
+.table-theme-final .felt-inner {
+  background:
+    radial-gradient(ellipse 55% 45% at 50% 38%, rgba(255, 220, 130, 0.14), transparent 70%),
+    repeating-linear-gradient(45deg, rgba(255, 215, 110, 0.06) 0 2px, transparent 2px 14px),
+    repeating-linear-gradient(-45deg, rgba(255, 215, 110, 0.06) 0 2px, transparent 2px 14px),
+    radial-gradient(ellipse at center, var(--felt) 0%, var(--felt-deep) 100%);
+  border-color: var(--line);
+  box-shadow:
+    0 0 0 2px #3d2700,
+    0 0 14px rgba(255, 210, 100, 0.55),
+    inset 0 0 0 3px rgba(61, 39, 0, 0.9),
+    inset 0 0 0 4px rgba(255, 217, 119, 0.5),
+    inset 0 0 50px rgba(0, 0, 0, 0.55);
+}
+/* A few sparkles on the felt, twinkling at their own pace. */
+.table-theme-final .felt-inner::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 18% 30%, rgba(255, 246, 210, 0.9) 0 1.5px, transparent 2.5px),
+    radial-gradient(circle at 82% 26%, rgba(255, 246, 210, 0.9) 0 1.5px, transparent 2.5px),
+    radial-gradient(circle at 26% 74%, rgba(255, 246, 210, 0.8) 0 1px, transparent 2px),
+    radial-gradient(circle at 74% 78%, rgba(255, 246, 210, 0.8) 0 1px, transparent 2px),
+    radial-gradient(circle at 10% 52%, rgba(255, 246, 210, 0.7) 0 1px, transparent 2px),
+    radial-gradient(circle at 90% 54%, rgba(255, 246, 210, 0.7) 0 1px, transparent 2px);
+  animation: final-twinkle 3.2s ease-in-out infinite alternate;
+}
+/* Gold-foil lettering with a shine that passes now and then. */
+.table-theme-final .logo-name,
+.table-theme-final .logo-line,
+.felt-table-final {
+  background: linear-gradient(100deg, #e0a93a 0%, #fff0b8 22%, #ffd45e 40%, #ffffff 50%, #f0b83c 62%, #ffe9a3 80%, #d39a2c 100%);
+  background-size: 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: final-foil 6s ease-in-out infinite;
+}
+.table-theme-final .logo { filter: drop-shadow(0 1px 0 #140c00) drop-shadow(0 0 1px #140c00) drop-shadow(0 0 12px rgba(255, 205, 90, 0.5)); }
+/* The label: "✦ FINAL TABLE ✦", bigger and engraved. */
+.felt-table-final {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(11px, 5.5cqh, 17px);
+  letter-spacing: 0.32em;
+  margin-right: -0.32em;
+  margin-bottom: clamp(2px, 1cqh, 6px);
+  filter: drop-shadow(0 1px 0 #140c00) drop-shadow(0 0 1px #140c00) drop-shadow(0 0 8px rgba(255, 205, 90, 0.45));
+}
+.felt-table-final::before, .felt-table-final::after { content: "✦"; margin: 0 0.6em; }
+/* Board slots outlined in gold, with a faint glow. */
+.table-theme-final .card-empty {
+  border-color: #f2c14e;
+  background: rgba(255, 215, 110, 0.07);
+  box-shadow: 0 0 8px rgba(255, 205, 90, 0.35), inset 0 0 6px rgba(255, 205, 90, 0.2);
+  opacity: 0.9;
+}
+.table-theme-final .pot-label { border-color: rgba(242, 193, 78, 0.7); box-shadow: 0 0 10px rgba(242, 193, 78, 0.25); }
+
+@keyframes final-reveal {
+  0% { opacity: 0; transform: scale(0.94); filter: brightness(2.2) saturate(0.6); }
+  45% { opacity: 1; filter: brightness(1.5) saturate(1.1); }
+  100% { opacity: 1; transform: scale(1); filter: none; }
+}
+@keyframes final-room { from { opacity: 0; } to { opacity: 1; } }
+@keyframes final-gleam { to { --gleam: 360deg; } }
+@keyframes final-foil { 0%, 55% { background-position: 100% 0; } 85%, 100% { background-position: 0% 0; } }
+@keyframes final-twinkle { 0% { opacity: 0.25; } 40% { opacity: 0.9; } 70% { opacity: 0.4; } 100% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .table-theme-final::before, .table-theme-final .felt, .table-theme-final .felt::before, .table-theme-final .felt-inner::after,
+  .table-theme-final .logo-name, .table-theme-final .logo-line, .felt-table-final { animation: none !important; }
+}
+
+/* The event being played, beside the series name. */
+.event-name { font-size: 14px; font-weight: 700; color: var(--gold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }

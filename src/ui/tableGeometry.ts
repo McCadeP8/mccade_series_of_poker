@@ -1,0 +1,108 @@
+/**
+ * Where things go on the table.
+ *
+ * The table is a stadium shape: a rectangle with a half circle on each end.
+ * Everything on it (seats, chip stacks, bets) is placed by an angle round the
+ * table and a distance in from the outer edge, so each item keeps its place
+ * relative to the rail and the betting line whatever size the window is.
+ */
+
+export interface TableGeometry {
+  /** The table's box inside the table area, in pixels. */
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+  /** Centre of the table. */
+  readonly cx: number;
+  readonly cy: number;
+  /** Width of the dark outer rail. */
+  readonly rail: number;
+  /** Width of the player area between the rail and the betting line. */
+  readonly ring: number;
+  /** Thickness of the betting line. */
+  readonly line: number;
+}
+
+export interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
+const RAIL = 16;
+const LINE = 5;
+/** The betting line sits this share of the table's height in from the rail. */
+const RING_SHARE = 0.15;
+
+/** Share of the area's width each table takes: fewer seats, a shorter table. */
+const WIDTH_SHARE: Record<number, number> = { 10: 0.78, 9: 0.76, 8: 0.74, 7: 0.72, 6: 0.7, 5: 0.66, 4: 0.62, 3: 0.57, 2: 0.52 };
+
+/** Lays the table out inside an area of the given size, for a table of 2 to 10 seats (fewer seats: a shorter table). */
+export function tableGeometry(areaWidth: number, areaHeight: number, seats = 9): TableGeometry {
+  // Room is left above for the top player's cards and below for the human's.
+  const share = WIDTH_SHARE[seats] ?? 0.76;
+  const left = areaWidth * (1 - share) / 2;
+  const top = areaHeight * 0.16;
+  const width = areaWidth * share;
+  const height = areaHeight * 0.64;
+  return {
+    left,
+    top,
+    width,
+    height,
+    cx: left + width / 2,
+    cy: top + height / 2,
+    rail: RAIL,
+    ring: Math.max(0, Math.round(RING_SHARE * (height - 2 * RAIL))),
+    line: LINE,
+  };
+}
+
+/** The angle, in degrees, of a seat. Seat 0 is bottom centre and seats run clockwise. */
+export function seatAngle(seat: number, seatCount: number): number {
+  return 90 + (seat * 360) / seatCount;
+}
+
+/**
+ * The point at `angle` degrees round the table and `inset` pixels in from its
+ * outer edge. A negative inset is outside the table. Angles run clockwise on
+ * screen from 0 at the right, so 90 is the bottom.
+ */
+export function pointOnTable(table: TableGeometry, angle: number, inset: number): Point {
+  const halfW = table.width / 2;
+  const halfH = table.height / 2;
+  const radians = (angle * Math.PI) / 180;
+  const ux = Math.cos(radians);
+  const uy = Math.sin(radians);
+
+  // Work with the long side lying along x, then turn back if the table is tall.
+  const wide = halfW >= halfH;
+  const along = wide ? ux : uy;
+  const across = wide ? uy : ux;
+  const radius = Math.min(halfW, halfH) - inset;
+  const straight = Math.abs(halfW - halfH);
+  if (radius <= 0) return { x: table.cx, y: table.cy };
+
+  // A ray from the centre meets either a straight side or one of the round ends.
+  let distance = Math.abs(across) > 1e-9 ? radius / Math.abs(across) : Infinity;
+  if (Math.abs(distance * along) > straight) {
+    distance =
+      straight * Math.abs(along) +
+      Math.sqrt(Math.max(0, radius * radius - straight * straight * across * across));
+  }
+  return { x: table.cx + distance * ux, y: table.cy + distance * uy };
+}
+
+/** Distances in from the outer edge for the things placed on the table. */
+export function tableInsets(table: TableGeometry) {
+  return {
+    /** Name plates and hole cards sit outside the rail. */
+    seat: -52,
+    /** A player's chips sit in the middle of the player area. */
+    stack: table.rail + table.ring / 2,
+    /** The inner edge of the betting line. */
+    insideLine: table.rail + table.ring + table.line,
+    /** A bet sits just over the line. */
+    bet: table.rail + table.ring + table.line + 20,
+  };
+}

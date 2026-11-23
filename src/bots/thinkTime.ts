@@ -1,0 +1,62 @@
+/**
+ * How long a bot takes to act, in milliseconds. Real players are quick with
+ * easy folds and slow with big decisions, so the time grows with what is at
+ * stake: the street, the share of the stack it costs, and whether the action
+ * itself is big (a raise or an all-in). Each player has their own tempo, and
+ * now and then someone tanks into their time bank.
+ */
+import type { Action, BettingState, LegalActions } from "../engine/betting";
+
+export interface ThinkInput {
+  readonly betting: BettingState;
+  readonly legal: LegalActions;
+  readonly action: Action;
+  /** The player's personal speed: 1 is average, 0.7 quick, 1.4 slow. */
+  readonly tempo: number;
+  /** Bank left, so a tank never runs a bot out of time. */
+  readonly bankLeft: number;
+  readonly delay: number;
+  readonly rng: () => number;
+}
+
+/** Overall speed of bot thinking, tuned so play runs about 30 hands an hour. */
+const PACE = 2.4;
+
+const STREET_FACTOR = { preflop: 1, flop: 1.25, turn: 1.45, river: 1.7 } as const;
+
+export function thinkTime({ betting, legal, action, tempo, bankLeft, delay, rng }: ThinkInput): number {
+  const me = betting.players[legal.seat]!;
+  const stack = Math.max(1, me.stack);
+  const pot = betting.players.reduce((sum, p) => sum + p.totalCommitted, 0);
+  const street = STREET_FACTOR[betting.street];
+  // How much of the stack is on the line, 0 to 1.
+  const stake = Math.min(1, Math.max(legal.callAmount, action.type === "raise" || action.type === "bet" ? action.to - me.committed : 0) / stack);
+  const easyFold = action.type === "fold" && betting.street === "preflop" && stake < 0.15;
+
+  let seconds = easyFold ? 1.5 : action.type === "check" ? 2 : 2.8;
+  seconds *= street;
+  if (action.type === "raise" || action.type === "bet") seconds += 1.5;
+  seconds += stake * 9; // a call for your tournament life is not instant
+  if (pot > stack * 0.5 && !easyFold) seconds += 2;
+  // Log-normal noise: mostly near the mean, sometimes a lot longer.
+  const noise = Math.exp((gaussian(rng) * 0.35));
+  let ms = seconds * tempo * noise * PACE * 1000;
+
+  // A tank: a big decision, now and then, goes deep into the time bank.
+  if (stake > 0.35 && rng() < 0.06) ms = delay + rng() * Math.min(45_000, bankLeft * 0.2);
+
+  // Never time out: leave a second in hand.
+  return Math.round(Math.max(400, Math.min(ms, delay + bankLeft - 1000)));
+}
+
+/** A player's tempo from their id: steady, so the same player is always quick or slow. */
+export function tempoFor(id: number): number {
+  const x = Math.sin(id * 12.9898 + 78.233) * 43758.5453;
+  const u = x - Math.floor(x);
+  return 0.7 + u * 0.7;
+}
+
+function gaussian(rng: () => number): number {
+  const u = Math.max(1e-9, rng());
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rng());
+}

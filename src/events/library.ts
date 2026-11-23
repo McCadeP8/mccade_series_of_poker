@@ -1,0 +1,207 @@
+/**
+ * The event library: McCade's event sheet (`data/events/events.csv`, one row
+ * per event) and structure sheet (`data/events/structures.csv`, one row per
+ * level, keyed by event number), turned into tournaments the game can play.
+ *
+ * `readLibrary` parses both and lists every problem it finds (missing
+ * columns, unreadable days, events with no structure). `eventOptions` turns
+ * one event into tournament options: its blinds and level lengths, stack,
+ * table max, days, flights, late registration, re-entries, real prize pool and
+ * places paid, and a field drawn to match its expected entries.
+ */
+import { toughnessForBuyIn } from "../players/field";
+import type { BlindLevel } from "../game/session";
+import { levelStartMs } from "../game/session";
+import { parseDays, type DayPlan, type TournamentOptions } from "../game/tournament";
+
+export interface EventDef {
+  readonly number: number;
+  readonly name: string;
+  readonly game: string;
+  readonly buyIn: number;
+  readonly tableMax: number;
+  readonly startingStack: number;
+  /** The real prize pool, dollars. */
+  readonly prizes: number;
+  /** Real entries, re-entries included. */
+  readonly expectedEntries: number;
+  readonly placesPaid: number;
+  /** Re-entries allowed each person (Infinity: unlimited). */
+  readonly reEntries: number;
+  readonly days: readonly DayPlan[];
+  /** Registration is open through this level (from 1) and closes when it ends. */
+  readonly lateRegCloseLevel: number;
+  readonly flights: number;
+  readonly dayStart: string;
+  readonly levels: readonly BlindLevel[];
+}
+
+export interface Library {
+  readonly events: readonly EventDef[];
+  /** Everything that couldn't be read, by event: shown to McCade, never silently guessed. */
+  readonly problems: readonly string[];
+}
+
+/** Games the engine can play today. */
+export const PLAYABLE_GAMES = new Set(["NLH"]);
+
+/** CSV rows as objects by header (quoted fields, commas inside quotes, CRLF or LF). */
+export function parseCsv(text: string): Record<string, string>[] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (quoted) {
+      if (c === '"' && text[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else if (c === '"') quoted = false;
+      else field += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ",") {
+      row.push(field);
+      field = "";
+    } else if (c === "\n" || c === "\r") {
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+    } else field += c;
+  }
+  if (field !== "" || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  const [header, ...body] = rows;
+  if (!header) return [];
+  const keys = header.map((h) => h.trim().replace(/^﻿/, ""));
+  return body.filter((r) => r.some((v) => v.trim() !== "")).map((r) => Object.fromEntries(keys.map((k, i) => [k, (r[i] ?? "").trim()])));
+}
+
+const num = (s: string | undefined) => (s === undefined || s === "" ? NaN : Number(s.replace(/[$,\s]/g, "")));
+
+/** Reads both sheets. Blank event rows (just a number) are skipped. */
+export function readLibrary(eventsCsv: string, structuresCsv: string): Library {
+  const problems: string[] = [];
+  const levelsByEvent = new Map<number, { level: number; level_: BlindLevel }[]>();
+  for (const r of parseCsv(structuresCsv)) {
+    const event = num(r.event);
+    const level = num(r.level);
+    const minutes = num(r.minutes);
+    const sb = num(r.small_blind);
+    const bb = num(r.big_blind);
+    const ante = r.ante === "" ? 0 : num(r.ante);
+    if ([event, level, minutes, sb, bb, ante].some((x) => !Number.isFinite(x))) {
+      problems.push(`Structure row for event ${r.event || "?"} level ${r.level || "?"}: a number is missing or unreadable`);
+      continue;
+    }
+    const list = levelsByEvent.get(event) ?? [];
+    list.push({ level, level_: { smallBlind: sb, bigBlind: bb, ante, ms: minutes * 60_000 } });
+    levelsByEvent.set(event, list);
+  }
+
+  const events: EventDef[] = [];
+  for (const r of parseCsv(eventsCsv)) {
+    const number = num(r.event);
+    if (!r.name) continue; // a row still to be filled in
+    const where = `Event ${r.event}`;
+    const need = (key: string) => {
+      const v = num(r[key]);
+      if (!Number.isFinite(v)) problems.push(`${where}: \`${key}\` is missing or not a number ("${r[key] ?? ""}")`);
+      return v;
+    };
+    const buyIn = need("buy_in");
+    const tableMax = need("table_max");
+    const startingStack = need("starting_stack");
+    const prizes = need("prizes");
+    const expectedEntries = need("expected_entries");
+    const placesPaid = need("places_paid");
+    const lateRegCloseLevel = need("late_reg_close_level");
+    const flights = r.flights ? need("flights") : 1;
+    const rebuysText = (r.rebuys ?? "").toLowerCase();
+    const reEntries = rebuysText === "unlimited" ? Infinity : rebuysText === "" ? 0 : num(rebuysText);
+    if (!Number.isFinite(reEntries) && reEntries !== Infinity) problems.push(`${where}: \`rebuys\` should be a number or "unlimited" ("${r.rebuys}")`);
+    let days: DayPlan[] = [];
+    try {
+      days = parseDays(r.days ?? "");
+    } catch (e) {
+      problems.push(`${where}: \`days\` "${r.days ?? ""}": ${(e as Error).message}. Write it like 10,10,F5,Winner`);
+    }
+    const levels = (levelsByEvent.get(number) ?? []).sort((a, b) => a.level - b.level);
+    if (levels.length === 0) problems.push(`${where}: no structure rows in structures.csv`);
+    levels.forEach((l, i) => {
+      if (l.level !== i + 1) problems.push(`${where}: structure levels should run 1, 2, 3... (found level ${l.level} in place ${i + 1})`);
+    });
+    if (Number.isFinite(lateRegCloseLevel) && lateRegCloseLevel > levels.length) problems.push(`${where}: late registration runs through level ${lateRegCloseLevel}, past the ${levels.length} levels in the structure`);
+    if (tableMax < 2 || tableMax > 10) problems.push(`${where}: \`table_max\` should be 2 to 10`);
+    if (!PLAYABLE_GAMES.has(r.game ?? "")) problems.push(`${where}: ${r.game || "no game"} isn't playable yet (coming soon)`);
+    events.push({
+      number,
+      name: r.name,
+      game: r.game ?? "",
+      buyIn,
+      tableMax,
+      startingStack,
+      prizes,
+      expectedEntries,
+      placesPaid,
+      reEntries,
+      days,
+      lateRegCloseLevel,
+      flights,
+      dayStart: r.day_start ?? "",
+      levels: levels.map((l) => l.level_),
+    });
+  }
+  return { events, problems };
+}
+
+/**
+ * Of an event's entries, the share that are re-entries, as our re-entry model
+ * produces for this many re-entries allowed, measured with `npm run event-sim`
+ * (event #2, one re-entry, registration through level 12 into Day 2: about 39% of entries):
+ * the field starts with entries × (1 − this) unique players.
+ */
+export const RE_ENTRY_SHARE: Record<number, number> = { 0: 0, 1: 0.39, 2: 0.46 };
+const reEntryShare = (allowed: number) => RE_ENTRY_SHARE[Math.min(allowed, 2)] ?? 0.24;
+
+/** Of the unique players, the share seated when the cards go in the air; the rest register late. */
+export const START_SHARE = 0.55;
+
+/** One event as tournament options (seed, names and you are added by the caller). */
+export function eventOptions(e: EventDef): Omit<TournamentOptions, "seed" | "names" | "heroId"> {
+  // Open through the listed level: it closes when that level ends.
+  const closeMs = levelStartMs({ levels: e.levels }, Math.max(0, e.lateRegCloseLevel));
+  // Re-entries are this share of all entries, so the unique players are the rest.
+  const unique = e.expectedEntries * (1 - reEntryShare(e.reEntries));
+  const perFlight = unique / e.flights;
+  const start = Math.max(2, Math.round(perFlight * START_SHARE));
+  const late = Math.max(0, perFlight - start);
+  const poolSize = 50_000;
+  return {
+    playerCount: start,
+    seatsPerTable: e.tableMax,
+    startingStack: e.startingStack,
+    levels: e.levels,
+    levelMs: e.levels[0]?.ms ?? 60 * 60_000,
+    handOverheadMs: 35_000,
+    overheadPerPlayerMs: 1_000,
+    buyIn: e.buyIn,
+    buyInDollars: e.buyIn,
+    prizeShare: e.prizes / (e.expectedEntries * e.buyIn),
+    paidShare: e.placesPaid / e.expectedEntries,
+    lateRegistration:
+      closeMs > 0
+        ? { closeMs, rushFromMs: Math.max(0, closeMs - 60 * 60_000), poolSize, joinChance: late / poolSize, rushShare: 0.3 }
+        : undefined,
+    days: e.days,
+    flights: e.flights,
+    reEntry: e.reEntries > 0 ? { maxReEntries: e.reEntries, delayMs: [60_000, 300_000] } : undefined,
+    handForHandMs: 120_000,
+    historyPerTable: e.expectedEntries > 200 ? 3 : undefined,
+    fieldToughness: toughnessForBuyIn(e.buyIn),
+  };
+}

@@ -1,0 +1,364 @@
+/**
+ * The hand log: a finished hand written out as three flat tables.
+ *
+ *   hands    one row per hand
+ *   players  one row per player in a hand
+ *   actions  one row per action
+ *
+ * Every value is a string, number, boolean or null, so the tables export
+ * straight to CSV or JSON for analysis in Python. A logged hand holds enough to
+ * be replayed exactly: the seed, the setup and every action.
+ *
+ * Each action also records the actor's hand strength (from their own cards
+ * and the board at that moment only).
+ */
+import {
+  applyAction,
+  legalActions,
+  potTotal,
+  startHand as startBetting,
+  type Action,
+  type AnteType,
+  type BettingState,
+  type Street,
+} from "./betting";
+import { cardToString } from "./cards";
+import { actInHand, dealHand, finishHand, type Hand, type HandConfig } from "./hand";
+import { describeHand } from "./handRank";
+import { strengthNow } from "./handStrength";
+
+const BOARD_CARDS: Record<Street, number> = { preflop: 0, flop: 3, turn: 4, river: 5 };
+import type { HandResult } from "./pots";
+
+export interface HandRow {
+  handId: string;
+  /** The tournament or sitting this hand belongs to. */
+  gameId: string;
+  handNumber: number;
+  /** Blind level, counting from 1. */
+  level: number;
+  variant: "NLHE";
+  seed: number;
+  playerCount: number;
+  buttonSeat: number;
+  smallBlind: number;
+  bigBlind: number;
+  ante: number;
+  anteType: AnteType;
+  anteFirst: boolean;
+  /** No small blind was posted (dead small blind after a player left the table). */
+  deadSmallBlind?: boolean;
+  /** "table.hand", e.g. "1.14": table 1's 14th hand. */
+  label?: string;
+  /** Tournament clock at the deal and at the end of the hand, in ms. */
+  startClockMs?: number;
+  endClockMs?: number;
+  /** Community cards, for example "2d 5d 3s Ks 3h". Empty if the hand ended before the flop. */
+  board: string;
+  /**
+   * All five community cards, including any that were never dealt because the
+   * hand ended early: the cards that would have come off the deck next.
+   */
+  fullBoard: string;
+  /** The last street that had betting. */
+  street: Street;
+  /** "showdown" or "uncontested" (everyone else folded). */
+  ending: "showdown" | "uncontested";
+  /** Every chip that went in, including any uncalled bet later returned. */
+  totalPot: number;
+  actionCount: number;
+  /** Players still in the tournament when the hand began. */
+  playersLeft: number;
+}
+
+export interface HandPlayerRow {
+  handId: string;
+  /** Seat within this hand, 0 to playerCount - 1, clockwise. */
+  seat: number;
+  /** Seat at the table, which stays the same from hand to hand. */
+  tableSeat: number;
+  name: string;
+  isHero: boolean;
+  /** BTN, SB, BB, UTG, UTG+1, HJ, CO; heads-up the button is "BTN/SB". */
+  position: string;
+  startingStack: number;
+  startingStackBb: number;
+  /** For example "As Kd". */
+  holeCards: string;
+  /** Chips put in over the hand, not counting a big blind ante. */
+  committed: number;
+  /** Chips won from pots. */
+  won: number;
+  /** Uncalled chips returned. */
+  refunded: number;
+  finalStack: number;
+  /** Final stack minus starting stack. */
+  net: number;
+  /** The street the player folded on, or null. */
+  foldedOn: Street | null;
+  allIn: boolean;
+  wentToShowdown: boolean;
+  wonAPot: boolean;
+  /** For example "Pair of fives". Null unless the player went to showdown. */
+  handDescription: string | null;
+  /** Finishing place if the player busted on this hand, otherwise null. */
+  place: number | null;
+}
+
+export interface ActionRow {
+  handId: string;
+  /** Order within the hand, starting at 0. */
+  actionIndex: number;
+  street: Street;
+  seat: number;
+  position: string;
+  action: "fold" | "check" | "call" | "bet" | "raise";
+  /** Chips this action added to the pot. */
+  amount: number;
+  /** The player's total for the street after the action. */
+  to: number;
+  allIn: boolean;
+  /** Chips the player needed to call before acting. */
+  toCall: number;
+  /** toCall / (winnable pot + toCall), or 0 when there was nothing to call. The winnable pot leaves out chips beyond what this player can match. */
+  potOdds: number;
+  potBefore: number;
+  potAfter: number;
+  stackBefore: number;
+  stackAfter: number;
+  /** Stack-to-pot ratio after the action, using the effective stack. */
+  sprAfter: number;
+  /** Players not folded after the action. */
+  playersInHand: number;
+  /** The actor's hand strength (0 to 1) from their own cards and the board at that moment. */
+  handStrength: number;
+}
+
+export interface HandLog {
+  hand: HandRow;
+  players: HandPlayerRow[];
+  actions: ActionRow[];
+}
+
+/** Who was sitting in a hand seat. Optional: unnamed seats are called "Seat N". */
+export interface LoggedPlayer {
+  readonly name: string;
+  readonly tableSeat: number;
+  readonly isHero: boolean;
+  /** Finishing place if this hand knocked them out. */
+  readonly place?: number | null;
+}
+
+export interface HandLogMeta {
+  readonly handId: string;
+  readonly gameId?: string;
+  readonly handNumber?: number;
+  readonly level?: number;
+  readonly playersLeft?: number;
+  /** How the hand is named: "table.hand", e.g. "1.14". */
+  readonly label?: string;
+  /** Tournament clock when the hand was dealt and when it ended, in ms. */
+  readonly startClockMs?: number;
+  readonly endClockMs?: number;
+  /** By hand seat. */
+  readonly players?: readonly LoggedPlayer[];
+}
+
+/** Position names by seat, for example ["BTN", "SB", "BB", "UTG", "HJ", "CO"]. */
+export function positionNames(seatCount: number, button: number): string[] {
+  const names = new Array<string>(seatCount).fill("");
+  if (seatCount === 2) {
+    names[button] = "BTN/SB";
+    names[(button + 1) % 2] = "BB";
+    return names;
+  }
+  names[button] = "BTN";
+  names[(button + 1) % seatCount] = "SB";
+  names[(button + 2) % seatCount] = "BB";
+  // The seats between the big blind and the button, in the order they act.
+  const middle = seatCount - 3;
+  for (let index = 0; index < middle; index++) {
+    const fromButton = middle - 1 - index;
+    const name =
+      fromButton === 0 ? "CO" : fromButton === 1 ? "HJ" : index === 0 ? "UTG" : `UTG+${index}`;
+    names[(button + 3 + index) % seatCount] = name;
+  }
+  return names;
+}
+
+const round = (value: number, places: number) => Number(value.toFixed(places));
+
+/** The stack that can actually be played for: no more than the biggest opponent still in. */
+function effectiveStack(state: BettingState, seat: number): number {
+  const own = state.players[seat]!.stack;
+  const opponents = state.players.filter((p) => p.seat !== seat && !p.folded).map((p) => p.stack);
+  return opponents.length ? Math.min(own, Math.max(...opponents)) : own;
+}
+
+function toAction(type: ActionRow["action"], to: number): Action {
+  return type === "bet" || type === "raise" ? { type: "raise", to } : { type };
+}
+
+/** Writes a finished hand out as its three tables. */
+export function buildHandLog(hand: Hand, result: HandResult, meta: HandLogMeta): HandLog {
+  const { config, betting } = hand;
+  const { handId } = meta;
+  const seatCount = config.stacks.length;
+  const positions = positionNames(seatCount, config.button);
+  const anteType: AnteType = (config.ante ?? 0) > 0 ? (config.anteType ?? "bigBlind") : "none";
+
+  // Walk the betting again from the start to capture the state around each action.
+  const actions: ActionRow[] = [];
+  const foldedOn = new Array<Street | null>(seatCount).fill(null);
+  let state = startBetting(config);
+  betting.log.forEach((record, actionIndex) => {
+    const before = state.players[record.seat]!;
+    const toCall = legalActions(state)!.callAmount;
+    const potBefore = potTotal(state);
+    // Only what this player can win: chips beyond what they can match (an overshove) aren't in their pot.
+    const myMax = before.totalCommitted + before.stack;
+    const winnable = state.players.reduce((sum, p) => sum + Math.min(p.totalCommitted, myMax), 0) + state.deadMoney;
+    state = applyAction(state, toAction(record.type, record.to));
+    const potAfter = potTotal(state);
+    if (record.type === "fold") foldedOn[record.seat] = record.street;
+    actions.push({
+      handId,
+      actionIndex,
+      street: record.street,
+      seat: record.seat,
+      position: positions[record.seat]!,
+      action: record.type,
+      amount: record.amount,
+      to: record.to,
+      allIn: record.allIn,
+      toCall,
+      potOdds: toCall > 0 ? round(toCall / (winnable + toCall), 4) : 0,
+      potBefore,
+      potAfter,
+      stackBefore: before.stack,
+      stackAfter: state.players[record.seat]!.stack,
+      sprAfter: round(effectiveStack(state, record.seat) / potAfter, 2),
+      playersInHand: state.players.filter((p) => !p.folded).length,
+      handStrength: strengthNow(hand.holeCards[record.seat]!, hand.board.slice(0, BOARD_CARDS[record.street])),
+    });
+  });
+
+  const showdown = betting.status === "showdown";
+  const winners = new Set(result.pots.flatMap((pot) => pot.winners));
+  const players: HandPlayerRow[] = betting.players.map((player) => {
+    const seat = player.seat;
+    const who = meta.players?.[seat];
+    const startingStack = config.stacks[seat]!;
+    const rank = result.ranks[seat];
+    return {
+      handId,
+      seat,
+      tableSeat: who?.tableSeat ?? seat,
+      name: who?.name ?? `Seat ${seat}`,
+      isHero: who?.isHero ?? false,
+      position: positions[seat]!,
+      startingStack,
+      startingStackBb: round(startingStack / config.bigBlind, 1),
+      holeCards: hand.holeCards[seat]!.map(cardToString).join(" "),
+      committed: player.totalCommitted,
+      won: result.winnings[seat]!,
+      refunded: result.refunds[seat]!,
+      finalStack: result.finalStacks[seat]!,
+      net: result.finalStacks[seat]! - startingStack,
+      foldedOn: foldedOn[seat]!,
+      allIn: player.allIn,
+      wentToShowdown: showdown && !player.folded,
+      wonAPot: winners.has(seat),
+      handDescription: rank ? describeHand(rank) : null,
+      place: who?.place ?? null,
+    };
+  });
+
+  const handRow: HandRow = {
+    handId,
+    gameId: meta.gameId ?? "",
+    handNumber: meta.handNumber ?? 1,
+    level: meta.level ?? 1,
+    variant: "NLHE",
+    seed: config.seed,
+    playerCount: seatCount,
+    buttonSeat: config.button,
+    smallBlind: config.smallBlind,
+    bigBlind: config.bigBlind,
+    ante: anteType === "none" ? 0 : (config.ante ?? 0),
+    anteType,
+    anteFirst: config.anteFirst ?? false,
+    ...(config.deadSmallBlind ? { deadSmallBlind: true } : {}),
+    board: hand.board.map(cardToString).join(" "),
+    fullBoard: [...hand.board, ...hand.deck.slice(0, 5 - hand.board.length)].map(cardToString).join(" "),
+    street: betting.street,
+    ending: showdown ? "showdown" : "uncontested",
+    totalPot: potTotal(betting),
+    actionCount: actions.length,
+    playersLeft: meta.playersLeft ?? seatCount,
+    ...(meta.label !== undefined ? { label: meta.label } : {}),
+    ...(meta.startClockMs !== undefined ? { startClockMs: meta.startClockMs, endClockMs: meta.endClockMs } : {}),
+  };
+
+  return { hand: handRow, players, actions };
+}
+
+/** The setup a logged hand was dealt from. */
+export function configFromLog(log: HandLog): HandConfig {
+  const { hand } = log;
+  const bySeat = log.players.slice().sort((a, b) => a.seat - b.seat);
+  return {
+    stacks: bySeat.map((player) => player.startingStack),
+    button: hand.buttonSeat,
+    smallBlind: hand.smallBlind,
+    bigBlind: hand.bigBlind,
+    ante: hand.ante,
+    anteType: hand.anteType,
+    anteFirst: hand.anteFirst,
+    deadSmallBlind: hand.deadSmallBlind,
+    seed: hand.seed,
+  };
+}
+
+/**
+ * Plays a logged hand again from its seed, setup and actions, and returns the
+ * hand and its payout. Throws if the log holds an action that is not legal.
+ */
+export function replayHand(log: HandLog): { hand: Hand; result: HandResult } {
+  let hand = dealHand(configFromLog(log));
+  const inOrder = log.actions.slice().sort((a, b) => a.actionIndex - b.actionIndex);
+  for (const row of inOrder) {
+    if (hand.betting.toAct !== row.seat) {
+      throw new Error(`Action ${row.actionIndex}: seat ${row.seat} acted out of turn`);
+    }
+    hand = actInHand(hand, toAction(row.action, row.to));
+  }
+  if (hand.betting.status === "betting") throw new Error("The logged hand stops before it is over");
+  return { hand, result: finishHand(hand) };
+}
+
+type Cell = string | number | boolean | null;
+
+/** Turns rows into CSV text with a header line. Null becomes an empty cell. */
+export function toCsv<Row extends object>(rows: readonly Row[]): string {
+  if (rows.length === 0) return "";
+  const columns = Object.keys(rows[0]!);
+  const cell = (value: Cell): string => {
+    if (value === null) return "";
+    const text = String(value);
+    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  const lines = rows.map((row) =>
+    columns.map((column) => cell((row as Record<string, Cell>)[column] ?? null)).join(","),
+  );
+  return [columns.join(","), ...lines].join("\n") + "\n";
+}
+
+/** Stacks many hand logs into the three tables. */
+export function combineLogs(logs: readonly HandLog[]) {
+  return {
+    hands: logs.map((log) => log.hand),
+    players: logs.flatMap((log) => log.players),
+    actions: logs.flatMap((log) => log.actions),
+  };
+}

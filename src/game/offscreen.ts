@@ -1,0 +1,105 @@
+/**
+ * The tables you aren't watching, run as jobs: catching the other tables up
+ * between your hands, and playing the whole event out once you're done. A job
+ * is plain data in and out, so it can run in the background worker
+ * (`tourWorker.ts`) or, where there is no worker, right here.
+ */
+import { botView } from "../bots/botInput";
+import { chooseSkilledAction } from "../bots/skilledBot";
+import { thinkTime, tempoFor } from "../bots/thinkTime";
+import type { HandLog } from "../engine/handLog";
+import type { Player } from "../players/createPlayer";
+import { bankAfter, TIME_BANK_MS, TURN_DELAY_MS } from "./clock";
+import { advanceTables, handLogSink, latestEntry, playersLeft, playerToAct, playOut, readyTable, tableOf, tourInfo, type Decider, type Tournament } from "./tournament";
+
+type Skills = Player["skills"];
+
+/** Who plays, by person (an entry's `person`; re-entries share it): each bot's skills and the id its tempo comes from. Null for you. */
+export interface FieldInit {
+  readonly heroId: number;
+  readonly field: readonly ({ readonly skills: Skills; readonly tempoId: number } | null)[];
+}
+
+export type Job =
+  /** Between your hands: the other tables catch up to your table's clock, then your table is made ready to deal. `tableId` is the table on screen. */
+  | { readonly kind: "between"; readonly tour: Tournament; readonly tableId: number; readonly banks: readonly number[] }
+  /** You're out (or out of time): everything else is played to the end. */
+  | { readonly kind: "playOut"; readonly tour: Tournament; readonly banks: readonly number[] };
+
+export interface JobResult {
+  readonly tour: Tournament;
+  /** Everyone's time banks after the job. */
+  readonly banks: number[];
+  /** Every hand finished during the job, for the whole-tournament stats. */
+  readonly logs: HandLog[];
+}
+
+export interface Progress {
+  readonly playersLeft: number;
+  readonly entries: number;
+  readonly handsDealt: number;
+}
+
+/**
+ * A bot short of time plays worse: under a minute left in its bank its
+ * Accuracy, Position and ICM awareness fall away, to almost nothing at zero.
+ */
+export function rushed(skills: Skills, bank: number): Skills {
+  if (bank >= RUSHED_BELOW_MS) return skills;
+  const keep = 0.1 + 0.9 * (bank / RUSHED_BELOW_MS);
+  return { ...skills, accuracy: skills.accuracy * keep, icmAwareness: skills.icmAwareness * keep, positionAwareness: skills.positionAwareness * keep };
+}
+const RUSHED_BELOW_MS = 60_000;
+
+/** Equity trials per off-screen decision: fewer in big fields, where thousands of hands are played out of sight. */
+const trialsFor = (entries: number) => (entries > 200 ? 12 : 40);
+
+/** How a bot (or you, sitting out) acts at a table you aren't watching. `banks` is spent as they think. */
+export function offscreenDecider(init: FieldInit, banks: number[], rng: () => number): Decider {
+  return (t, tableId, legal) => {
+    const table = t.tables[tableId]!;
+    const id = playerToAct(t, tableId)!;
+    const person = t.players[id]!.person;
+    // You are only played for when you've run out of time (sitting out); otherwise the table waits for you.
+    if (person === init.heroId) return (banks[id] ?? TIME_BANK_MS) <= 0 ? { action: legal.canCheck ? { type: "check" } : { type: "fold" }, ms: 0 } : null;
+    const player = init.field[person]!;
+    const bank = banks[id] ?? TIME_BANK_MS;
+    const action = chooseSkilledAction(botView(table.hand!, legal.seat), legal, rushed(player.skills, bank), rng, {
+      equityTrials: trialsFor(t.players.length),
+      tournament: tourInfo(t, id),
+    });
+    const ms = thinkTime({ betting: table.hand!.betting, legal, action, tempo: tempoFor(player.tempoId), bankLeft: bank, delay: TURN_DELAY_MS, rng });
+    banks[id] = bankAfter(bank, ms);
+    return { action, ms };
+  };
+}
+
+/** Runs one job. `onProgress` hears how a play-out is going. */
+export function runJob(init: FieldInit, job: Job, rng: () => number, onProgress?: (p: Progress) => void): JobResult {
+  const banks = job.banks.slice();
+  // Late entrants and re-entries may join during the job: each new entry starts with a full bank.
+  while (banks.length < job.tour.players.length + job.tour.arrivals.length) banks.push(TIME_BANK_MS);
+  const decide = offscreenDecider(init, banks, rng);
+  const logs: HandLog[] = [];
+  const before = handLogSink.current;
+  handLogSink.current = (log) => logs.push(log);
+  try {
+    let tour = job.tour;
+    if (job.kind === "between") {
+      const hero = latestEntry(tour, init.heroId);
+      const mine = hero < 0 ? null : tableOf(tour, hero);
+      // The table on screen is played by the game; the rest catch up to its clock.
+      const onScreen = mine !== null && mine !== job.tableId && !tour.tables[job.tableId]!.broken ? job.tableId : mine;
+      if (mine !== null) tour = advanceTables(tour, decide, tour.tables[onScreen ?? mine]!.clockMs, onScreen);
+      // Moves and table breaks happen between hands; then your table gets ready to deal (waiting on the others if it must).
+      tour = readyTable(tour, job.tableId, decide);
+      const at = (hero < 0 ? null : tableOf(tour, hero)) ?? job.tableId;
+      if (at !== job.tableId) tour = readyTable(tour, at, decide);
+    } else {
+      tour = playOut(tour, decide, onProgress ? (t) => onProgress({ playersLeft: playersLeft(t), entries: t.players.length, handsDealt: t.handsDealt }) : undefined);
+    }
+    return { tour, banks, logs };
+  } finally {
+    handLogSink.current = before;
+  }
+}

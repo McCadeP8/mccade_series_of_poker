@@ -1,0 +1,262 @@
+import { describe, expect, it } from "vitest";
+import { legalActions } from "../engine/betting";
+import { cardFromString } from "../engine/cards";
+import { actInHand, dealHand, type Hand } from "../engine/hand";
+import { createRng } from "../engine/rng";
+import { botView, SKILL_NAMES, type OpponentRead, type Skills, type TournamentInfo } from "./botInput";
+import { rankCorrelation, simulateTable, summarize } from "./skillStats";
+import {
+  AVERAGE_SKILLS,
+  CALM,
+  chooseSkilledAction,
+  effectiveSkills,
+  preflopPercentile,
+  updateMemory,
+  wantsRebuy,
+  gambleFactor,
+  reEntryChance,
+  comfortableBuyIn,
+  GAMBLE_WINDOW_MS,
+  type SkilledBotContext,
+} from "./skilledBot";
+
+const cards = (text: string) => text.split(" ").map(cardFromString);
+const withSkills = (changes: Partial<Skills>): Skills => ({ ...AVERAGE_SKILLS, ...changes });
+
+/**
+ * How often the first player to act (under the gun at a 6-handed table) does
+ * something, over many random deals.
+ */
+function firstInRate(
+  skills: Skills,
+  pick: (type: string, to: number, allIn: number) => boolean,
+  stackBb = 100,
+  context: SkilledBotContext = {},
+  deals = 1500,
+): number {
+  const rng = createRng(11);
+  let count = 0;
+  for (let i = 0; i < deals; i++) {
+    const stacks = [1000, 1000, 1000, stackBb * 10, 1000, 1000];
+    const hand = dealHand({ stacks, button: 0, smallBlind: 5, bigBlind: 10, ante: 10, anteType: "bigBlind", seed: i + 1 });
+    const legal = legalActions(hand.betting)!; // seat 3 acts first
+    const action = chooseSkilledAction(botView(hand, legal.seat), legal, skills, rng, context);
+    if (pick(action.type, action.type === "raise" ? action.to : 0, legal.maxRaiseTo)) count++;
+  }
+  return count / deals;
+}
+const plays = (type: string) => type !== "fold";
+const shoves = (type: string, to: number, allIn: number) => type === "raise" && to === allIn;
+
+describe("preflopPercentile", () => {
+  it("ranks starting hands sensibly", () => {
+    expect(preflopPercentile(cards("As Ah"))).toBeGreaterThan(0.99);
+    expect(preflopPercentile(cards("Ks Qs"))).toBeGreaterThan(preflopPercentile(cards("Kd 7c")));
+    expect(preflopPercentile(cards("7c 2d"))).toBeLessThan(0.05);
+  });
+});
+
+describe("skills seen in bot-only play", () => {
+  // 36 bots with random skills at six tables. For each skill, the bots with more
+  // of it should show more of its stat: a rank correlation near 1.
+  const rng = createRng(7);
+  const bots: Skills[] = [];
+  const stats: ReturnType<typeof summarize>[] = [];
+  for (let table = 0; table < 6; table++) {
+    const players = Array.from(
+      { length: 6 },
+      () => Object.fromEntries(SKILL_NAMES.map((name) => [name, 5 + Math.round(rng() * 90)])) as unknown as Skills,
+    );
+    bots.push(...players);
+    stats.push(...simulateTable(players, { hands: 2500, seed: 100 + table }).map(summarize));
+  }
+
+  const checks: [keyof Skills, keyof ReturnType<typeof summarize>][] = [
+    ["handsPlayed", "vpip"],
+    ["raiseVsCall", "raiseShare"],
+    ["reRaise", "threeBet"],
+    ["foldToReRaise", "foldToThreeBet"],
+    ["steal", "steal"],
+    ["blindDefense", "blindDefense"],
+    ["cBet", "cBet"],
+    ["foldToBets", "foldToBet"],
+    ["aggression", "aggression"],
+    ["bluff", "bluff"],
+    ["checkRaise", "checkRaise"],
+    ["showdown", "riverCall"],
+    ["betSizing", "betSize"],
+    ["positionAwareness", "positionGap"],
+  ];
+  for (const [skill, stat] of checks) {
+    it(`${skill} drives ${stat}`, () => {
+      // Compare with the skill as played: Accuracy pulls style toward good play.
+      const played = bots.map((b) => effectiveSkills(b)[skill]);
+      const correlation = rankCorrelation(played, stats.map((s) => s[stat]));
+      expect(correlation).toBeGreaterThan(0.5);
+    });
+  }
+
+  it("plays a realistic range of hands", () => {
+    const vpips = stats.map((s) => s.vpip);
+    expect(Math.min(...vpips)).toBeLessThan(0.25);
+    expect(Math.max(...vpips)).toBeGreaterThan(0.4);
+  });
+}, 120_000);
+
+describe("tournament skills", () => {
+  it("shoves a short stack sooner with a higher shove point", () => {
+    const early = firstInRate(withSkills({ shovePoint: 90 }), shoves, 18);
+    const late = firstInRate(withSkills({ shovePoint: 10 }), shoves, 18);
+    expect(early).toBeGreaterThan(0.1);
+    expect(late).toBe(0); // 18 big blinds is above its shove point
+  });
+
+  it("tightens up on the bubble by Bubble tightness", () => {
+    const bubble: TournamentInfo = { playersLeft: 46, placesPaid: 45, averageStack: 1000, myRank: 20, nextPayJump: 0, chipsInPlay: 46000, level: 5 };
+    const far: TournamentInfo = { ...bubble, playersLeft: 400 };
+    const tight = withSkills({ bubbleTightness: 95, icmAwareness: 50, handsPlayed: 70 });
+    const loose = withSkills({ bubbleTightness: 5, icmAwareness: 5, handsPlayed: 70 });
+    const onBubble = firstInRate(tight, plays, 100, { tournament: bubble });
+    expect(onBubble).toBeLessThan(firstInRate(tight, plays, 100, { tournament: far }) * 0.75);
+    expect(firstInRate(loose, plays, 100, { tournament: bubble })).toBeGreaterThan(onBubble * 1.3);
+  });
+
+  it("plays tighter when the buy-in matters more", () => {
+    expect(firstInRate(withSkills({ bankrollShare: 95 }), plays)).toBeLessThan(
+      firstInRate(withSkills({ bankrollShare: 5 }), plays) * 0.85,
+    );
+  });
+
+  it("re-enters by Rebuy probability", () => {
+    const rng = createRng(3);
+    const share = (rebuy: number) => {
+      let yes = 0;
+      for (let i = 0; i < 2000; i++) if (wantsRebuy(withSkills({ rebuy }), rng)) yes++;
+      return yes / 2000;
+    };
+    expect(share(0)).toBe(0);
+    expect(share(100)).toBe(1);
+    expect(share(30)).toBeGreaterThan(0.25);
+    expect(share(30)).toBeLessThan(0.35);
+  });
+});
+
+describe("mental and skill group", () => {
+  it("tilts after a big loss by the Tilt skill, and calms down over time", () => {
+    const hothead = withSkills({ tilt: 90 });
+    const steady = withSkills({ tilt: 10 });
+    const angry = updateMemory(CALM, hothead, -800, 1000);
+    expect(angry.tilt).toBeGreaterThan(0.7);
+    expect(updateMemory(CALM, steady, -800, 1000).tilt).toBeLessThan(0.15);
+    expect(updateMemory(CALM, hothead, -100, 1000).tilt).toBe(0); // a small loss is fine
+    let later = angry;
+    for (let i = 0; i < 6; i++) later = updateMemory(later, hothead, 0, 1000);
+    expect(later.tilt).toBeLessThan(0.1);
+
+    // On tilt it plays more hands.
+    expect(effectiveSkills(hothead, angry).handsPlayed).toBeGreaterThan(effectiveSkills(hothead).handsPlayed + 20);
+    expect(firstInRate(hothead, plays, 100, { memory: angry })).toBeGreaterThan(firstInRate(hothead, plays) * 1.3);
+  });
+
+  it("wins more with higher Accuracy", () => {
+    // Same style, different accuracy, heads-up for many hands.
+    const sharp = withSkills({ accuracy: 95 });
+    const sloppy = withSkills({ accuracy: 5 });
+    const [a, b] = simulateTable([sharp, sloppy], { hands: 2500, seed: 5, equityTrials: 30 });
+    expect(a!.net).toBeGreaterThan(0);
+    expect(a!.net).toBe(-b!.net);
+  }, 60_000);
+
+  it("bluffs more into players who fold a lot, by Adaptability", () => {
+    // A flop checked to the bot heads-up, holding nothing.
+    const base = dealHand({ stacks: [1000, 1000], button: 0, smallBlind: 5, bigBlind: 10, seed: 1 });
+    const flop: Hand = {
+      ...base,
+      holeCards: [cards("4c 5d"), cards("Ks Kh")],
+      board: cards("Ah Jd 9s"),
+      betting: { ...base.betting, street: "flop", currentBet: 0, toAct: 1, players: base.betting.players.map((p) => ({ ...p, committed: 0, actedAtBet: null })) },
+    };
+    // Seat 0 checks first postflop heads-up; build the spot for seat 0 instead.
+    const spot: Hand = { ...flop, holeCards: [cards("4c 5d"), cards("Ks Kh")], betting: { ...flop.betting, toAct: 0 } };
+    const legal = legalActions(spot.betting)!;
+    const folder: OpponentRead = { looseness: 0.3, aggression: 0.3, foldsToBets: 0.9, handsSeen: 100, showdownsSeen: 5 };
+    const reads = [undefined, folder];
+    const bluffRate = (adaptability: number) => {
+      const rng = createRng(9);
+      let bets = 0;
+      for (let i = 0; i < 2000; i++) {
+        const action = chooseSkilledAction(botView(spot, 0), legal, withSkills({ adaptability, bluff: 60, cBet: 0 }), rng, { reads, equityTrials: 20 });
+        if (action.type === "raise") bets++;
+      }
+      return bets / 2000;
+    };
+    expect(bluffRate(95)).toBeGreaterThan(bluffRate(5) * 1.3);
+  });
+});
+
+describe("ICM with real payouts", () => {
+  // Four left, three paid (5.5 / 2 / 1). A big stack shoves; a medium stack must decide,
+  // with a 300-chip stack in the small blind about to bust. Calling and losing finishes 4th for nothing.
+  const callRate = (icmAwareness: number, payouts?: number[]) => {
+    const rng = createRng(21);
+    let calls = 0;
+    const deals = 1500;
+    for (let i = 0; i < deals; i++) {
+      let hand = dealHand({ stacks: [2000, 300, 3700, 3000], button: 0, smallBlind: 50, bigBlind: 100, ante: 100, anteType: "bigBlind", seed: i + 1 });
+      // Seat 3 acts first and moves all-in; then it is seat 0's decision.
+      const shove = legalActions(hand.betting)!;
+      hand = actInHand(hand, { type: "raise", to: shove.maxRaiseTo });
+      const legal = legalActions(hand.betting)!;
+      expect(legal.seat).toBe(0);
+      const tournament: TournamentInfo = { playersLeft: 4, placesPaid: 3, averageStack: 2250, myRank: 3, nextPayJump: 1, chipsInPlay: 9000, level: 6, payouts };
+      const action = chooseSkilledAction(botView(hand, legal.seat), legal, withSkills({ icmAwareness, bubbleTightness: 50 }), rng, { tournament });
+      if (action.type !== "fold") calls++;
+    }
+    return calls / deals;
+  };
+  it("calls a bubble shove far less when it understands ICM", () => {
+    const aware = callRate(95, [5.5, 2, 1]);
+    const unaware = callRate(5, [5.5, 2, 1]);
+    expect(aware).toBeLessThan(unaware * 0.75);
+  });
+});
+
+describe("re-entry decisions", () => {
+  const at = (skills: Partial<Skills>, buyInDollars: number, freshBigBlinds = 50, entriesUsed = 1) =>
+    reEntryChance(withSkills(skills), { buyInDollars, freshBigBlinds, entriesUsed });
+
+  it("a median player is comfortable at $1,500; richer players at far more, poorer at far less", () => {
+    expect(comfortableBuyIn(44)).toBeCloseTo(1500);
+    expect(comfortableBuyIn(28)).toBeCloseTo(15_000);
+    expect(comfortableBuyIn(60)).toBeCloseTo(150);
+  });
+
+  it("is less likely the more the buy-in hurts, the shallower a fresh stack, and the more bullets fired", () => {
+    const keen = { rebuy: 80, bankrollShare: 30 };
+    expect(at(keen, 400)).toBeGreaterThan(at(keen, 1500));
+    expect(at(keen, 1500)).toBeGreaterThan(at(keen, 25_000));
+    expect(at(keen, 1500, 50)).toBeGreaterThan(at(keen, 1500, 8));
+    expect(at(keen, 1500, 100)).toBe(at(keen, 1500, 40));
+    expect(at(keen, 1500, 50, 2)).toBeCloseTo(at(keen, 1500, 50, 1) * 0.85);
+    // Temperament matters at any price.
+    expect(at({ rebuy: 90, bankrollShare: 40 }, 10_000)).toBeGreaterThan(at({ rebuy: 10, bankrollShare: 40 }, 10_000) * 1.5);
+    // Rich and keen: nearly always; poor and reluctant at a big buy-in: almost never.
+    expect(at({ rebuy: 95, bankrollShare: 5 }, 1500)).toBeGreaterThan(0.85);
+    expect(at({ rebuy: 10, bankrollShare: 80 }, 10_000)).toBeLessThan(0.02);
+  });
+});
+
+describe("gambling as re-entry closes", () => {
+  const info = (reEntryLeftMs: number | undefined, reEntryChance = 0.9) => ({ playersLeft: 20, placesPaid: 4, averageStack: 1000, myRank: 5, nextPayJump: 0, chipsInPlay: 20000, level: 2, reEntryLeftMs, reEntryChance });
+  it("only in the last 20 minutes, growing to the close, in proportion to how likely the player is to buy in again", () => {
+    const skills = withSkills({});
+    expect(gambleFactor(skills, info(undefined))).toBe(0);
+    expect(gambleFactor(skills, info(GAMBLE_WINDOW_MS + 1))).toBe(0);
+    const half = gambleFactor(skills, info(GAMBLE_WINDOW_MS / 2));
+    const end = gambleFactor(skills, info(0));
+    expect(half).toBeGreaterThan(0);
+    expect(end).toBeCloseTo(2 * half);
+    expect(end).toBeGreaterThan(0.5);
+    expect(gambleFactor(skills, info(0, 0.1))).toBeLessThan(0.1);
+  });
+});

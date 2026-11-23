@@ -1,0 +1,49 @@
+import { describe, expect, it } from "vitest";
+import { createRng } from "../engine/rng";
+import { createPlayer } from "../players/createPlayer";
+import { TIME_BANK_MS } from "./clock";
+import { runJob, type FieldInit } from "./offscreen";
+import { dealAt, EIGHTEEN_PLAYER, isTournamentOver, newTournament, placeIn, tableOf } from "./tournament";
+
+const field = (n: number): FieldInit => {
+  const rng = createRng(5);
+  return { heroId: 0, field: [null, ...Array.from({ length: n - 1 }, (_, i) => ({ skills: createPlayer(i + 1, rng).skills, tempoId: i + 1 }))] };
+};
+const names = Array.from({ length: 60 }, (_, i) => `P${i}`);
+
+describe("background jobs", () => {
+  it("between your hands: the other tables catch up to your clock and their hands come back as logs", () => {
+    const init = field(27);
+    let t = newTournament({ ...EIGHTEEN_PLAYER, playerCount: 27, seed: 3, names, heroId: 0 });
+    const mine = tableOf(t, 0)!;
+    t = dealAt(t, mine);
+    // Pretend your hand took ten minutes, then ended: catch the others up to it.
+    const yours = { ...t.tables[mine]!, clockMs: 10 * 60_000 };
+    t = { ...t, tables: t.tables.map((x) => (x.id === mine ? yours : x)) };
+    const banks = Array.from({ length: 27 }, () => TIME_BANK_MS);
+    const { tour, logs, banks: after } = runJob(init, { kind: "between", tour: t, tableId: mine, banks }, createRng(1));
+    for (const table of tour.tables) if (table.id !== mine && !table.broken) expect(table.clockMs).toBeGreaterThanOrEqual(10 * 60_000);
+    expect(logs.length).toBeGreaterThan(0);
+    expect(logs.every((log) => !log.players.some((p) => p.tableSeat === 0))).toBe(true);
+    expect(after.some((b, i) => b !== banks[i])).toBe(true);
+    // The input is left alone (it is the page's state).
+    expect(banks.every((b) => b === TIME_BANK_MS)).toBe(true);
+  });
+
+  it("once you're out: plays everyone else to a winner, reporting progress", () => {
+    const init = field(18);
+    let t = newTournament({ ...EIGHTEEN_PLAYER, seed: 4, names, heroId: 0 });
+    // You bust at once: your chips go to the player next to you.
+    const players = t.players.map((p) => (p.id === 0 ? { ...p, stack: 0 } : p.id === 1 ? { ...p, stack: p.stack * 2 } : p));
+    const tables = t.tables.map((x) => ({ ...x, chairs: x.chairs.map((c) => (c === 0 ? null : c)) }));
+    t = { ...t, players, tables, bustOrder: [0] };
+    const seen: number[] = [];
+    const { tour, logs } = runJob(init, { kind: "playOut", tour: t, banks: Array.from({ length: 18 }, () => TIME_BANK_MS) }, createRng(2), (p) => seen.push(p.playersLeft));
+    expect(isTournamentOver(tour)).toBe(true);
+    expect(placeIn(tour, 0)).toBe(18);
+    expect(tour.players.reduce((a, p) => a + p.stack, 0)).toBe(18 * EIGHTEEN_PLAYER.startingStack);
+    expect(logs.length).toBe(tour.handsDealt);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen[0]).toBe(17);
+  });
+});

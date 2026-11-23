@@ -1,0 +1,1479 @@
+/**
+ * A multi-table tournament: players spread over tables of nine, each table
+ * playing its own hands on its own copy of the tournament clock. Between
+ * hands the tournament keeps the tables even (a player moves from a table two
+ * or more bigger), breaks tables as the field shrinks, and redraws for the
+ * final table. Near the money it can play hand-for-hand: every table plays one
+ * hand, waits for the others, and each such hand costs exactly two minutes.
+ *
+ * Positions use the dead-button rule: the big blind moves on one player each
+ * hand, the small blind goes where the big blind was (dead when that player
+ * has gone), and the button where the small blind was (dead when that chair is
+ * empty). So nobody escapes or doubles up on blinds when players bust or move.
+ *
+ * No screen code lives here: tests, the simulator and the game all drive it.
+ * `tableView` gives one table as a single-table `Session`, which the game
+ * screen already knows how to draw.
+ */
+import { wsopBands, wsopPayouts } from "./payouts";
+import { reEntryChance } from "../bots/skilledBot";
+import type { Skills } from "../bots/botInput";
+import type { TournamentInfo } from "../bots/botInput";
+import { legalActions, type Action, type LegalActions } from "../engine/betting";
+import { actInHand, dealHand, finishHand, isHandOver, type Hand } from "../engine/hand";
+import { buildHandLog, type HandLog } from "../engine/handLog";
+import type { HandResult } from "../engine/pots";
+import { createRng } from "../engine/rng";
+import { DEFAULT_LEVELS, levelIndexAt, levelNumberAt, levelStartMs, type BlindLevel, type Session, type SessionOptions } from "./session";
+
+export interface TournamentOptions {
+  readonly seed: number;
+  readonly playerCount: number;
+  readonly seatsPerTable: number;
+  readonly startingStack: number;
+  readonly levels: readonly BlindLevel[];
+  /** Tournament time per level, in ms. */
+  readonly levelMs: number;
+  readonly handOverheadMs: number;
+  readonly overheadPerPlayerMs: number;
+  /** Names by player id. Player 0 is you, unless `heroId` says otherwise. */
+  readonly names: readonly string[];
+  /** Your player id, or null for a bots-only event. */
+  readonly heroId: number | null;
+  /** Fixed prizes by place, 1st first, in buy-ins. Leave out to pay by the size of the field (`payoutsFor`). */
+  readonly payouts?: readonly number[];
+  readonly buyIn: number;
+  /**
+   * Late registration until `closeMs` on the clock. Each of the `poolSize`
+   * players waiting in the pool joins with chance `joinChance` (so the number of
+   * late entrants is Poisson, averaging poolSize × joinChance). Most trickle in at
+   * random through the early part (a Poisson process up to `rushFromMs`); a
+   * `rushShare` of them pile in during the last minutes before it closes. Each
+   * takes a seat (opening a new table when the others are full) with a starting stack.
+   */
+  readonly lateRegistration?: {
+    readonly closeMs: number;
+    readonly rushFromMs: number;
+    readonly poolSize: number;
+    readonly joinChance: number;
+    readonly rushShare: number;
+  };
+  /** Hand-for-hand starts at this many players left (while there is more than one table). Default: one more than are paid. */
+  readonly handForHandAt?: number;
+  /** Tournament time each hand-for-hand hand costs, however long it really took. */
+  readonly handForHandMs?: number;
+  /** Keep only each table's last this-many hand logs (big fields: memory stays flat). Default: all. */
+  readonly historyPerTable?: number;
+  /**
+   * The event's field character: how tough its players are, before the opponent
+   * quality setting shifts it (`src/players/field.ts`; 0 is an ordinary field,
+   * +1 about one standard deviation of overall better). Event data only: the
+   * engine doesn't use it; whoever draws the players does. Default 0.
+   */
+  readonly fieldToughness?: number;
+  /**
+   * Tournament days: how many levels each day plays (Day 1 first). When a day's
+   * last level ends, each table finishes its hand and stops; once all have,
+   * chips are bagged (stacks carry over) and everyone left is redrawn to new
+   * seats for the next day, with the button drawn again. After the listed days
+   * the event plays on to a winner. Leave out for a one-day event.
+   */
+  readonly dayLevels?: readonly number[];
+  /**
+   * Tournament days in full (instead of `dayLevels`): how each day before the
+   * last ends. `levels`: after that many levels (counted from where the day
+   * started; a level already under way counts as the first). `playersLeft`:
+   * when the field is down to that many (no new hands; hands under way finish).
+   * Both: whichever comes first. The day after the last entry plays to a
+   * winner. `parseDays("10,10,F5,Winner")` builds it from the event sheet.
+   */
+  readonly days?: readonly DayPlan[];
+  /**
+   * Re-entry: a player who busts while late registration is open may buy in
+   * again, as a new entry (a new player id, seated like a late entrant at a
+   * random open seat, usually another table). `maxReEntries` is how many times
+   * each person may re-enter (0 = freezeout, 1 = one re-entry, Infinity = unlimited);
+   * anyone who has used them all is out for good.
+   * Bots decide with `chance` (by person, 0 to 1, from their Rebuy skill) and
+   * come back `delayMs` later (min, max: the trip to the cage); you decide on
+   * screen (`reEnter`). Places and the prize pool count entries, not people.
+   */
+  /**
+   * Starting flights: Day 1 is played as this many separate flights (Day 1A,
+   * 1B, ...), each with `playerCount` starting players and its own late
+   * registration and re-entries. Flights never mix on Day 1 (tables balance and
+   * break within their flight); at the end of Day 1 the survivors of every
+   * flight are bagged and redrawn together for Day 2. The flights are played
+   * side by side on the clock (in real life they're on different days; it makes
+   * no difference to the play). Needs `dayLevels`. Default 1.
+   */
+  readonly flights?: number;
+  /** The flight you play (0 = Day 1A). Default 0. */
+  readonly heroFlight?: number;
+  /** The event's table colour (see TABLE_COLORS in App.tsx); final tables are always gold. Default: picked from the seed. */
+  readonly tableColor?: string;
+  /** Share of each buy-in that goes into the prize pool (real events: prizes ÷ (entries × buy-in)). Default 1 − HOUSE_FEE. */
+  readonly prizeShare?: number;
+  /** Share of the entries paid (real events: places paid ÷ entries). Default about a fifth for small fields, 15% for big ones. */
+  readonly paidShare?: number;
+  /** The buy-in in dollars, for players weighing whether to buy in again. Default $1,500. */
+  readonly buyInDollars?: number;
+  readonly reEntry?: {
+    readonly maxReEntries: number;
+    /**
+     * By person: the skills a bot decides with (`reEntryChance`: temperament,
+     * whether it can afford the buy-in, how deep a fresh stack would be, how
+     * many bullets it has fired). Null for you.
+     */
+    readonly skills?: readonly (Pick<Skills, "rebuy" | "bankrollShare" | "accuracy"> | null)[];
+    /** By person: a fixed chance instead (for tests). */
+    readonly chance?: readonly number[];
+    readonly delayMs: readonly [number, number];
+  };
+}
+
+export const EIGHTEEN_PLAYER: Omit<TournamentOptions, "seed" | "names"> = {
+  playerCount: 18,
+  seatsPerTable: 9,
+  startingStack: 1000,
+  levels: DEFAULT_LEVELS,
+  levelMs: 30 * 60_000,
+  handOverheadMs: 35_000,
+  overheadPerPlayerMs: 1_000,
+  heroId: 0,
+  payouts: [9, 5, 2, 1],
+  buyIn: 1,
+  handForHandMs: 120_000,
+};
+
+/**
+ * The standard event: 8 players at the start, about 10 more registering during
+ * the first two levels (most events end with 14 to 22), paid by the size of the field.
+ */
+export const LATE_REG_EVENT: Omit<TournamentOptions, "seed" | "names"> = {
+  ...EIGHTEEN_PLAYER,
+  playerCount: 8,
+  payouts: undefined,
+  // 50,000 in the pool, each with a 1 in 5,000 chance: about 10 late entrants. A third of them come in the last 5 minutes.
+  lateRegistration: { closeMs: 60 * 60_000, rushFromMs: 55 * 60_000, poolSize: 50_000, joinChance: 1 / 5000, rushShare: 1 / 3 },
+  buyInDollars: 1500,
+  // One re-entry each while registration is open, 1 to 5 minutes after busting. The game fills in each bot's skills.
+  reEntry: { maxReEntries: 1, delayMs: [60_000, 300_000] },
+};
+
+/**
+ * A big event: 200 at the start, about 800 more through two hours of late
+ * registration (about 1,000 entries). They come steadily for the first 110
+ * minutes (about 4.7 a minute), then the last 10 minutes are a rush (about 28 a minute).
+ */
+export const BIG_EVENT: Omit<TournamentOptions, "seed" | "names"> = {
+  ...EIGHTEEN_PLAYER,
+  playerCount: 200,
+  payouts: undefined,
+  // 400,000 in the pool, each with a 1 in 500 chance: about 800 late entrants. 35% of them come in the last 10 minutes.
+  lateRegistration: { closeMs: 120 * 60_000, rushFromMs: 110 * 60_000, poolSize: 400_000, joinChance: 1 / 500, rushShare: 0.35 },
+  historyPerTable: 3,
+  buyInDollars: 1500,
+  reEntry: { maxReEntries: 1, delayMs: [60_000, 300_000] },
+  // Day 1 and Day 2 play 10 levels each; Day 3 plays to a winner. Placeholder until the real WSOP structures arrive.
+  dayLevels: [10, 10],
+};
+
+/** Share of entry fees kept by the house; 18 entries of 1 unit make a 17-unit prize pool. */
+export const HOUSE_FEE = 1 / 18;
+
+/**
+ * Prizes for a field of `entries` (in buy-ins, 1st first): the pool is the
+ * entries less the house fee, about the top fifth are paid, and each place pays
+ * in proportion to 1 / place^1.3, rounded to a tenth (the remainder to 1st).
+ */
+/** An event's own payout rules (from its real prize pool and places paid, and its table size), if it has them. */
+export type PayoutRules = Partial<Pick<TournamentOptions, "prizeShare" | "paidShare" | "seatsPerTable">>;
+
+export function payoutsFor(entries: number, buyIn = 1, rules: PayoutRules = {}): number[] {
+  const share = rules.prizeShare ?? 1 - HOUSE_FEE;
+  // Real-sized fields: the WSOP's own structure (`payouts.ts`).
+  if (entries >= WSOP_FIELD) return wsopPayouts(entries, buyIn, share, rules.seatsPerTable ?? 9, rules.paidShare);
+  const pool = Math.round(entries * buyIn * share * 10) / 10;
+  const paid = Math.max(1, Math.min(entries - 1, Math.round(entries * (rules.paidShare ?? 0.2))));
+  const weights = Array.from({ length: paid }, (_, i) => 1 / Math.pow(i + 1, 1.3));
+  const total = weights.reduce((a, b) => a + b, 0);
+  const prizes = weights.map((w) => Math.round((pool * w * 10) / total) / 10);
+  prizes[0] = Math.round((prizes[0]! + pool - prizes.reduce((a, b) => a + b, 0)) * 10) / 10;
+  return prizes;
+}
+
+/** From this many entries, payouts follow the WSOP's structure (fitted to real WSOP prize lists, `payouts.ts`). */
+export const WSOP_FIELD = 30;
+/** Kept for older callers: fields this big always used tiered payouts. */
+export const BIG_FIELD = 100;
+
+/** The places paid together, as [first, last] place indexes (0 = 1st): 1-9 singly, then the WSOP's bands for this table size. */
+export function payoutTiers(paid: number, tableMax = 9): [number, number][] {
+  const tiers: [number, number][] = [];
+  for (let at = 0; at < Math.min(9, paid); at++) tiers.push([at, at]);
+  for (const [from, to] of wsopBands(paid, tableMax)) tiers.push([from - 1, to - 1]);
+  return tiers;
+}
+
+/** When the late entrants arrive (tournament ms, earliest first), drawn from the seed. */
+export function entryPlan(options: Pick<TournamentOptions, "seed" | "lateRegistration">): number[] {
+  const late = options.lateRegistration;
+  if (!late) return [];
+  const rng = createRng((options.seed ^ 0x2545f491) >>> 0);
+  const count = poisson(late.poolSize * late.joinChance, rng);
+  // Given how many come, a Poisson process puts their times uniformly at random; the rush lands at the end.
+  return Array.from({ length: count }, () =>
+    Math.floor(rng() < late.rushShare ? late.rushFromMs + rng() * (late.closeMs - late.rushFromMs) : rng() * late.rushFromMs),
+  ).sort((a, b) => a - b);
+}
+
+/** A Poisson-distributed count with the given mean (Knuth's method; a normal approximation for big means). */
+function poisson(mean: number, rng: () => number): number {
+  if (mean > 60) {
+    const normal = Math.sqrt(-2 * Math.log(Math.max(1e-9, rng()))) * Math.cos(2 * Math.PI * rng());
+    return Math.max(0, Math.round(mean + normal * Math.sqrt(mean)));
+  }
+  const limit = Math.exp(-mean);
+  let k = 0;
+  let p = 1;
+  do {
+    k++;
+    p *= rng();
+  } while (p > limit);
+  return k - 1;
+}
+
+/** Everyone who will play: the starting field plus the late entrants. */
+export const totalEntries = (options: Pick<TournamentOptions, "seed" | "lateRegistration" | "playerCount" | "flights">) =>
+  flightPlans(options).reduce((n, plan) => n + options.playerCount + plan.length, 0);
+
+/** Each flight's late entrants' arrival times. Flight 1A uses the event's seed, so a one-flight event is unchanged. */
+export const flightPlans = (options: Pick<TournamentOptions, "seed" | "lateRegistration" | "flights">) =>
+  Array.from({ length: options.flights ?? 1 }, (_, f) => entryPlan({ ...options, seed: (options.seed + f * 104729) >>> 0 }));
+
+/** A flight's name: "A" for the first. */
+export const flightLetter = (flight: number) => String.fromCharCode(65 + flight);
+
+/** Day 1 is still split into flights. */
+export const splitFlights = (t: Pick<Tournament, "options" | "day">) => (t.options.flights ?? 1) > 1 && t.day === 1;
+
+export interface TourPlayer {
+  /** The entry's id: its index in `players`. */
+  readonly id: number;
+  /** Who is playing it: the index into `names` (and the game's profiles). One person can have several entries. */
+  readonly person: number;
+  /** Which of the person's entries this is, from 1. */
+  readonly entry: number;
+  /** The Day 1 flight the entry plays (0 = 1A). */
+  readonly flight: number;
+  /** The person's name, with "#2", "#3"... on re-entries. */
+  readonly name: string;
+  readonly stack: number;
+  readonly isHero: boolean;
+}
+
+export interface TableState {
+  readonly id: number;
+  /** The Day 1 flight the table belongs to (0 = 1A); all tables are one field once the flights merge. */
+  readonly flight: number;
+  /** Player id in each chair, or null for an empty chair. */
+  readonly chairs: readonly (number | null)[];
+  /** Positions of the last hand dealt, as chairs; -1 before the table's first hand. */
+  readonly buttonChair: number;
+  readonly smallBlindChair: number;
+  readonly bigBlindChair: number;
+  /** The tournament's hand number of the hand in progress or just finished (unique across tables). */
+  readonly handNumber: number;
+  /** This table's own count of hands dealt: the "14" in hand "1.14". */
+  readonly tableHands: number;
+  /** Tournament clock when the current hand was dealt. */
+  readonly handStartMs: number;
+  readonly clockMs: number;
+  readonly levelIndex: number;
+  readonly turnMs: readonly number[];
+  readonly hand: Hand | null;
+  /** Player id of each hand seat. */
+  readonly seats: readonly number[];
+  /** The chair of each hand seat when the hand was dealt (players may move or bust before the next). */
+  readonly handChairs: readonly number[];
+  /** Stacks at the start of the current hand, by hand seat. */
+  readonly startStacks: readonly number[];
+  readonly result: HandResult | null;
+  readonly history: readonly HandLog[];
+  /** Broken: its players have moved on and it deals no more. */
+  readonly broken: boolean;
+  /** The current hand is a hand-for-hand hand, started at this clock time; null otherwise. */
+  readonly handForHandFrom: number | null;
+  /** Hand-for-hand hands this table has played. */
+  readonly handForHandHands: number;
+}
+
+export type TourEvent =
+  | { readonly type: "move"; readonly player: number; readonly from: number; readonly to: number; readonly chair: number; readonly clockMs: number }
+  | { readonly type: "break"; readonly table: number; readonly clockMs: number }
+  | { readonly type: "finalTable"; readonly table: number; readonly clockMs: number }
+  | { readonly type: "handForHand"; readonly on: boolean; readonly clockMs: number }
+  | { readonly type: "money"; readonly clockMs: number }
+  | { readonly type: "bust"; readonly player: number; readonly place: number; readonly table: number; readonly clockMs: number }
+  | { readonly type: "register"; readonly player: number; readonly table: number; readonly chair: number; readonly clockMs: number; readonly entry: number }
+  | { readonly type: "newTable"; readonly table: number; readonly clockMs: number }
+  | { readonly type: "registrationClosed"; readonly entries: number; readonly clockMs: number }
+  /** A day is over: chips bagged, then everyone left redrawn over `tables` tables for day `day + 1`. */
+  | {
+      readonly type: "dayEnd";
+      readonly day: number;
+      readonly playersLeft: number;
+      readonly tables: number;
+      /** False when the next day carries on at the same single table (same seats, same button). */
+      readonly redrawn: boolean;
+      readonly clockMs: number;
+    };
+
+export interface Tournament {
+  readonly options: TournamentOptions;
+  readonly players: readonly TourPlayer[];
+  readonly tables: readonly TableState[];
+  /** Player ids in the order they busted, first out first. */
+  readonly bustOrder: readonly number[];
+  /** Hands dealt so far, across all tables. */
+  readonly handsDealt: number;
+  readonly handForHand: boolean;
+  /** Players busted during the current hand-for-hand round, placed when the round ends. */
+  readonly pendingBusts: readonly { readonly player: number; readonly startStack: number; readonly table: number }[];
+  readonly events: readonly TourEvent[];
+  /** Prizes by place for the field so far (projected while registration is open). */
+  readonly payouts: readonly number[];
+  /** Late entrants still to come: their player ids and arrival times. */
+  readonly arrivals: readonly Arrival[];
+  readonly registrationOpen: boolean;
+  /**
+   * The hand each busted player went out on, by player id. Kept apart from the
+   * tables' histories, which big fields cap at a few hands per table.
+   */
+  readonly outHands: Readonly<Record<number, HandLog>>;
+  /** The day being played, from 1. */
+  readonly day: number;
+  /** Tournament clock when the current day started. */
+  readonly dayStartMs: number;
+  /** The hand that decided the tournament (the winner's last), once it is over. */
+  readonly winningHand: HandLog | null;
+}
+
+/** An entry still to come: who, which of their entries, and when. Its player id is given when it is seated. */
+export interface Arrival {
+  readonly person: number;
+  readonly entry: number;
+  /** The Day 1 flight they enter. */
+  readonly flight: number;
+  readonly atMs: number;
+}
+
+/** An entry's name: the person's, with "#2" and up on re-entries. */
+export const entryName = (name: string, entry: number) => (entry > 1 ? `${name} #${entry}` : name);
+
+// ---------------------------------------------------------------- setup
+
+function shuffled<T>(items: readonly T[], rng: () => number): T[] {
+  const out = items.slice();
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [out[i], out[j]] = [out[j]!, out[i]!];
+  }
+  return out;
+}
+
+function emptyTable(id: number, seats: number, flight = 0): TableState {
+  return {
+    id,
+    flight,
+    chairs: new Array<number | null>(seats).fill(null),
+    buttonChair: -1,
+    smallBlindChair: -1,
+    bigBlindChair: -1,
+    handNumber: 0,
+    tableHands: 0,
+    handStartMs: 0,
+    clockMs: 0,
+    levelIndex: 0,
+    turnMs: [],
+    hand: null,
+    seats: [],
+    handChairs: [],
+    startStacks: [],
+    result: null,
+    history: [],
+    broken: false,
+    handForHandFrom: null,
+    handForHandHands: 0,
+  };
+}
+
+/** Seats players at random over as few tables as hold them, as evenly as possible. */
+export function newTournament(options: TournamentOptions): Tournament {
+  const { playerCount, seatsPerTable } = options;
+  if (playerCount < 2) throw new Error("A tournament needs at least two players");
+  if (seatsPerTable < 2) throw new Error("A table needs at least two seats");
+  const flights = options.flights ?? 1;
+  if (flights > 1 && dayPlans(options).length === 0) throw new Error("Starting flights need tournament days (days or dayLevels)");
+  const rng = createRng(options.seed);
+  // Starting players, flight by flight: your flight's come first, so you are player 0.
+  const flightOf = (k: number) => (k + (options.heroFlight ?? 0)) % flights;
+  const players: TourPlayer[] = Array.from({ length: playerCount * flights }, (_, id) => ({
+    id,
+    person: id,
+    entry: 1,
+    flight: flightOf(Math.floor(id / playerCount)),
+    name: options.names[id] ?? `Player ${id + 1}`,
+    stack: options.startingStack,
+    isHero: id === options.heroId,
+  }));
+  const tables: TableState[] = [];
+  for (let f = 0; f < flights; f++) {
+    const field = players.filter((p) => p.flight === f).map((p) => p.id);
+    const tableCount = Math.ceil(field.length / seatsPerTable);
+    const order = shuffled(field, rng);
+    for (let k = 0; k < tableCount; k++) {
+      const mine = order.filter((_, i) => i % tableCount === k);
+      const chairs = new Array<number | null>(seatsPerTable).fill(null);
+      // Short tables leave their empty chairs spread out, at random.
+      shuffled(Array.from({ length: seatsPerTable }, (_, c) => c), rng)
+        .slice(0, mine.length)
+        .forEach((chair, i) => (chairs[chair] = mine[i]!));
+      tables.push({ ...emptyTable(tables.length, seatsPerTable, f), chairs });
+    }
+  }
+  // Late entrants for every flight, numbered after the starting players, in order of arrival.
+  const arrivals: Arrival[] = flightPlans(options)
+    .flatMap((plan, f) => plan.map((atMs) => ({ flight: f, atMs })))
+    .sort((a, b) => a.atMs - b.atMs || a.flight - b.flight)
+    .map((a, i) => ({ person: playerCount * flights + i, entry: 1, flight: a.flight, atMs: a.atMs }));
+  return {
+    options,
+    players,
+    tables,
+    bustOrder: [],
+    handsDealt: 0,
+    handForHand: false,
+    pendingBusts: [],
+    events: [],
+    payouts: options.payouts ?? payoutsFor(players.length, options.buyIn, options),
+    arrivals,
+    registrationOpen: options.lateRegistration !== undefined,
+    outHands: {},
+    day: 1,
+    dayStartMs: 0,
+    winningHand: null,
+  };
+}
+
+// ---------------------------------------------------------------- queries
+
+// Cached per tables array / per table: both are never changed in place, and big fields ask for these every hand.
+const activeCache = new WeakMap<readonly TableState[], TableState[]>();
+export const activeTables = (t: Tournament): readonly TableState[] => {
+  let live = activeCache.get(t.tables);
+  if (!live) activeCache.set(t.tables, (live = t.tables.filter((table) => !table.broken)));
+  return live;
+};
+const occupiedCache = new WeakMap<TableState, number>();
+const occupied = (table: TableState) => {
+  let n = occupiedCache.get(table);
+  if (n === undefined) occupiedCache.set(table, (n = table.chairs.filter((c): c is number => c !== null).length));
+  return n;
+};
+/** Players still in: everyone not yet out (busted players are placed, or waiting on a hand-for-hand round). */
+export const playersLeft = (t: Tournament) => t.players.length - t.bustOrder.length - t.pendingBusts.length;
+export const isTournamentOver = (t: Tournament) => playersLeft(t) < 2 && t.pendingBusts.length === 0 && !t.registrationOpen;
+const idle = (table: TableState) => !table.hand || table.result !== null;
+
+/** How one day (not the last) ends: after some levels, at some number of players left, or whichever comes first. */
+export interface DayPlan {
+  readonly levels?: number;
+  readonly playersLeft?: number;
+}
+
+/** The event's day plans (`days`, or `dayLevels` as levels-only days); empty for a one-day event. */
+export const dayPlans = (o: Pick<TournamentOptions, "days" | "dayLevels">): readonly DayPlan[] =>
+  o.days ?? (o.dayLevels ?? []).map((levels) => ({ levels }));
+
+/** Whether the event is played over more than one day. */
+export const hasDays = (o: Pick<TournamentOptions, "days" | "dayLevels">) => dayPlans(o).length > 0;
+
+/**
+ * Days from the event sheet: "10,10,F5,Winner" (also "/" or ";" between days).
+ * A number is that many levels; "F5" plays down to 5 players; "5|F9" is
+ * whichever comes first; "Winner" (or "W") plays to the end and must be last.
+ * The number of days is the number of entries.
+ */
+export function parseDays(text: string): DayPlan[] {
+  const parts = text.replace(/[()\s]/g, "").split(/[,/;]/).filter((p) => p !== "");
+  if (parts.length === 0) throw new Error("No days given");
+  const plans: DayPlan[] = [];
+  parts.forEach((part, i) => {
+    const last = i === parts.length - 1;
+    if (/^w(inner)?$/i.test(part)) {
+      if (!last) throw new Error(`"${part}" must be the last day`);
+      return;
+    }
+    if (last) throw new Error(`The last day must be "Winner" (got "${part}")`);
+    const plan: { levels?: number; playersLeft?: number } = {};
+    for (const bit of part.split("|")) {
+      const players = /^f(\d+)$/i.exec(bit);
+      if (players) plan.playersLeft = Number(players[1]);
+      else if (/^\d+$/.test(bit)) plan.levels = Number(bit);
+      else throw new Error(`Can't read day "${part}"`);
+    }
+    plans.push(plan);
+  });
+  return plans;
+}
+
+const todaysPlan = (t: Pick<Tournament, "options" | "day">): DayPlan | undefined => dayPlans(t.options)[t.day - 1];
+
+/**
+ * Tournament clock when the current day ends by levels (Infinity if it ends
+ * some other way, or on the last day). Counted from the level the day started
+ * in, so a day that resumes partway through a level counts that one first.
+ */
+export function dayEndMs(t: Pick<Tournament, "options" | "day" | "dayStartMs">): number {
+  const levels = todaysPlan(t)?.levels;
+  if (levels === undefined) return Infinity;
+  return levelStartMs(t.options, levelNumberAt(t.options, t.dayStartMs) + levels);
+}
+
+/** The day ends when this many players are left (undefined if it doesn't end that way). */
+export const dayEndPlayers = (t: Pick<Tournament, "options" | "day">) => todaysPlan(t)?.playersLeft;
+
+/** The day's player target has been reached: no more hands today. */
+const dayDoneByPlayers = (t: Tournament) => {
+  const target = dayEndPlayers(t);
+  return target !== undefined && playersLeft(t) <= target;
+};
+
+/** The table a player sits at, or null once they are out. */
+export function tableOf(t: Tournament, player: number): number | null {
+  const at = seatIndex(t)[player];
+  return at === undefined || at < 0 ? null : at;
+}
+
+/** Player id -> table id (-1 out), built once per tables array (they never change in place). */
+const seatIndexes = new WeakMap<readonly TableState[], Int32Array>();
+function seatIndex(t: Tournament): Int32Array {
+  let index = seatIndexes.get(t.tables);
+  if (!index) {
+    // Only open tables: broken ones are empty, and late in a big event they are nearly all of them.
+    index = new Int32Array(t.players.length).fill(-1);
+    for (const table of activeTables(t)) for (const c of table.chairs) if (c !== null) index[c] = table.id;
+    seatIndexes.set(t.tables, index);
+  }
+  return index;
+}
+
+/**
+ * Everyone's stack between hands, biggest first. Small fields rebuild it every
+ * hand; big ones about once per round of hands across the tables (a bot's idea
+ * of its rank may be a few hands stale).
+ */
+let rankCache: { players: readonly TourPlayer[]; dealt: number; sorted: Float64Array } | null = null;
+function stacksBiggestFirst(t: Tournament): Float64Array {
+  const c = rankCache;
+  const stale =
+    !c ||
+    c.players.length !== t.players.length ||
+    t.handsDealt < c.dealt ||
+    (c.players !== t.players && (t.players.length < 200 || t.handsDealt - c.dealt >= activeCount(t)));
+  if (stale) {
+    const sorted = Float64Array.from(t.players, (p) => p.stack).sort().reverse();
+    rankCache = { players: t.players, dealt: t.handsDealt, sorted };
+  }
+  return rankCache!.sorted;
+}
+const activeCount = (t: Tournament) => activeTables(t).length;
+
+/** Finishing place (1 = winner), or null while still playing. */
+export function placeIn(t: Tournament, player: number): number | null {
+  const i = t.bustOrder.indexOf(player);
+  if (i >= 0) return t.players.length - i;
+  return isTournamentOver(t) && t.players[player]!.stack > 0 ? 1 : null;
+}
+
+export const prizeIn = (t: Tournament, place: number) => t.payouts[place - 1] ?? 0;
+
+/** The latest clock across the tables still playing. */
+export const tournamentClock = (t: Tournament) => Math.max(0, ...activeTables(t).map((table) => table.clockMs));
+
+/** A player's chips, counting chips already bet in a hand in progress as still theirs. */
+export function liveStack(t: Tournament, player: number): number {
+  const id = tableOf(t, player);
+  if (id === null) return t.players[player]!.stack;
+  const table = t.tables[id]!;
+  const handSeat = table.seats.indexOf(player);
+  if (table.hand && !table.result && handSeat >= 0) {
+    const state = table.hand.betting.players[handSeat]!;
+    return state.stack + state.totalCommitted;
+  }
+  return t.players[player]!.stack;
+}
+
+/** The player to act at a table, by player id, or null. */
+export function playerToAct(t: Tournament, tableId: number): number | null {
+  const table = t.tables[tableId]!;
+  if (!table.hand || table.result) return null;
+  const seat = table.hand.betting.toAct;
+  return seat === null ? null : table.seats[seat]!;
+}
+
+/** What a player knows about the tournament: the field, the money, and where they stand. */
+export function tourInfo(t: Tournament, player: number): TournamentInfo {
+  // Chips are never created or lost, so the chips in play are every entry's starting stack.
+  const chipsInPlay = t.players.length * t.options.startingStack;
+  const mine = liveStack(t, player);
+  const left = playersLeft(t);
+  const sorted = stacksBiggestFirst(t);
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid]! > mine) lo = mid + 1;
+    else hi = mid;
+  }
+  const payouts = t.payouts;
+  const table = tableOf(t, player);
+  return {
+    playersLeft: left,
+    placesPaid: payouts.length,
+    averageStack: Math.round(chipsInPlay / Math.max(1, left)),
+    myRank: Math.max(1, Math.min(left, 1 + lo)),
+    nextPayJump: (payouts[left - 2] ?? 0) - (payouts[left - 1] ?? 0),
+    chipsInPlay,
+    level: (table === null ? 0 : t.tables[table]!.levelIndex) + 1,
+    payouts,
+    reEntryLeftMs: reEntryLeft(t, player, table),
+    reEntryChance: reEntryChanceOf(t, t.players[player]!.person, table === null ? tournamentClock(t) : t.tables[table]!.clockMs),
+  };
+}
+
+/** The chance a person buys in again if they bust at this clock time (0 if they can't, or for you). */
+export function reEntryChanceOf(t: Tournament, person: number, clockMs: number): number {
+  const re = t.options.reEntry;
+  if (!re) return 0;
+  if (re.chance) return re.chance[person] ?? 0;
+  const skills = re.skills?.[person];
+  if (!skills) return 0;
+  const o = t.options;
+  const bigBlind = o.levels[levelIndexAt(o, clockMs)]!.bigBlind;
+  return reEntryChance(skills, { buyInDollars: o.buyInDollars ?? 1500, freshBigBlinds: o.startingStack / bigBlind, entriesUsed: entriesOf(t, person) });
+}
+
+/** Time left to re-enter if this player busted now, or undefined if they couldn't. */
+function reEntryLeft(t: Tournament, player: number, table: number | null): number | undefined {
+  const re = t.options.reEntry;
+  if (!re || !t.registrationOpen) return undefined;
+  if (entriesOf(t, t.players[player]!.person) - 1 >= re.maxReEntries) return undefined;
+  const now = table === null ? tournamentClock(t) : t.tables[table]!.clockMs;
+  const left = t.options.lateRegistration!.closeMs - now;
+  return left > 0 ? left : undefined;
+}
+
+/** The stacks the ICM sees: every player still in, live. */
+export function icmStacks(t: Tournament): { ids: number[]; stacks: number[] } {
+  const ids = t.players.filter((p) => tableOf(t, p.id) !== null).map((p) => p.id);
+  return { ids, stacks: ids.map((id) => liveStack(t, id)) };
+}
+
+/** A table's current hand as "table.hand", e.g. "1.14". */
+export const handLabel = (table: Pick<TableState, "id" | "tableHands">) => `${table.id + 1}.${table.tableHands}`;
+
+/** A tournament clock time as h:mm:ss. */
+export function clockText(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  return `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
+// ---------------------------------------------------------------- dealing
+
+const nextOccupied = (chairs: readonly (number | null)[], from: number) => {
+  for (let k = 1; k <= chairs.length; k++) {
+    const c = (from + k) % chairs.length;
+    if (chairs[c] !== null) return c;
+  }
+  return -1;
+};
+
+const handOverheadOf = (o: TournamentOptions, dealt: number) => o.handOverheadMs + o.overheadPerPlayerMs * dealt;
+
+/**
+ * Whether a table may deal now. It must be between hands; while a table
+ * break or the final-table redraw is waiting for other tables to finish their
+ * hands it holds; hand-for-hand it waits until every table has finished the
+ * round. Call `prepare` first so moves and breaks are done.
+ */
+export function canDeal(t: Tournament, tableId: number): boolean {
+  const table = t.tables[tableId]!;
+  if (table.broken || !idle(table) || isTournamentOver(t)) return false;
+  // The day is over at this table: it waits for the others, then the bag and redraw.
+  if (table.clockMs >= dayEndMs(t) || dayDoneByPlayers(t)) return false;
+  if (occupied(table) < 2 && activeTables(t).length === 1) return false;
+  if (needsBreak(t, groupOf(t, table))) return false;
+  if (occupied(table) < 2) return false;
+  if (t.handForHand) {
+    const tables = activeTables(t);
+    if (!tables.every(idle)) return false;
+    // Only tables that can play count (a heads-up table down to one player waits for a break).
+    const fewest = Math.min(...tables.filter((x) => occupied(x) >= 2).map((x) => x.handForHandHands));
+    if (table.handForHandHands > fewest) return false;
+  }
+  return true;
+}
+
+/** Which group of tables a table plays in: its flight on a split Day 1, else everyone (-1). */
+const groupOf = (t: Tournament, table: TableState) => (splitFlights(t) ? table.flight : -1);
+/** The open tables of a group (-1: all). */
+const groupTables = (t: Tournament, group: number) => (group < 0 ? activeTables(t) : activeTables(t).filter((x) => x.flight === group));
+/** The groups tables are balanced and broken within: each flight on a split Day 1, else the whole field. */
+const groups = (t: Tournament) => (splitFlights(t) ? Array.from({ length: t.options.flights ?? 1 }, (_, f) => f) : [-1]);
+
+/** True when a group's players fit on one table fewer and a table must break. */
+function needsBreak(t: Tournament, group = -1): boolean {
+  const tables = groupTables(t, group);
+  if (tables.length < 2) return false;
+  let left = 0;
+  for (const x of tables) left += occupied(x);
+  return tables.length > 1 && left <= (tables.length - 1) * t.options.seatsPerTable;
+}
+
+/** Deals the next hand at a table. Throws unless `canDeal`. */
+export function dealAt(t: Tournament, tableId: number): Tournament {
+  if (!canDeal(t, tableId)) throw new Error(`Table ${tableId + 1} cannot deal now`);
+  const o = t.options;
+  const table = t.tables[tableId]!;
+  const chairs = table.chairs;
+  const count = occupied(table);
+  let button: number;
+  let small: number;
+  let big: number;
+  if (table.bigBlindChair < 0 || chairs[table.buttonChair] === undefined) {
+    // A new table (or the final table): the button is drawn.
+    const rng = createRng((o.seed ^ (t.handsDealt * 2654435761) ^ (tableId * 40503)) >>> 0);
+    const filled = chairs.flatMap((c, i) => (c !== null ? [i] : []));
+    button = filled[Math.floor(rng() * filled.length)]!;
+    small = count === 2 ? button : nextOccupied(chairs, button);
+    big = nextOccupied(chairs, small);
+  } else if (count === 2) {
+    // Heads-up the button moves to the other player and posts the small blind.
+    button = nextOccupied(chairs, table.buttonChair);
+    small = button;
+    big = nextOccupied(chairs, button);
+  } else {
+    // Dead button: the big blind moves on one player; the small blind and button follow it round by chair.
+    big = nextOccupied(chairs, table.bigBlindChair);
+    small = table.bigBlindChair;
+    button = table.smallBlindChair;
+    // After a heads-up spell or a redraw the old chairs may not line up: fall back to a live order.
+    if (small === big || button === big || small < 0 || button < 0) {
+      button = nextOccupied(chairs, table.buttonChair);
+      small = nextOccupied(chairs, button);
+      big = nextOccupied(chairs, small);
+    }
+  }
+
+  // Hand seats: everyone seated, in chair order starting just after the button chair.
+  // TDA / WSOP: a player who has just sat down (moved, or a new entry) is dealt in
+  // anywhere except between the small blind and the button. With a dead button
+  // that gap can hold a chair that was empty last hand; its player waits a hand.
+  // (Never down to two players that way: heads-up everyone is dealt in.)
+  const seatOrder = (skipGap: boolean) => {
+    const out: number[] = [];
+    let inGap = skipGap;
+    for (let k = 1; k <= chairs.length; k++) {
+      const c = (button + k) % chairs.length;
+      if (c === small || c === big) inGap = false;
+      if (chairs[c] !== null && !inGap) out.push(c);
+    }
+    return out;
+  };
+  const withGap = count > 2 && small !== button ? seatOrder(true) : null;
+  const order = withGap && withGap.length > 2 ? withGap : seatOrder(false);
+  const seats = order.map((c) => chairs[c]!);
+  const deadSmall = count > 2 && chairs[small] === null;
+  // The engine's button is the seat just before the first blind to post.
+  const firstBlind = deadSmall ? big : small;
+  const engineButton = count === 2 ? order.indexOf(button) : (order.indexOf(firstBlind) - 1 + order.length) % order.length;
+
+  const handNumber = t.handsDealt + 1;
+  const handForHandFrom = t.handForHand ? Math.max(...activeTables(t).map((x) => x.clockMs)) : null;
+  const clockMs = handForHandFrom ?? (table.handNumber > 0 ? table.clockMs + handOverheadOf(o, table.seats.length) : table.clockMs);
+  const levelIndex = levelIndexAt(o, clockMs);
+  const blinds = o.levels[levelIndex]!;
+  const hand = dealHand({
+    stacks: seats.map((id) => t.players[id]!.stack),
+    button: engineButton,
+    smallBlind: blinds.smallBlind,
+    bigBlind: blinds.bigBlind,
+    ante: blinds.ante,
+    anteType: "bigBlind",
+    deadSmallBlind: deadSmall,
+    seed: (o.seed + handNumber * 7919) >>> 0,
+  });
+  const dealt: TableState = {
+    ...table,
+    buttonChair: button,
+    smallBlindChair: small,
+    bigBlindChair: big,
+    handNumber,
+    tableHands: table.tableHands + 1,
+    handStartMs: clockMs,
+    clockMs,
+    levelIndex,
+    turnMs: [],
+    hand,
+    seats,
+    handChairs: order,
+    startStacks: seats.map((id) => t.players[id]!.stack),
+    result: null,
+    handForHandFrom,
+  };
+  return settleTable({ ...t, handsDealt: handNumber }, dealt);
+}
+
+/** Applies the action of the player to act at a table, which took `elapsedMs` of tournament time. */
+export function actAt(t: Tournament, tableId: number, action: Action, elapsedMs = 0): Tournament {
+  const table = t.tables[tableId]!;
+  if (!table.hand || table.result) throw new Error(`No hand in progress at table ${tableId + 1}`);
+  // Hand-for-hand the clock is fixed per hand, so actions don't move it.
+  const clockMs = table.handForHandFrom !== null ? table.clockMs : table.clockMs + elapsedMs;
+  return settleTable(t, { ...table, clockMs, turnMs: [...table.turnMs, elapsedMs], hand: actInHand(table.hand, action) });
+}
+
+const withTable = (t: Tournament, table: TableState): Tournament => {
+  const tables = t.tables.slice();
+  tables[table.id] = table;
+  return { ...t, tables };
+};
+
+const heroIn = (log: HandLog) => log.players.some((p) => p.isHero);
+/**
+ * A table's history with a new hand added. With a limit, only the last
+ * `limit` hands without you are kept; hands you were dealt in are always kept,
+ * so your own hands stay in the feed and the hand viewer.
+ */
+function keepHistory(history: readonly HandLog[], log: HandLog, limit: number | undefined): readonly HandLog[] {
+  const all = [...history, log];
+  if (limit === undefined) return all;
+  let others = 0;
+  for (const h of all) if (!heroIn(h)) others++;
+  if (others <= limit) return all;
+  const drop = all.findIndex((h) => !heroIn(h));
+  return all.filter((_, i) => i !== drop);
+}
+
+/**
+ * Plays the rest of a table's hand in one go, for tables nobody is watching:
+ * the tournament is not rebuilt for every action, only once when the hand ends.
+ * Stops early (hand still in progress) if `decide` returns null.
+ */
+export function playHandAt(t: Tournament, tableId: number, decide: Decider): Tournament | null {
+  const start = t.tables[tableId]!;
+  if (!start.hand || start.result) return null;
+  const tables = t.tables.slice();
+  const view: Tournament = { ...t, tables };
+  let table = start;
+  let acted = false;
+  while (!isHandOver(table.hand!)) {
+    const legal = legalActions(table.hand!.betting);
+    if (!legal) break;
+    const decided = decide(view, tableId, legal);
+    if (!decided) break;
+    const clockMs = table.handForHandFrom !== null ? table.clockMs : table.clockMs + decided.ms;
+    table = { ...table, clockMs, turnMs: [...table.turnMs, decided.ms], hand: actInHand(table.hand!, decided.action) };
+    tables[tableId] = table;
+    acted = true;
+  }
+  if (!acted && !isHandOver(table.hand!)) return null;
+  return settleTable(t, table);
+}
+
+/** Hears every finished hand's log as it is made (the background worker collects them for the stats). */
+export const handLogSink: { current: ((log: HandLog) => void) | null } = { current: null };
+
+/** Pays out a finished hand, records busts, then balances and breaks tables. */
+function settleTable(t: Tournament, table: TableState): Tournament {
+  const hand = table.hand!;
+  if (!isHandOver(hand)) return withTable(t, { ...table, result: null });
+  const result = finishHand(hand);
+  const players = t.players.slice();
+  table.seats.forEach((id, i) => (players[id] = { ...players[id]!, stack: result.finalStacks[i]! }));
+  // Busted players leave their chairs. Several in one hand: the smaller starting stack finishes lower.
+  const busted = table.seats
+    .map((id, i) => ({ player: id, startStack: table.startStacks[i]!, table: table.id }))
+    .filter((b) => players[b.player]!.stack === 0)
+    .sort((a, b) => a.startStack - b.startStack);
+  const chairs = table.chairs.map((c) => (c !== null && players[c]!.stack === 0 ? null : c));
+  const clockMs = table.handForHandFrom !== null ? table.handForHandFrom + (t.options.handForHandMs ?? 120_000) : table.clockMs;
+
+  let next: Tournament = { ...t, players };
+  let bustOrder = t.bustOrder;
+  let pendingBusts = t.pendingBusts;
+  const events: TourEvent[] = [];
+  if (t.handForHand) {
+    pendingBusts = [...pendingBusts, ...busted];
+  } else {
+    for (const b of busted) {
+      bustOrder = [...bustOrder, b.player];
+      events.push({ type: "bust", player: b.player, place: t.players.length - bustOrder.length + 1, table: table.id, clockMs });
+    }
+  }
+  const placeFor = (id: number) => {
+    if (players[id]!.stack > 0) return null;
+    const i = bustOrder.lastIndexOf(id);
+    return i >= 0 ? t.players.length - i : null;
+  };
+  const log = buildHandLog(hand, result, {
+    handId: `${t.options.seed}-${table.handNumber}`,
+    gameId: String(t.options.seed),
+    handNumber: table.handNumber,
+    level: table.levelIndex + 1,
+    playersLeft: table.seats.length,
+    label: handLabel(table),
+    startClockMs: table.handStartMs,
+    endClockMs: clockMs,
+    players: table.seats.map((id) => ({ name: players[id]!.name, tableSeat: id, isHero: players[id]!.isHero, place: placeFor(id) })),
+  });
+  handLogSink.current?.(log);
+  // Bots who bust while registration is open may buy in again (you choose on screen: `reEnter`).
+  let arrivals = t.arrivals;
+  for (const b of busted) {
+    const who = players[b.player]!;
+    if (who.isHero || !mayReEnter({ ...t, players, arrivals }, who.person)) continue;
+    const re = t.options.reEntry!;
+    const rng = createRng((t.options.seed ^ (b.player * 0x9e3779b1) ^ 0x51ed27) >>> 0);
+    if (rng() >= reEntryChanceOf({ ...t, players, arrivals }, who.person, clockMs)) continue;
+    // WSOP: you must be registered (or in line at the cage) when late registration closes; no exceptions after it.
+    const close = t.options.lateRegistration!.closeMs;
+    if (clockMs >= close) continue;
+    const atMs = Math.min(close, Math.round(clockMs + re.delayMs[0] + rng() * (re.delayMs[1] - re.delayMs[0])));
+    arrivals = withArrival(arrivals, { person: who.person, entry: entriesOf({ players, arrivals }, who.person) + 1, flight: who.flight, atMs });
+  }
+  const outHands = busted.length > 0 ? { ...t.outHands, ...Object.fromEntries(busted.map((b) => [b.player, log])) } : t.outHands;
+  const done: TableState = {
+    ...table,
+    chairs,
+    clockMs,
+    result,
+    history: keepHistory(table.history, log, t.options.historyPerTable),
+    handForHandHands: table.handForHandFrom !== null ? table.handForHandHands + 1 : table.handForHandHands,
+  };
+  next = { ...withTable(next, done), bustOrder, pendingBusts, outHands, arrivals, events: events.length > 0 ? [...t.events, ...events] : t.events };
+  next = organise(next);
+  // The last bust: this hand won the tournament.
+  return isTournamentOver(next) && !next.winningHand && busted.length > 0 ? { ...next, winningHand: log } : next;
+}
+
+/**
+ * Between hands: closes a hand-for-hand round, then turns hand-for-hand on or
+ * off, breaks a table if the field fits on fewer, balances the tables, and
+ * marks the money. Only tables between hands give up players.
+ */
+export function organise(t: Tournament): Tournament {
+  let next = registration(t);
+  const tables = () => activeTables(next);
+  const clock = () => tournamentClock(next);
+
+  // End of the day: once every table has stopped, bag and redraw for the next day.
+  // Late registration can run on into the next day (entries close at the start of a level, whatever the day).
+  if (playersLeft(next) >= 2 && next.arrivals.every((a) => a.atMs > tournamentClock(next))) {
+    const end = dayEndMs(next);
+    const allIdle = tables().every(idle) && next.pendingBusts.length === 0;
+    const byLevels = end < Infinity && tables().every((x) => x.clockMs >= end || occupied(x) < 2);
+    if (allIdle && (byLevels || dayDoneByPlayers(next))) next = newDay(next, byLevels ? end : 0);
+  }
+
+  // A hand-for-hand round ends when every table has played it: place its busts together, by starting stack.
+  if (next.handForHand && tables().every(idle)) {
+    const counts = tables().filter((x) => occupied(x) >= 2).map((x) => x.handForHandHands);
+    if (Math.min(...counts) === Math.max(...counts) && next.pendingBusts.length > 0) {
+      const sorted = [...next.pendingBusts].sort((a, b) => a.startStack - b.startStack);
+      let bustOrder = next.bustOrder;
+      const events: TourEvent[] = [];
+      for (const b of sorted) {
+        bustOrder = [...bustOrder, b.player];
+        events.push({ type: "bust", player: b.player, place: next.players.length - bustOrder.length + 1, table: b.table, clockMs: clock() });
+      }
+      next = { ...next, bustOrder, pendingBusts: [], events: [...next.events, ...events] };
+    }
+  }
+
+  // Hand-for-hand: on near the bubble while there is more than one table; off once in the money or down to one table.
+  const left = playersLeft(next);
+  const paid = next.payouts.length;
+  const h4hAt = next.options.handForHandAt ?? paid + 1;
+  const wantH4H = !next.registrationOpen && !splitFlights(next) && tables().length > 1 && left <= h4hAt && left > paid;
+  if (wantH4H !== next.handForHand && (next.pendingBusts.length === 0 || wantH4H)) {
+    if (!wantH4H || tables().every(idle)) {
+      next = {
+        ...next,
+        handForHand: wantH4H,
+        tables: next.tables.map((x) => ({ ...x, handForHandHands: 0 })),
+        events: [...next.events, { type: "handForHand", on: wantH4H, clockMs: clock() }],
+      };
+    }
+  }
+
+  // Break a table once the field (each flight, on Day 1) fits on one fewer.
+  for (const group of groups(next)) if (needsBreak(next, group)) next = breakTable(next, group);
+
+  // Balance: a table two or more players bigger than another (in its flight, on Day 1) gives one up.
+  for (const group of groups(next)) for (let guard = 0; guard < 50; guard++) {
+    const live = groupTables(next, group);
+    if (live.length < 2) break;
+    const sizes = live.map(occupied);
+    const small = live[sizes.indexOf(Math.min(...sizes))]!;
+    // Of the biggest tables, one between hands gives a player.
+    const max = Math.max(...sizes);
+    if (max - Math.min(...sizes) < 2) break;
+    const source = live.find((x) => occupied(x) === max && idle(x) && x.id !== small.id);
+    if (!source) break;
+    next = movePlayer(next, source.id, small.id);
+  }
+
+  // Into the money: the bubble has burst once every unpaid place is taken.
+  if (!next.registrationOpen && !splitFlights(next) && next.bustOrder.length >= next.players.length - paid && !next.events.some((e) => e.type === "money")) {
+    next = { ...next, events: [...next.events, { type: "money", clockMs: clock() }] };
+  }
+  return next;
+}
+
+/**
+ * Late registration: seats everyone whose arrival time has come (at the table
+ * with the fewest players, opening a new table when every table is full), and
+ * closes registration once its time is up. Payouts follow the field: projected
+ * while registration is open, final when it closes.
+ */
+function registration(t: Tournament): Tournament {
+  if (!t.registrationOpen) return t;
+  const late = t.options.lateRegistration!;
+  let now = tournamentClock(t);
+  let next = t;
+  // Nobody can play (everyone else has busted and the next entrant hasn't come yet): the clock runs on to them.
+  const tables0 = activeTables(t);
+  if (tables0.every(idle) && tables0.every((x) => occupied(x) < 2)) {
+    const until = t.arrivals[0]?.atMs ?? late.closeMs;
+    if (until > now) {
+      now = until;
+      next = { ...t, tables: t.tables.map((x) => (x.broken ? x : { ...x, clockMs: Math.max(x.clockMs, now) })) };
+    }
+  }
+  for (const arrival of t.arrivals) {
+    if (arrival.atMs > now) break;
+    const id = next.players.length;
+    const rng = createRng((t.options.seed ^ (arrival.person * 2246822519) ^ (arrival.entry * 40503)) >>> 0);
+    const flight = splitFlights(next) ? arrival.flight : -1;
+    const open = groupTables(next, flight).filter((x) => x.chairs.some((c) => c === null));
+    let tables = next.tables;
+    const events: TourEvent[] = [];
+    let target: TableState;
+    if (open.length > 0) {
+      target = [...open].sort((a, b) => occupied(a) - occupied(b) || a.id - b.id)[0]!;
+    } else {
+      // Every table is full: a new one opens on the tournament clock; balancing fills it.
+      target = { ...emptyTable(tables.length, t.options.seatsPerTable, Math.max(0, flight)), clockMs: now };
+      tables = [...tables, target];
+      events.push({ type: "newTable", table: target.id, clockMs: now });
+    }
+    const chair = arrivalChair(target, rng);
+    const player: TourPlayer = {
+      id,
+      person: arrival.person,
+      entry: arrival.entry,
+      flight: arrival.flight,
+      name: entryName(t.options.names[arrival.person] ?? `Player ${arrival.person + 1}`, arrival.entry),
+      stack: t.options.startingStack,
+      isHero: arrival.person === t.options.heroId,
+    };
+    tables = tables.map((x) => (x.id === target.id ? { ...x, chairs: x.chairs.map((c, i) => (i === chair ? id : c)) } : x));
+    events.push({ type: "register", player: id, table: target.id, chair, clockMs: arrival.atMs, entry: arrival.entry });
+    next = { ...next, tables, players: [...next.players, player], events: [...next.events, ...events] };
+  }
+  const seated = next.players.length - t.players.length;
+  next = { ...next, arrivals: t.arrivals.slice(seated) };
+  if (!t.options.payouts && seated > 0) next = { ...next, payouts: payoutsFor(next.players.length, t.options.buyIn, t.options) };
+  if (now >= late.closeMs && next.arrivals.length === 0) {
+    const closed: TourEvent[] = [{ type: "registrationClosed", entries: next.players.length, clockMs: now }];
+    // Already down to one table when registration closes: it is the final table.
+    if (!splitFlights(next) && activeTables(next).length === 1 && !next.events.some((e) => e.type === "finalTable")) {
+      closed.push({ type: "finalTable", table: activeTables(next)[0]!.id, clockMs: now });
+    }
+    next = { ...next, registrationOpen: false, events: [...next.events, ...closed] };
+  }
+  // Nothing happened: the same object, so callers can tell nothing changed.
+  return seated === 0 && next.registrationOpen && next.tables === t.tables ? t : next;
+}
+
+// ---------------------------------------------------------------- re-entry
+
+/** How many entries a person has, played or still to come. */
+export function entriesOf(t: Pick<Tournament, "players" | "arrivals">, person: number): number {
+  let n = 0;
+  for (const p of t.players) if (p.person === person) n++;
+  for (const a of t.arrivals) if (a.person === person) n++;
+  return n;
+}
+
+/** A person's latest entry (their player id), or -1 if they haven't been seated yet. */
+export function latestEntry(t: Pick<Tournament, "players">, person: number): number {
+  for (let i = t.players.length - 1; i >= 0; i--) if (t.players[i]!.person === person) return i;
+  return -1;
+}
+
+/** Whether a person may buy in again now: busted, registration open, entries left, and none already on the way. */
+function mayReEnter(t: Tournament, person: number): boolean {
+  const re = t.options.reEntry;
+  if (!re || !t.registrationOpen) return false;
+  if (t.arrivals.some((a) => a.person === person)) return false;
+  const latest = latestEntry(t, person);
+  if (latest < 0 || t.players[latest]!.stack > 0) return false;
+  return entriesOf(t, person) - 1 < re.maxReEntries;
+}
+
+/** Whether you (or any person) can re-enter right now. */
+export const canReEnter = (t: Tournament, person: number) => mayReEnter(t, person) && tournamentClock(t) < t.options.lateRegistration!.closeMs;
+
+const withArrival = (arrivals: readonly Arrival[], a: Arrival) => {
+  const out = arrivals.slice();
+  let i = out.length;
+  while (i > 0 && out[i - 1]!.atMs > a.atMs) i--;
+  out.splice(i, 0, a);
+  return out;
+};
+
+/** Buys a person a new entry now: seated at once like a late entrant (the deal waits for the table to be between hands). */
+export function reEnter(t: Tournament, person: number): Tournament {
+  if (!canReEnter(t, person)) throw new Error("Can't re-enter now");
+  const atMs = tournamentClock(t);
+  const flight = t.players[latestEntry(t, person)]!.flight;
+  return organise({ ...t, arrivals: withArrival(t.arrivals, { person, entry: entriesOf(t, person) + 1, flight, atMs }) });
+}
+
+/** The empty chair at a table where a newcomer posts the big blind soonest. */
+function arrivalChair(table: TableState, rng: () => number): number {
+  const empties = table.chairs.flatMap((c, i) => (c === null ? [i] : []));
+  if (table.bigBlindChair < 0) return empties[Math.floor(rng() * empties.length)]!;
+  // Walk round from the chair after the last big blind: the first empty chair is the next big blind position.
+  for (let k = 1; k <= table.chairs.length; k++) {
+    const c = (table.bigBlindChair + k) % table.chairs.length;
+    if (table.chairs[c] === null) return c;
+  }
+  return empties[0]!;
+}
+
+/** Moves the player due the big blind next at one table to the seat at another where they'll post it soonest. */
+function movePlayer(t: Tournament, fromId: number, toId: number): Tournament {
+  const from = t.tables[fromId]!;
+  const to = t.tables[toId]!;
+  const chairOut = from.bigBlindChair < 0 ? from.chairs.findIndex((c) => c !== null) : nextOccupied(from.chairs, from.bigBlindChair);
+  const player = from.chairs[chairOut]!;
+  const rng = createRng((t.options.seed ^ (t.handsDealt * 977) ^ player) >>> 0);
+  const chairIn = arrivalChair(to, rng);
+  const fromChairs = from.chairs.map((c, i) => (i === chairOut ? null : c));
+  const toChairs = to.chairs.map((c, i) => (i === chairIn ? player : c));
+  return {
+    ...t,
+    tables: t.tables.map((x) => (x.id === fromId ? { ...x, chairs: fromChairs } : x.id === toId ? { ...x, chairs: toChairs } : x)),
+    events: [...t.events, { type: "move", player, from: fromId, to: toId, chair: chairIn, clockMs: from.clockMs }],
+  };
+}
+
+/**
+ * Bags the chips at the end of a day and seats everyone left for the next.
+ * Down to one table (and staying one), play carries on there next day: same
+ * seats, same button. Otherwise everyone is redrawn at random over as few
+ * tables as hold them (the lowest-numbered tables still open; the rest break),
+ * evenly, the button drawn again at each. Every table's clock starts the new
+ * day together; the level carries on where it was (`endMs`: the day's level end, if it ended that way).
+ */
+function newDay(t: Tournament, endMs = 0): Tournament {
+  const live = activeTables(t);
+  const clockMs = Math.max(endMs, ...live.map((x) => x.clockMs));
+  if (live.length === 1) {
+    const only = live[0]!;
+    return {
+      ...t,
+      tables: t.tables.map((x) => (x.id === only.id ? { ...x, flight: 0, clockMs, handForHandHands: 0 } : x)),
+      day: t.day + 1,
+      dayStartMs: clockMs,
+      events: [...t.events, { type: "dayEnd", day: t.day, playersLeft: occupied(only), tables: 1, redrawn: false, clockMs }],
+    };
+  }
+  const rng = createRng((t.options.seed ^ (t.day * 0x2545f491)) >>> 0);
+  const everyone = shuffled(live.flatMap((x) => x.chairs.filter((c): c is number => c !== null)), rng);
+  const seats = t.options.seatsPerTable;
+  const count = Math.max(1, Math.ceil(everyone.length / seats));
+  const keep = [...live].sort((a, b) => a.id - b.id).slice(0, count);
+  const newChairs = new Map<number, (number | null)[]>();
+  keep.forEach((table, k) => {
+    const mine = everyone.filter((_, i) => i % count === k);
+    const chairs = new Array<number | null>(seats).fill(null);
+    shuffled(Array.from({ length: seats }, (_, c) => c), rng)
+      .slice(0, mine.length)
+      .forEach((chair, i) => (chairs[chair] = mine[i]!));
+    newChairs.set(table.id, chairs);
+  });
+  const tables = t.tables.map((x) => {
+    if (x.broken) return x;
+    const chairs = newChairs.get(x.id);
+    // The last hand stays as it was (its result still on show); the new seats apply from the next deal.
+    if (chairs) return { ...x, flight: 0, chairs, buttonChair: -1, smallBlindChair: -1, bigBlindChair: -1, clockMs, handForHandHands: 0 };
+    return { ...x, chairs: x.chairs.map(() => null), broken: true, handForHandHands: 0 };
+  });
+  return {
+    ...t,
+    tables,
+    day: t.day + 1,
+    dayStartMs: clockMs,
+    events: [
+      ...t.events,
+      { type: "dayEnd", day: t.day, playersLeft: everyone.length, tables: count, redrawn: true, clockMs },
+      // Everyone left now fits on one table: tomorrow is the final table.
+      ...(count === 1 && !t.registrationOpen && !t.events.some((e) => e.type === "finalTable") ? [{ type: "finalTable" as const, table: keep[0]!.id, clockMs }] : []),
+    ],
+  };
+}
+
+/**
+ * Breaks one table, once every table is between hands. Down to one table it is
+ * the final table: everyone is redrawn to new chairs and the button is drawn.
+ * Otherwise the smallest table breaks and its players fill the others' empty
+ * chairs, each where they'll post the big blind soonest.
+ */
+function breakTable(t: Tournament, group = -1): Tournament {
+  const tables = groupTables(t, group);
+  if (!tables.every(idle)) return t;
+  const clockMs = Math.max(...tables.map((x) => x.clockMs));
+  const rng = createRng((t.options.seed ^ (t.handsDealt * 31337)) >>> 0);
+  if (tables.length === 2 && group < 0) {
+    const everyone = shuffled(tables.flatMap((x) => x.chairs.filter((c): c is number => c !== null)), rng);
+    const keep = tables[0]!;
+    const chairs = new Array<number | null>(t.options.seatsPerTable).fill(null);
+    shuffled(Array.from({ length: chairs.length }, (_, c) => c), rng)
+      .slice(0, everyone.length)
+      .forEach((chair, i) => (chairs[chair] = everyone[i]!));
+    // The last hand stays as it was (its result still to be shown); the new seats apply from the next deal.
+    const final: TableState = { ...keep, chairs, buttonChair: -1, smallBlindChair: -1, bigBlindChair: -1, clockMs };
+    const gone = tables[1]!;
+    return {
+      ...t,
+      handForHand: false,
+      tables: t.tables.map((x) => (x.id === keep.id ? final : x.id === gone.id ? { ...x, chairs: x.chairs.map(() => null), broken: true } : x)),
+      events: [...t.events, { type: "break", table: gone.id, clockMs }, ...(t.registrationOpen ? [] : [{ type: "finalTable" as const, table: keep.id, clockMs }])],
+    };
+  }
+  // The smallest table breaks (the highest-numbered on a tie).
+  const victim = [...tables].sort((a, b) => occupied(a) - occupied(b) || b.id - a.id)[0]!;
+  let next: Tournament = { ...t, events: [...t.events, { type: "break", table: victim.id, clockMs }] };
+  for (const player of victim.chairs.filter((c): c is number => c !== null)) {
+    const others = groupTables(next, group).filter((x) => x.id !== victim.id);
+    const target = [...others].sort((a, b) => occupied(a) - occupied(b) || a.id - b.id)[0]!;
+    const chairIn = arrivalChair(target, rng);
+    next = {
+      ...next,
+      tables: next.tables.map((x) =>
+        x.id === target.id ? { ...x, chairs: x.chairs.map((c, i) => (i === chairIn ? player : c)) } : x.id === victim.id ? { ...x, chairs: x.chairs.map((c) => (c === player ? null : c)) } : x,
+      ),
+      events: [...next.events, { type: "move", player, from: victim.id, to: target.id, chair: chairIn, clockMs }],
+    };
+  }
+  return { ...next, tables: next.tables.map((x) => (x.id === victim.id ? { ...x, broken: true } : x)) };
+}
+
+// ---------------------------------------------------------------- running
+
+/** Decides the action for the player to act at a table, and how long it took. */
+/** Null: this player can't be acted for here (you, on the game screen): the table waits. */
+export type Decider = (t: Tournament, tableId: number, legal: LegalActions) => { action: Action; ms: number } | null;
+
+/** One step at one table: the next action, or the next deal. Returns null if the table can do nothing now. */
+export function stepTable(t: Tournament, tableId: number, decide: Decider, wholeHands = false): Tournament | null {
+  const table = t.tables[tableId]!;
+  if (table.broken) return null;
+  if (wholeHands) {
+    if (table.hand && !table.result) return playHandAt(t, tableId, decide);
+    const ready = organise(t);
+    if (!canDeal(ready, tableId)) return ready !== t ? ready : null;
+    const dealt = dealAt(ready, tableId);
+    const t2 = dealt.tables[tableId]!;
+    if (!t2.hand || t2.result) return dealt;
+    return playHandAt(dealt, tableId, decide) ?? dealt;
+  }
+  if (table.hand && !table.result) {
+    const legal = legalActions(table.hand.betting);
+    if (!legal) return null;
+    const decided = decide(t, tableId, legal);
+    if (!decided) return null;
+    return actAt(t, tableId, decided.action, decided.ms);
+  }
+  const ready = organise(t);
+  return canDeal(ready, tableId) ? dealAt(ready, tableId) : ready !== t ? ready : null;
+}
+
+/**
+ * Runs the tables other than `skip` until each is at least at `untilMs` on the
+ * clock (or can't go on), always moving the one furthest behind. With
+ * `finishHands`, they also play out any hand in progress.
+ */
+export function advanceTables(t: Tournament, decide: Decider, untilMs: number, skip: number | null, finishHands = false): Tournament {
+  let next = t;
+  for (let guard = 0; guard < 2_000_000 && !isTournamentOver(next); guard++) {
+    const candidates = activeTables(next).filter(
+      (x) => x.id !== skip && (x.clockMs < untilMs || (finishHands && x.hand !== null && !x.result)),
+    );
+    let moved = false;
+    for (const table of behindFirst(candidates)) {
+      // Between hands a table only deals while it is behind the clock.
+      if (idle(table) && table.clockMs >= untilMs) continue;
+      const stepped = stepTable(next, table.id, decide, true);
+      if (stepped) {
+        next = stepped;
+        moved = true;
+        break;
+      }
+    }
+    if (!moved) break;
+  }
+  return next;
+}
+
+/** Tables furthest behind on the clock first: the first found in one pass, the full sort only if it can't move. */
+function* behindFirst(tables: readonly TableState[]): Generator<TableState> {
+  if (tables.length === 0) return;
+  let first = tables[0]!;
+  for (const x of tables) if (x.clockMs < first.clockMs) first = x;
+  yield first;
+  for (const x of [...tables].sort((a, b) => a.clockMs - b.clockMs)) if (x !== first) yield x;
+}
+
+/** Plays the whole tournament out with `decide` for every seat. `onProgress` hears how it's going every so often. */
+export function playOut(t: Tournament, decide: Decider, onProgress?: (t: Tournament) => void): Tournament {
+  let next = organise(t);
+  for (let guard = 0; guard < 2_000_000 && !isTournamentOver(next); guard++) {
+    if (onProgress && guard % 50 === 0) onProgress(next);
+    const tables = activeTables(next);
+    // Hands in progress first, then whichever table is furthest behind.
+    const busy = tables.find((x) => x.hand && !x.result);
+    const order = busy ? [busy] : behindFirst(tables);
+    let moved = false;
+    for (const table of order) {
+      const stepped = stepTable(next, table.id, decide, true);
+      if (stepped) {
+        next = stepped;
+        moved = true;
+        break;
+      }
+    }
+    if (!moved) next = organise(next);
+    if (!moved && !tables.some((x) => canDeal(next, x.id))) break;
+  }
+  return next;
+}
+
+// ---------------------------------------------------------------- the game screen's view
+
+/**
+ * Every table's history in one list, oldest first. Rebuilt only when some
+ * table's history has changed (a hand finished), not on every action, and the
+ * same array is handed back otherwise so the screen's memos hold.
+ */
+let historyCache: { refs: (readonly HandLog[])[]; merged: readonly HandLog[] } | null = null;
+function mergedHistory(tables: readonly TableState[]): readonly HandLog[] {
+  const c = historyCache;
+  if (c && c.refs.length === tables.length && tables.every((x, i) => x.history === c.refs[i])) return c.merged;
+  const merged = tables.flatMap((x) => x.history).sort((a, b) => a.hand.handNumber - b.hand.handNumber);
+  historyCache = { refs: tables.map((x) => x.history), merged };
+  return merged;
+}
+
+/**
+ * One table as a single-table `Session`, so the game screen can draw it.
+ * "Table seats" are player ids across the whole field; players at other tables
+ * (or out) have chair -1. Placings, stacks and the end of the tournament are
+ * the whole field's.
+ */
+export function tableView(t: Tournament, tableId: number, opponentNames: readonly string[]): Session {
+  const table = t.tables[tableId]!;
+  const o = t.options;
+  const options: SessionOptions = {
+    seed: o.seed,
+    playerCount: t.players.length,
+    startingStack: o.startingStack,
+    levels: o.levels,
+    handsPerLevel: 15,
+    levelMs: o.levelMs,
+    handOverheadMs: o.handOverheadMs,
+    overheadPerPlayerMs: o.overheadPerPlayerMs,
+    opponentNames,
+    payouts: t.payouts,
+    buyIn: o.buyIn,
+    heroName: t.players[o.heroId ?? 0]?.name,
+  };
+  // While a hand is on the table it is shown as it was dealt: players who have since
+  // moved or busted stay in their chairs, and newcomers wait for the next deal.
+  const chairs = t.players.map((p) => {
+    if (!table.hand) return table.chairs.indexOf(p.id);
+    const i = table.seats.indexOf(p.id);
+    // You stay in view when sitting out a hand at your new table (between the small blind and the button).
+    if (i < 0 && p.isHero && table.chairs.includes(p.id) && !table.handChairs.includes(table.chairs.indexOf(p.id))) return table.chairs.indexOf(p.id);
+    return i >= 0 ? table.handChairs[i]! : -1;
+  });
+  const startStacks = t.players.map((p) => {
+    const i = table.seats.indexOf(p.id);
+    return i >= 0 ? table.startStacks[i]! : p.stack;
+  });
+  return {
+    options,
+    players: t.players.map((p) => ({ name: p.name, stack: p.stack, isHero: p.isHero })),
+    button: table.chairs[table.buttonChair] ?? -1,
+    handNumber: table.handNumber,
+    levelIndex: table.levelIndex,
+    clockMs: table.clockMs,
+    turnMs: table.turnMs,
+    hand: table.hand,
+    seats: table.seats,
+    startStacks,
+    result: table.result,
+    tableSize: o.seatsPerTable,
+    chairs,
+    bustOrder: t.bustOrder,
+    history: mergedHistory(t.tables),
+    outHands: t.outHands,
+    handLabel: handLabel(table),
+    handStartMs: table.handStartMs,
+  };
+}
+
+/**
+ * Gets a table ready to deal, running the other tables as far as they must go
+ * first: finishing their hands so a table can break or the final table can be
+ * drawn, or playing their hand of a hand-for-hand round. Returns the
+ * tournament with the table ready (`canDeal`), or as far as it could get.
+ */
+export function readyTable(t: Tournament, tableId: number, decide: Decider): Tournament {
+  let next = organise(t);
+  for (let guard = 0; guard < 20_000 && !canDeal(next, tableId) && !isTournamentOver(next); guard++) {
+    if (next.tables[tableId]!.broken || (next.tables[tableId]!.hand && !next.tables[tableId]!.result)) break;
+    const others = activeTables(next).filter((x) => x.id !== tableId);
+    // Hands in progress elsewhere first; then, hand-for-hand, tables behind on the round.
+    const busy = others.find((x) => x.hand && !x.result);
+    const behind = next.handForHand ? others.find((x) => canDeal(next, x.id)) : undefined;
+    const table = busy ?? behind;
+    if (!table) {
+      const organised = organise(next);
+      if (organised === next) break;
+      next = organised;
+      continue;
+    }
+    const stepped = stepTable(next, table.id, decide);
+    if (!stepped) break;
+    next = stepped;
+  }
+  return next;
+}
