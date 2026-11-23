@@ -1,3 +1,6 @@
+import { Menu } from "./Menu";
+import { DEFAULT_PROFILE, fullName, plateStyle, type Profile } from "./profiles";
+import type { EventDef } from "../events/library";
 import eventsCsv from "../../data/events/events.csv?raw";
 import structuresCsv from "../../data/events/structures.csv?raw";
 import { eventOptions as libraryEventOptions, readLibrary } from "../events/library";
@@ -75,11 +78,12 @@ import type { HandLog } from "../engine/handLog";
 
 /** You, as a person: every entry of yours has this `person` (your first entry is player 0). */
 const HERO_PERSON = 0;
-/** You. */
-const HERO_PROFILE = { name: "McCade Pearson", country: "United States" };
+/** You: chosen on the menu (`chooseHero`); McCade by default. */
+let HERO_PLAYER: Profile = DEFAULT_PROFILE;
+let HERO_PROFILE = { name: fullName(DEFAULT_PROFILE), country: DEFAULT_PROFILE.country };
 
-/** Your plate's colours: the table's blues. */
-const HERO_COLORS = { main: "#12306e", accent: "#6fa6ee" };
+/** Your colours, for your player card. */
+let HERO_COLORS = { main: DEFAULT_PROFILE.primary, accent: DEFAULT_PROFILE.secondary };
 
 /**
  * Display options, remembered between visits:
@@ -276,9 +280,26 @@ const BIG = new URLSearchParams(window.location.search).get("event") === "1000";
 /** The event library (`data/events`): McCade's event and structure sheets. */
 const LIBRARY = readLibrary(eventsCsv, structuresCsv);
 /** ?event=2 plays event #2 from the library (any number but 1000, which is the big test event). */
-const LIBRARY_EVENT = (() => {
+let LIBRARY_EVENT = (() => {
   const n = Number(new URLSearchParams(window.location.search).get("event"));
   return n === 1000 ? null : (LIBRARY.events.find((e) => e.number === n) ?? null);
+})();
+
+/** Who you play as and which event: set by the menu before the table opens. */
+function chooseHero(profile: Profile, event: EventDef | null): void {
+  HERO_PLAYER = profile;
+  HERO_PROFILE = { name: fullName(profile), country: profile.country };
+  HERO_COLORS = { main: profile.primary, accent: profile.secondary };
+  if (event) LIBRARY_EVENT = event;
+}
+
+/**
+ * Test options in the address (?event=, ?field=, ?autopilot ...) skip the menu
+ * and go straight to a table, so test links keep working.
+ */
+const SKIP_MENU = (() => {
+  const params = new URLSearchParams(window.location.search);
+  return ["event", "field", "autopilot", "seed", "days", "flights", "max", "table", "quality", "bank", "sounds"].some((k) => params.has(k));
 })();
 if (LIBRARY.problems.length > 0) console.warn(`Event library: ${LIBRARY.problems.length} problems\n${LIBRARY.problems.join("\n")}`);
 /** ?days=2,2 sets how many levels each day plays (testing; Day 1 must last until late registration closes). */
@@ -513,15 +534,27 @@ function ActionBar({ legal, pot, currentBet, bigBlind, onAction }: {
 export function App() {
   const [pool, setPool] = useState<Player[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** On the menu, or at the table (each start gets a fresh table). */
+  const [playing, setPlaying] = useState<number | null>(SKIP_MENU ? 1 : null);
   useEffect(() => {
     loadPlayerPool().then(setPool, (e: unknown) => setError(String(e)));
   }, []);
+  if (playing === null)
+    return (
+      <Menu
+        events={LIBRARY.events}
+        onStart={(profile, event) => {
+          chooseHero(profile, event);
+          setPlaying(Date.now());
+        }}
+      />
+    );
   if (error) return <div className="loading">Could not load the players: {error}</div>;
-  if (!pool) return <div className="loading">Finding your table…</div>;
-  return <Game pool={pool} />;
+  if (!pool) return <div className="loading">Shuffling up and dealing…</div>;
+  return <Game key={playing} pool={pool} onQuit={() => setPlaying(null)} />;
 }
 
-function Game({ pool }: { pool: readonly Player[] }) {
+function Game({ pool, onQuit }: { pool: readonly Player[]; onQuit: () => void }) {
   const [seed, setSeed] = useState(initialSeed);
   const [opponents, setOpponents] = useState(() => pickOpponents(pool, seed, fieldSize(seed) - 1));
   const opponentNames = useMemo(() => opponents.map(nameOf), [opponents]);
@@ -1209,6 +1242,15 @@ function Game({ pool }: { pool: readonly Player[] }) {
           <button className="test-toggle leaderboard-button" onClick={() => setShowLeaderboard(true)}>
             Leaderboard
           </button>
+          <button
+            className="test-toggle leaderboard-button menu-return"
+            onClick={() => {
+              if (window.confirm("Leave this event and go back to the menu? The event will be lost.")) onQuit();
+            }}
+            title="Back to the menu"
+          >
+            Menu
+          </button>
           <button className="test-toggle leaderboard-button" onClick={() => setShowStructure(true)}>
             Structure
           </button>
@@ -1422,7 +1464,7 @@ function Game({ pool }: { pool: readonly Player[] }) {
                   </div>
                   <div
                     className={`plate${tableSeat === HERO ? " plate-hero" : ""}${canOpen ? " plate-clickable" : ""}`}
-                    style={profile ? ({ "--main": profile.colors.main, "--accent": profile.colors.accent } as CSSProperties) : undefined}
+                    style={profile ? ({ "--main": profile.colors.main, "--accent": profile.colors.accent } as CSSProperties) : (plateStyle(HERO_PLAYER) as CSSProperties)}
                     onClick={canOpen ? () => setInspected(tableSeat) : undefined}
                   >
                     <div className="plate-name">

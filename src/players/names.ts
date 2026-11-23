@@ -374,6 +374,24 @@ const CODES: Record<string, string> = {
   Philippines: "ph", Austria: "at", Belgium: "be", Finland: "fi",
 };
 
+/** Countries to choose from, with their flag codes (flag-icons). */
+export const NATIONALITIES: readonly { readonly name: string; readonly code: string }[] = [
+  ["Argentina", "ar"], ["Australia", "au"], ["Austria", "at"], ["Belgium", "be"], ["Bolivia", "bo"], ["Brazil", "br"],
+  ["Bulgaria", "bg"], ["Canada", "ca"], ["Chile", "cl"], ["China", "cn"], ["Colombia", "co"], ["Costa Rica", "cr"],
+  ["Croatia", "hr"], ["Cyprus", "cy"], ["Czech Republic", "cz"], ["Denmark", "dk"], ["Dominican Republic", "do"],
+  ["Ecuador", "ec"], ["Egypt", "eg"], ["Estonia", "ee"], ["Finland", "fi"], ["France", "fr"], ["Germany", "de"],
+  ["Greece", "gr"], ["Hong Kong", "hk"], ["Hungary", "hu"], ["Iceland", "is"], ["India", "in"], ["Indonesia", "id"],
+  ["Ireland", "ie"], ["Israel", "il"], ["Italy", "it"], ["Jamaica", "jm"], ["Japan", "jp"], ["Kazakhstan", "kz"],
+  ["Latvia", "lv"], ["Lebanon", "lb"], ["Lithuania", "lt"], ["Luxembourg", "lu"], ["Malaysia", "my"], ["Malta", "mt"],
+  ["Mexico", "mx"], ["Morocco", "ma"], ["Netherlands", "nl"], ["New Zealand", "nz"], ["Nigeria", "ng"], ["Norway", "no"],
+  ["Pakistan", "pk"], ["Panama", "pa"], ["Peru", "pe"], ["Philippines", "ph"], ["Poland", "pl"], ["Portugal", "pt"],
+  ["Puerto Rico", "pr"], ["Romania", "ro"], ["Russia", "ru"], ["Serbia", "rs"], ["Singapore", "sg"], ["Slovakia", "sk"],
+  ["Slovenia", "si"], ["South Africa", "za"], ["South Korea", "kr"], ["Spain", "es"], ["Sweden", "se"],
+  ["Switzerland", "ch"], ["Taiwan", "tw"], ["Thailand", "th"], ["Turkey", "tr"], ["Ukraine", "ua"],
+  ["United Arab Emirates", "ae"], ["United Kingdom", "gb"], ["United States", "us"], ["Uruguay", "uy"],
+  ["Venezuela", "ve"], ["Vietnam", "vn"],
+].map(([name, code]) => ({ name: name!, code: code! }));
+
 export function countryCode(country: string): string {
-  return CODES[country] ?? "un";
+  return CODES[country] ?? NATIONALITIES.find((n) => n.name === country)?.code ?? "un";
 }
