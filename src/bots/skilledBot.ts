@@ -185,7 +185,7 @@ export const CENTRE: Partial<Skills> = {
 };
 
 /** A skill on the 0-100 scale players see, moved to the bot's internal scale. */
-function recentre(name: keyof Skills, value: number): number {
+export function recentre(name: keyof Skills, value: number): number {
   const c = CENTRE[name];
   if (c === undefined) return value;
   return value <= 50 ? (value * c) / 50 : c + ((value - 50) * (100 - c)) / 50;

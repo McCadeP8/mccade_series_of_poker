@@ -20,7 +20,7 @@ export interface ThinkInput {
 }
 
 /** Overall speed of bot thinking, tuned so play runs about 30 hands an hour. */
-const PACE = 2.4;
+const PACE = 1.8;
 
 const STREET_FACTOR = { preflop: 1, flop: 1.25, turn: 1.45, river: 1.7 } as const;
 

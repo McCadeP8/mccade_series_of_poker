@@ -9,7 +9,7 @@
  * The id is the row number + 1.
  */
 import { SKILL_NAMES, type SkillName, type Skills } from "../bots/botInput";
-import { STYLES, type Player, type Style } from "./createPlayer";
+import { STYLES, strengthScore, type Player, type Style } from "./createPlayer";
 
 export const POOL_SEED = 20261120;
 export const POOL_SIZE = 50_000;
@@ -37,7 +37,26 @@ export function encodePool(players: readonly Player[], seed = POOL_SEED): Stored
   };
 }
 
+/**
+ * Overall, re-ranked by real strength (`strengthScore`) but keeping the pool's
+ * spread: the players are sorted by strength and handed the stored overalls in
+ * order, so a 60 is exactly as common as before (the field draws and every
+ * calibration built on them still hold), but the players who play best have
+ * the highest numbers. Display, and the field draws that use it.
+ */
+export function rerankOverall(players: Player[]): Player[] {
+  const byStrength = players.map((p, i) => ({ i, s: strengthScore(p.skills) })).sort((a, b) => a.s - b.s || a.i - b.i);
+  const overalls = players.map((p) => p.overall).sort((a, b) => a - b);
+  const out = players.slice();
+  byStrength.forEach(({ i }, rank) => (out[i] = { ...players[i]!, overall: overalls[rank]! }));
+  return out;
+}
+
 export function decodePool(stored: StoredPool): Player[] {
+  return rerankOverall(decodeRows(stored));
+}
+
+function decodeRows(stored: StoredPool): Player[] {
   if (stored.version !== POOL_VERSION) throw new Error(`Player pool version ${stored.version}, expected ${POOL_VERSION}`);
   return stored.players.map((row, i) => {
     const skills = {} as Record<SkillName, number>;

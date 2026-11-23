@@ -149,8 +149,8 @@ export const DEFAULT_OPTIONS: Omit<SessionOptions, "seed"> = {
   levels: DEFAULT_LEVELS,
   handsPerLevel: 15,
   levelMs: 30 * 60_000,
-  handOverheadMs: 35_000,
-  overheadPerPlayerMs: 1_000,
+  handOverheadMs: 55_000,
+  overheadPerPlayerMs: 500,
   // One unit in each; the top three are paid 5.5, 2 and 1 (the whole 9-unit pool, less 0.5).
   payouts: [5.5, 2, 1],
   buyIn: 1,

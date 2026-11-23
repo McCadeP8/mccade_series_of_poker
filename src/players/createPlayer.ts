@@ -9,6 +9,7 @@
  * and ICM awareness higher is better; for Tilt lower is better.
  */
 import { SKILL_NAMES, type SkillName, type Skills } from "../bots/botInput";
+import { GOOD_PLAY, GOOD_PLAY_DEEP, recentre } from "../bots/skilledBot";
 import type { Rng } from "../engine/rng";
 import { countryFor, displayLast, WOMEN_SHARE } from "./names";
 
@@ -160,6 +161,34 @@ export function overallOf(skills: Skills): number {
   }
   // Raw scores sit between about 25 and 90; stretch them over the 1-99 scale.
   return clampSkill(((total / weight - 25) / 65) * 98 + 1);
+}
+
+/**
+ * How strong a player really is, for ranking (a higher score plays better).
+ * Thinking skills count by how high they are (Tilt by how low), as in
+ * `overallOf`; a style skill counts by how close the value it plays at sits to
+ * what wins: midway between good play at sit-and-go depth (`GOOD_PLAY`) and at
+ * deep stacks (`GOOD_PLAY_DEEP`), both measured in bot-only play. The old
+ * formula scored style skills by closeness to 50, which isn't where they win.
+ */
+export function strengthScore(skills: Skills): number {
+  let total = 0, weight = 0;
+  for (const name of SKILL_NAMES) {
+    const w = OVERALL_WEIGHTS[name];
+    if (!w) continue;
+    const v = skills[name];
+    let score: number;
+    if (HIGHER_BETTER.has(name)) score = v;
+    else if (name === "tilt") score = 100 - v;
+    else {
+      const shallow = GOOD_PLAY[name];
+      const deep = GOOD_PLAY_DEEP[name] ?? shallow;
+      score = shallow === undefined ? 100 - 2 * Math.abs(v - 50) : 100 - 2 * Math.abs(recentre(name, v) - (shallow + deep!) / 2);
+    }
+    total += w * score;
+    weight += w;
+  }
+  return total / weight;
 }
 
 function hsl(h: number, s: number, l: number): string {

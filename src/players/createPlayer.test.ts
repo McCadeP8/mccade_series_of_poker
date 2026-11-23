@@ -3,7 +3,7 @@ import { SKILL_NAMES } from "../bots/botInput";
 import { rankCorrelation } from "../bots/skillStats";
 import { createRng } from "../engine/rng";
 import { createPlayer, createPlayers, overallOf } from "./createPlayer";
-import { decodePool, encodePool } from "./pool";
+import { decodePool, encodePool, rerankOverall } from "./pool";
 
 const players = createPlayers(5000, createRng(1));
 const pick = (name: (typeof SKILL_NAMES)[number]) => players.map((p) => p.skills[name]);
@@ -63,6 +63,9 @@ describe("createPlayer", () => {
 
   it("survives saving and loading", () => {
     const some = players.slice(0, 200);
-    expect(decodePool(JSON.parse(JSON.stringify(encodePool(some))))).toEqual(some);
+    // Loading re-ranks Overall by real strength (same spread of numbers); everything else comes back as saved.
+    const loaded = decodePool(JSON.parse(JSON.stringify(encodePool(some))));
+    expect(loaded).toEqual(rerankOverall(some));
+    expect(loaded.map((p) => p.overall).sort((a, b) => a - b)).toEqual(some.map((p) => p.overall).sort((a, b) => a - b));
   });
 });
