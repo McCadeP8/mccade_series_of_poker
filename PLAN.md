@@ -224,7 +224,7 @@ Separate from the bot input. Three narrow tables:
 
 These were chosen by McCade. Do not change them without asking.
 
-- **Name:** the game is "McCade Series of Poker" (page title, header and table logo).
+- **Name:** the game is "McCade's Series of Poker" (page title, header, title screen and table logo; renamed from "McCade Series of Poker" on November 23, 2026 at McCade's request). Your own name plate keeps your name.
 - **Stakes:** stacks start at $1,000; blinds start at $5/$10 with a big blind ante equal to the big blind. Levels rise every 15 hands (McCade's call, November 20, 2026): 5/10, 10/20, 15/30, 20/40, 30/60, 40/80, 50/100, 80/160, 100/200, 150/300, 200/400, 300/600, 400/800, 500/1000.
 - **Money:** amounts show as dollars by default; Chip Mode and BB Mode change that (see Game screen below).
 - **Chip colours:** white $1, red $5, blue $10, green $25, black $100, yellow $1,000, orange $5,000, dark green $25,000, gray $100,000. Blue must stand out on the felt (royal blue with a white ring).

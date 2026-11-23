@@ -1210,7 +1210,7 @@ function Game({ pool, onQuit }: { pool: readonly Player[]; onQuit: () => void })
   return (
     <div className={`app${display.fourColor ? " four-color" : ""}`}>
       <header className="top-bar">
-        <h1>McCade Series of Poker</h1>
+        <h1>McCade's Series of Poker</h1>
         {LIBRARY_EVENT && <span className="event-name">{LIBRARY_EVENT.name}</span>}
         <div className="tournament-info">
           <span className="info-main">
@@ -1323,7 +1323,7 @@ function Game({ pool, onQuit }: { pool: readonly Player[]; onQuit: () => void })
                   <div className="felt-table">Table {tableId + 1}</div>
                 )}
                 <div className="logo" aria-hidden="true">
-                  <span className="logo-name">McCade</span>
+                  <span className="logo-name">McCade's</span>
                   <span className="logo-line">Series of Poker</span>
                 </div>
                 <div className="board">

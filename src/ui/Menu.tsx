@@ -77,7 +77,7 @@ function Logo({ small }: { small?: boolean }) {
   return (
     <div className={`menu-logo${small ? " small" : ""}`}>
       <div className="menu-logo-suits" aria-hidden="true">♠ ♥ ♦ ♣</div>
-      <div className="menu-logo-name">McCade</div>
+      <div className="menu-logo-name">McCade's</div>
       <div className="menu-logo-line">Series of Poker</div>
     </div>
   );
