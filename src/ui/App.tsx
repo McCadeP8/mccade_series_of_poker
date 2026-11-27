@@ -41,6 +41,8 @@ import {
   seatsWithChips,
   tableSeatToAct,
   type Session,
+  levelStartMs,
+  levelNumberAt,
 } from "../game/session";
 import {
   actAt,
@@ -67,6 +69,9 @@ import {
   canReEnter,
   entriesOf,
   reEnter,
+  heroEntersLate,
+  tournamentClock,
+  pendingEntryMs,
   tourInfo,
   type TourEvent,
   type Tournament,
@@ -286,7 +291,11 @@ let LIBRARY_EVENT = (() => {
 })();
 
 /** Who you play as and which event: set by the menu before the table opens. */
-function chooseHero(profile: Profile, event: EventDef | null): void {
+/** When you register, on the tournament clock (0: at the start). */
+let HERO_ENTRY_MS = 0;
+
+function chooseHero(profile: Profile, event: EventDef | null, entryMs = 0): void {
+  HERO_ENTRY_MS = entryMs;
   HERO_PLAYER = profile;
   HERO_PROFILE = { name: fullName(profile), country: profile.country };
   HERO_COLORS = { main: profile.primary, accent: profile.secondary };
@@ -350,7 +359,8 @@ const eventOptions = (seed: number): Omit<TournamentOptions, "names"> => {
   const sized = TABLE_MAX ? { ...base, seatsPerTable: TABLE_MAX } : base;
   const withDays = DAYS ? { ...sized, days: DAYS, dayLevels: undefined } : sized;
   // Flights need days: two by default if the address gives none.
-  return FLIGHTS ? { ...withDays, ...(hasDays(withDays) ? {} : { dayLevels: [10, 10] }), flights: FLIGHTS.count, heroFlight: FLIGHTS.yours } : withDays;
+  const withEntry = HERO_ENTRY_MS > 0 ? { ...withDays, heroEntryMs: HERO_ENTRY_MS } : withDays;
+  return FLIGHTS ? { ...withEntry, ...(hasDays(withEntry) ? {} : { dayLevels: [10, 10] }), flights: FLIGHTS.count, heroFlight: FLIGHTS.yours } : withEntry;
 };
 /** Everyone who will play this event, late entrants included: the number of pool players to draw. */
 const fieldSize = (seed: number) => totalEntries(eventOptions(seed));
@@ -543,24 +553,102 @@ export function App() {
     return (
       <Menu
         events={LIBRARY.events}
-        onStart={(profile, event) => {
-          chooseHero(profile, event);
+        onStart={(profile, event, entryMs) => {
+          chooseHero(profile, event, entryMs);
           setPlaying(Date.now());
         }}
       />
     );
   if (error) return <div className="loading">Could not load the players: {error}</div>;
   if (!pool) return <div className="loading">Shuffling up and dealing…</div>;
-  return <Game key={playing} pool={pool} onQuit={() => setPlaying(null)} />;
+  return <Lobby key={playing} pool={pool} onQuit={() => setPlaying(null)} onRestart={() => setPlaying(Date.now())} />;
 }
 
-function Game({ pool, onQuit }: { pool: readonly Player[]; onQuit: () => void }) {
-  const [seed, setSeed] = useState(initialSeed);
-  const [opponents, setOpponents] = useState(() => pickOpponents(pool, seed, fieldSize(seed) - 1));
+/** A game about to start: the seed, the field and the tournament, already run on to your arrival if you register late. */
+interface GameStart {
+  readonly seed: number;
+  readonly opponents: Player[];
+  readonly tour: Tournament;
+  readonly banks: number[];
+  readonly logs: readonly HandLog[];
+}
+
+/**
+ * Sets up a new event. Registering late, the event plays on without you (in the
+ * background worker) until your arrival time, then you're seated.
+ */
+function Lobby({ pool, onQuit, onRestart }: { pool: readonly Player[]; onQuit: () => void; onRestart: () => void }) {
+  const [start, setStart] = useState<GameStart | null>(null);
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const [waitFor] = useState(() => HERO_ENTRY_MS);
+  useEffect(() => {
+    let cancelled = false;
+    const seed = initialSeed();
+    const opponents = pickOpponents(pool, seed, fieldSize(seed) - 1);
+    const t = startTournament(seed, opponents);
+    const banks = Array.from({ length: fieldSize(seed) }, () => startingBank());
+    if (!heroEntersLate(t.options)) {
+      setStart({ seed, opponents, tour: dealAt(t, tableOf(t, HERO_PERSON)!), banks, logs: [] });
+      return;
+    }
+    const runner = tourRunner();
+    runner.setField({ heroId: HERO_PERSON, field: [null, ...opponents.map((p) => ({ skills: p.skills, tempoId: p.id }))] }, seed);
+    setProgress({ playersLeft: t.players.length, entries: t.players.length, handsDealt: 0 });
+    void runner
+      .run({ kind: "wait", tour: t, banks }, (p) => !cancelled && setProgress(p))
+      .then(({ tour, banks: after, logs }) => {
+        if (cancelled) return;
+        const hero = latestEntry(tour, HERO_PERSON);
+        const at = hero < 0 ? null : tableOf(tour, hero);
+        setStart({ seed, opponents, tour: at !== null && canDeal(tour, at) ? dealAt(tour, at) : tour, banks: after, logs });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pool]);
+  if (start) return <Game pool={pool} start={start} onQuit={onQuit} onRestart={onRestart} />;
+  return (
+    <div className="loading late-wait">
+      <div className="player-card moment playing-out" role="status" aria-label="Registering late">
+        <div className="moment-title">Registering late</div>
+        <p className="moment-text">
+          The event is under way without you. You take your seat {clockText(waitFor)} in.
+        </p>
+        <WaitBar progress={progress} target={waitFor} />
+        <button className="btn btn-call" onClick={onQuit}>Back to the menu</button>
+      </div>
+    </div>
+  );
+}
+
+/** How far the event has run towards your sit-down time: the clock, the level and the field so far. */
+function WaitBar({ progress, target }: { progress: Progress | null; target: number }) {
+  const [from] = useState(() => progress?.clockMs ?? 0);
+  const now = progress?.clockMs ?? from;
+  const share = target > from ? Math.min(1, Math.max(0, (now - from) / (target - from))) : 1;
+  const levels = LIBRARY_EVENT ? LIBRARY_EVENT.levels : null;
+  const level = levels ? levelNumberAt({ levels }, now) + 1 : null;
+  return (
+    <div className="wait-progress">
+      <div className="playing-out-bar">
+        <div style={{ width: `${Math.round(100 * share)}%`, transition: "width 0.3s" }} />
+      </div>
+      <div className="wait-progress-text">
+        <b>{Math.round(100 * share)}%</b> · clock {clockText(now)} of {clockText(target)}
+        {level !== null && ` · Level ${level}`}
+        {progress && ` · ${progress.entries.toLocaleString()} entries · ${progress.playersLeft.toLocaleString()} left · ${progress.handsDealt.toLocaleString()} hands`}
+      </div>
+    </div>
+  );
+}
+
+function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; start: GameStart; onQuit: () => void; onRestart: () => void }) {
+  const [seed, setSeed] = useState(start.seed);
+  const [opponents, setOpponents] = useState(start.opponents);
   const opponentNames = useMemo(() => opponents.map(nameOf), [opponents]);
   // Time banks by player id (backgammon style: 10 s free each turn, then the bank runs).
   // A ref, because the other table's bots spend theirs while the tournament runs on.
-  const banksRef = useRef<number[]>(Array.from({ length: fieldSize(seed) }, () => startingBank()));
+  const banksRef = useRef<number[]>(start.banks.slice());
   const botRng = useRef(createRng(seed ^ 0x9e3779b9));
   // Stats: what you've seen (hands at your table) and everyone's whole tournament.
   const tracker = useRef(new StatTracker());
@@ -582,10 +670,7 @@ function Game({ pool, onQuit }: { pool: readonly Player[]; onQuit: () => void })
   /** The rest of the event being played out after you're done: how far it has got. */
   const [playingOut, setPlayingOut] = useState<Progress | null>(null);
 
-  const [tour, setTourState] = useState(() => {
-    const t = startTournament(seed, opponents);
-    return dealAt(t, tableOf(t, HERO_PERSON)!);
-  });
+  const [tour, setTourState] = useState(start.tour);
   /** You: your latest entry's player id (a re-entry is a new player id). */
   const HERO = latestEntry(tour, HERO_PERSON);
   /** The person playing an entry: re-entries share their first entry's profile and stats. */
@@ -598,6 +683,8 @@ function Game({ pool, onQuit }: { pool: readonly Player[]; onQuit: () => void })
   const isYou = (id: number) => personOf(id) === HERO_PERSON;
   // Re-entries and late entrants start with a full time bank.
   while (banksRef.current.length < tour.players.length) banksRef.current.push(startingBank());
+  // Entries seated in the background (you too, registering late) can leave gaps: they start with a full bank.
+  for (let i = 0; i < banksRef.current.length; i++) if (!Number.isFinite(banksRef.current[i])) banksRef.current[i] = startingBank();
   /** Your table: where you sit, or where you last sat once you're out. */
   const lastTable = useRef(tableOf(tour, HERO) ?? 0);
   // You switch tables only when your next hand is dealt (see the deal below), so a hand you
@@ -628,6 +715,11 @@ function Game({ pool, onQuit }: { pool: readonly Player[]; onQuit: () => void })
       if (!liveCounted.current.has(n)) trackFromLog(fullTracker.current, log, (id) => personOf(id, t));
     }
   };
+  // Hands played before you registered go into the whole-tournament stats.
+  useEffect(() => {
+    if (start.logs.length > 0) countLogs(start.logs, start.tour);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   /** Hands at your table counted live (into both trackers). */
   const liveCounted = useRef(new Set<number>());
   /** Everyone you've been dealt a hand with, for the leaderboard. */
@@ -735,6 +827,10 @@ function Game({ pool, onQuit }: { pool: readonly Player[]; onQuit: () => void })
   const heroTimedOut = (banks[HERO] ?? TIME_BANK_MS) <= 0 && !heroOut;
   /** Out while re-entry is open: you're offered another entry before the event plays on without you. */
   const reEntryOffer = heroOut && !declinedReEntry && canReEnter(tour, HERO_PERSON);
+  /** A re-entry you booked for later: when it's due. */
+  const reEntryAt = heroOut ? pendingEntryMs(tour, HERO_PERSON) : null;
+  /** Re-entering later: which level you picked on the "You're Out" card. */
+  const [reEntryLevel, setReEntryLevel] = useState<number | null>(null);
   const yourEntries = entriesOf(tour, HERO_PERSON);
   const blinds = currentLevel(session);
   const upcoming = nextLevel(session);
@@ -787,7 +883,8 @@ function Game({ pool, onQuit }: { pool: readonly Player[]; onQuit: () => void })
   // ---- Tournament moments: popups for the final table and the money, notices for moves ----
   const [moment, setMoment] = useState<{ kind: "final" | "money" | "day"; text: string } | null>(null);
   const [notices, setNotices] = useState<{ id: number; text: string }[]>([]);
-  const seenEvents = useRef(0);
+  // News from before you sat down (registering late: earlier days, tables, moves) is not announced.
+  const seenEvents = useRef(start.tour.events.length);
   useEffect(() => {
     // Nothing is announced while cards are still running out.
     if (runningOut) return;
@@ -932,6 +1029,29 @@ function Game({ pool, onQuit }: { pool: readonly Player[]; onQuit: () => void })
     let cancelled = false;
     const gen = generation.current;
     const before = tour.handsDealt;
+    // A re-entry booked for later: the event plays on until you're seated again.
+    if (reEntryAt !== null) {
+      setPlayingOut({ playersLeft: playersLeftIn(tour), entries: tour.players.length, handsDealt: tour.handsDealt });
+      void runner
+        .run({ kind: "wait", tour, banks: banksRef.current }, (p) => {
+          if (!cancelled && gen === generation.current) setPlayingOut(p);
+        })
+        .then(({ tour: done, banks: after, logs }) => {
+          if (cancelled || gen !== generation.current) return;
+          banksRef.current = after;
+          countLogs(logs, done);
+          const simulated = done.handsDealt - before;
+          if (simulated > 0) pastLog.current = [...pastLog.current, { hand: done.handsDealt + 0.5, lines: [{ key: "simulated", text: `${simulated} ${simulated === 1 ? "hand was" : "hands were"} played while you waited to re-enter.`, kind: "win" }] }];
+          setPlayingOut(null);
+          setReEntryLevel(null);
+          const hero = latestEntry(done, HERO_PERSON);
+          const at = tableOf(done, hero);
+          setTourState(at !== null && canDeal(done, at) ? dealAt(done, at) : done);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
     // Hands you sit out at your table aren't watched live: they're counted from the logs.
     tracked.current = { started: Number.MAX_SAFE_INTEGER, ended: Number.MAX_SAFE_INTEGER };
     setPlayingOut({ playersLeft: playersLeftIn(tour), entries: tour.players.length, handsDealt: tour.handsDealt });
@@ -953,7 +1073,7 @@ function Game({ pool, onQuit }: { pool: readonly Player[]; onQuit: () => void })
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [heroOut, heroTimedOut, reEntryOffer, runningOut, sessionOver]);
+  }, [heroOut, heroTimedOut, reEntryOffer, runningOut, sessionOver, reEntryAt]);
 
   // ?autopilot in the address (for testing): your hands are played by a bot, at once.
   useEffect(() => {
@@ -1042,6 +1162,8 @@ function Game({ pool, onQuit }: { pool: readonly Player[]; onQuit: () => void })
       });
 
   const newGame = () => {
+    // A late registration is set up again from the lobby.
+    if (HERO_ENTRY_MS > 0) return onRestart();
     generation.current++;
     setPlayingOut(null);
     const next = randomSeed();
@@ -1192,6 +1314,17 @@ function Game({ pool, onQuit }: { pool: readonly Player[]; onQuit: () => void })
   const levelLeft = levelTimeLeft(session, heroToAct ? turnElapsed : betweenHands);
   // Late registration: time left on the same clock, while it is open.
   const lateClose = tour.options.lateRegistration?.closeMs;
+  /** Times you can book a re-entry for: the start of each level still to come while registration is open, and its last minutes. */
+  const laterLevels: { value: number; label: string }[] = [];
+  if (reEntryOffer && lateClose !== undefined) {
+    const now = tournamentClock(tour);
+    for (let i = 1; i < tour.options.levels.length; i++) {
+      const at = levelStartMs(tour.options, i);
+      if (at >= lateClose) break;
+      if (at > now) laterLevels.push({ value: at, label: `Start of level ${i + 1} (${tour.options.levels[i]!.smallBlind.toLocaleString()}/${tour.options.levels[i]!.bigBlind.toLocaleString()})` });
+    }
+    if (lateClose - 5 * 60_000 > now) laterLevels.push({ value: lateClose - 5 * 60_000, label: "Last call (5 minutes before registration closes)" });
+  }
   const lateRegLeft = tour.registrationOpen && lateClose !== undefined ? Math.max(0, lateClose - (session.clockMs + (heroToAct ? turnElapsed : betweenHands))) : null;
   const prizeText = (place: number) => {
     const prize = prizeFor(session, place);
@@ -1581,13 +1714,17 @@ function Game({ pool, onQuit }: { pool: readonly Player[]; onQuit: () => void })
       {playingOut && !runningOut && (
         <div className="card-backdrop">
           <div className="player-card moment playing-out" role="status" aria-label="Playing out the tournament">
-            <div className="moment-title">Playing out the rest</div>
+            <div className="moment-title">{reEntryAt !== null ? "Waiting to re-enter" : "Playing out the rest"}</div>
             <p className="moment-text">
               {playingOut.playersLeft.toLocaleString()} of {playingOut.entries.toLocaleString()} players left · {playingOut.handsDealt.toLocaleString()} hands dealt
             </p>
-            <div className="playing-out-bar">
-              <div style={{ width: `${Math.round((100 * (playingOut.entries - playingOut.playersLeft)) / Math.max(1, playingOut.entries - 1))}%` }} />
-            </div>
+            {reEntryAt !== null ? (
+              <WaitBar progress={playingOut} target={reEntryAt} />
+            ) : (
+              <div className="playing-out-bar">
+                <div style={{ width: `${Math.round((100 * (playingOut.entries - playingOut.playersLeft)) / Math.max(1, playingOut.entries - 1))}%` }} />
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1603,9 +1740,27 @@ function Game({ pool, onQuit }: { pool: readonly Player[]; onQuit: () => void })
                 : ""}.
             </p>
             <div className="moment-buttons">
-              <button className="btn btn-raise" onClick={() => setTourState(reEnter(tour, HERO_PERSON))}>Re-enter</button>
+              <button className="btn btn-raise" onClick={() => setTourState(reEnter(tour, HERO_PERSON))}>Re-enter now</button>
               <button className="btn btn-call" onClick={() => setDeclinedReEntry(true)}>No thanks</button>
             </div>
+            {laterLevels.length > 0 && (
+              <div className="re-enter-later">
+                <span>Or re-enter later:</span>
+                <select value={reEntryLevel ?? ""} onChange={(e) => setReEntryLevel(e.target.value === "" ? null : Number(e.target.value))}>
+                  <option value="">Choose a time…</option>
+                  {laterLevels.map((l) => (
+                    <option key={l.value} value={l.value}>{l.label}</option>
+                  ))}
+                </select>
+                <button
+                  className="btn btn-call"
+                  disabled={reEntryLevel === null}
+                  onClick={() => reEntryLevel !== null && setTourState(reEnter(tour, HERO_PERSON, reEntryLevel))}
+                >
+                  Book it
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -10,7 +10,7 @@ import { thinkTime, tempoFor } from "../bots/thinkTime";
 import type { HandLog } from "../engine/handLog";
 import type { Player } from "../players/createPlayer";
 import { bankAfter, TIME_BANK_MS, TURN_DELAY_MS } from "./clock";
-import { advanceTables, handLogSink, latestEntry, playersLeft, playerToAct, playOut, readyTable, tableOf, tourInfo, type Decider, type Tournament } from "./tournament";
+import { advanceTables, handLogSink, isTournamentOver, latestEntry, organise, pendingEntryMs, playersLeft, tournamentClock, playerToAct, playOut, readyTable, tableOf, tourInfo, type Decider, type Tournament } from "./tournament";
 
 type Skills = Player["skills"];
 
@@ -23,6 +23,8 @@ export interface FieldInit {
 export type Job =
   /** Between your hands: the other tables catch up to your table's clock, then your table is made ready to deal. `tableId` is the table on screen. */
   | { readonly kind: "between"; readonly tour: Tournament; readonly tableId: number; readonly banks: readonly number[] }
+  /** You're waiting to take a seat (registering late, or a re-entry booked for later): the event plays on until you're seated. */
+  | { readonly kind: "wait"; readonly tour: Tournament; readonly banks: readonly number[] }
   /** You're out (or out of time): everything else is played to the end. */
   | { readonly kind: "playOut"; readonly tour: Tournament; readonly banks: readonly number[] };
 
@@ -38,6 +40,8 @@ export interface Progress {
   readonly playersLeft: number;
   readonly entries: number;
   readonly handsDealt: number;
+  /** The tournament clock, while you wait to be seated. */
+  readonly clockMs?: number;
 }
 
 /**
@@ -95,6 +99,19 @@ export function runJob(init: FieldInit, job: Job, rng: () => number, onProgress?
       tour = readyTable(tour, job.tableId, decide);
       const at = (hero < 0 ? null : tableOf(tour, hero)) ?? job.tableId;
       if (at !== job.tableId) tour = readyTable(tour, at, decide);
+    } else if (job.kind === "wait") {
+      const report = () => onProgress?.({ playersLeft: playersLeft(tour), entries: tour.players.length, handsDealt: tour.handsDealt, clockMs: tournamentClock(tour) });
+      const before = latestEntry(tour, init.heroId);
+      for (let guard = 0; guard < 500 && latestEntry(tour, init.heroId) === before && !isTournamentOver(tour); guard++) {
+        const due = pendingEntryMs(tour, init.heroId);
+        if (due === null) break;
+        // A minute at a time, so progress shows; then registration seats you once the clock reaches your time.
+        tour = organise(advanceTables(tour, decide, Math.min(due, tournamentClock(tour) + 60_000), null, true));
+        report();
+      }
+      const hero = latestEntry(tour, init.heroId);
+      const at = hero < 0 ? null : tableOf(tour, hero);
+      if (at !== null) tour = readyTable(tour, at, decide);
     } else {
       tour = playOut(tour, decide, onProgress ? (t) => onProgress({ playersLeft: playersLeft(t), entries: t.players.length, handsDealt: t.handsDealt }) : undefined);
     }

@@ -40,6 +40,11 @@ export interface TournamentOptions {
   readonly names: readonly string[];
   /** Your player id, or null for a bots-only event. */
   readonly heroId: number | null;
+  /**
+   * You register late: you aren't seated at the start but arrive like a late
+   * entrant at this time on the clock (before late registration closes).
+   */
+  readonly heroEntryMs?: number;
   /** Fixed prizes by place, 1st first, in buy-ins. Leave out to pay by the size of the field (`payoutsFor`). */
   readonly payouts?: readonly number[];
   readonly buyIn: number;
@@ -419,15 +424,19 @@ export function newTournament(options: TournamentOptions): Tournament {
   const rng = createRng(options.seed);
   // Starting players, flight by flight: your flight's come first, so you are player 0.
   const flightOf = (k: number) => (k + (options.heroFlight ?? 0)) % flights;
-  const players: TourPlayer[] = Array.from({ length: playerCount * flights }, (_, id) => ({
-    id,
-    person: id,
-    entry: 1,
-    flight: flightOf(Math.floor(id / playerCount)),
-    name: options.names[id] ?? `Player ${id + 1}`,
-    stack: options.startingStack,
-    isHero: id === options.heroId,
-  }));
+  // Registering late, you aren't among the starting players: the others keep their person numbers, with ids from 0.
+  const heroLate = heroEntersLate(options);
+  const players: TourPlayer[] = Array.from({ length: playerCount * flights }, (_, person) => person)
+    .filter((person) => !(heroLate && person === options.heroId))
+    .map((person, id) => ({
+      id,
+      person,
+      entry: 1,
+      flight: flightOf(Math.floor(person / playerCount)),
+      name: options.names[person] ?? `Player ${person + 1}`,
+      stack: options.startingStack,
+      isHero: person === options.heroId,
+    }));
   const tables: TableState[] = [];
   for (let f = 0; f < flights; f++) {
     const field = players.filter((p) => p.flight === f).map((p) => p.id);
@@ -444,10 +453,11 @@ export function newTournament(options: TournamentOptions): Tournament {
     }
   }
   // Late entrants for every flight, numbered after the starting players, in order of arrival.
-  const arrivals: Arrival[] = flightPlans(options)
+  let arrivals: Arrival[] = flightPlans(options)
     .flatMap((plan, f) => plan.map((atMs) => ({ flight: f, atMs })))
     .sort((a, b) => a.atMs - b.atMs || a.flight - b.flight)
     .map((a, i) => ({ person: playerCount * flights + i, entry: 1, flight: a.flight, atMs: a.atMs }));
+  if (heroLate) arrivals = withArrival(arrivals, { person: options.heroId!, entry: 1, flight: flightOf(Math.floor(options.heroId! / playerCount)), atMs: options.heroEntryMs! });
   return {
     options,
     players,
@@ -466,6 +476,10 @@ export function newTournament(options: TournamentOptions): Tournament {
     winningHand: null,
   };
 }
+
+/** Whether you register late (a time after the start, while late registration is open). */
+export const heroEntersLate = (o: Pick<TournamentOptions, "heroId" | "heroEntryMs" | "lateRegistration">) =>
+  o.heroId !== null && o.lateRegistration !== undefined && (o.heroEntryMs ?? 0) > 0 && o.heroEntryMs! < o.lateRegistration.closeMs;
 
 // ---------------------------------------------------------------- queries
 
@@ -1136,6 +1150,9 @@ function mayReEnter(t: Tournament, person: number): boolean {
   return entriesOf(t, person) - 1 < re.maxReEntries;
 }
 
+/** When a person's entry still to come is due, or null if none is booked. */
+export const pendingEntryMs = (t: Pick<Tournament, "arrivals">, person: number) => t.arrivals.find((a) => a.person === person)?.atMs ?? null;
+
 /** Whether you (or any person) can re-enter right now. */
 export const canReEnter = (t: Tournament, person: number) => mayReEnter(t, person) && tournamentClock(t) < t.options.lateRegistration!.closeMs;
 
@@ -1147,10 +1164,14 @@ const withArrival = (arrivals: readonly Arrival[], a: Arrival) => {
   return out;
 };
 
-/** Buys a person a new entry now: seated at once like a late entrant (the deal waits for the table to be between hands). */
-export function reEnter(t: Tournament, person: number): Tournament {
+/**
+ * Buys a person a new entry: seated like a late entrant (the deal waits for the
+ * table to be between hands), now or at `atMs` later on the clock, before
+ * registration closes.
+ */
+export function reEnter(t: Tournament, person: number, atMs = tournamentClock(t)): Tournament {
   if (!canReEnter(t, person)) throw new Error("Can't re-enter now");
-  const atMs = tournamentClock(t);
+  atMs = Math.max(tournamentClock(t), Math.min(atMs, t.options.lateRegistration!.closeMs - 1));
   const flight = t.players[latestEntry(t, person)]!.flight;
   return organise({ ...t, arrivals: withArrival(t.arrivals, { person, entry: entriesOf(t, person) + 1, flight, atMs }) });
 }

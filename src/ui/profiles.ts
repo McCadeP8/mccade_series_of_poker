@@ -13,8 +13,21 @@ export interface Profile {
   /** Name plate colours: primary fills it, secondary trims it. */
   readonly primary: string;
   readonly secondary: string;
+  /** Money to start a career with (career mode); older profiles have none and get `bankrollOf`'s default. */
+  readonly bankroll?: number;
   readonly created: number;
 }
+
+/** Starting bankrolls to choose from when creating a player. */
+export const BANKROLLS: readonly { readonly amount: number; readonly label: string; readonly note: string }[] = [
+  { amount: 10_000, label: "Grinder", note: "Two $5K shots: every buy-in counts" },
+  { amount: 25_000, label: "Regular", note: "Room for a few events" },
+  { amount: 50_000, label: "Pro", note: "A solid summer schedule" },
+  { amount: 100_000, label: "Baller", note: "Fire bullets without worry" },
+  { amount: 250_000, label: "High roller", note: "The whole series, and then some" },
+];
+export const DEFAULT_BANKROLL = 50_000;
+export const bankrollOf = (p: Pick<Profile, "bankroll">) => p.bankroll ?? DEFAULT_BANKROLL;
 
 export { NATIONALITIES } from "../players/names";
 import { NATIONALITIES } from "../players/names";
@@ -30,6 +43,7 @@ export const DEFAULT_PROFILE: Profile = {
   country: "United States",
   primary: "#3f86e0",
   secondary: "#6fa6ee",
+  bankroll: DEFAULT_BANKROLL,
   created: 0,
 };
 

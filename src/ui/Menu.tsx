@@ -5,15 +5,71 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { EventDef } from "../events/library";
 import { PLAYABLE_GAMES } from "../events/library";
-import { addProfile, deleteProfile, fullName, lastProfileId, loadProfiles, NATIONALITIES, nationalityCode, plateStyle, rememberLast, type Profile } from "./profiles";
+import { levelLengthMs, levelStartMs } from "../game/session";
+import { addProfile, BANKROLLS, bankrollOf, DEFAULT_BANKROLL, deleteProfile, fullName, lastProfileId, loadProfiles, NATIONALITIES, nationalityCode, plateStyle, rememberLast, type Profile } from "./profiles";
 
-type Screen = "title" | "profiles" | "create" | "events";
+type Screen = "title" | "profiles" | "create" | "events" | "entry";
 
 /** Ready-made plate colours: [primary, secondary]. */
 const SWATCHES: [string, string][] = [
   ["#3f86e0", "#6fa6ee"], ["#b3261e", "#ffb4a8"], ["#1f7a4d", "#7fe0a8"], ["#6a3fbf", "#c9a7ff"], ["#d9a521", "#fff0a6"],
   ["#111317", "#c9ccd3"], ["#e0e3e8", "#3c4352"], ["#d4572a", "#ffd0b5"], ["#0f7c86", "#7fe5ee"], ["#8a1f5c", "#ff9fd4"],
 ];
+
+const clock = (ms: number) => {
+  const m = Math.round(ms / 60_000);
+  return m < 60 ? `${m} min in` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m in`;
+};
+
+/** Pick a level (through late registration), then how far into it you sit down. */
+function EntryPicker({ event: e, onPick }: { event: EventDef; onPick: (ms: number) => void }) {
+  const clockOf = { levels: e.levels };
+  const last = Math.max(1, Math.min(e.lateRegCloseLevel, e.levels.length));
+  const [level, setLevel] = useState(1);
+  const [minute, setMinute] = useState(0);
+  const length = Math.round(levelLengthMs(clockOf, level - 1) / 60_000);
+  // The last level closes at its end: the latest seat is a minute before.
+  const maxMinute = Math.max(0, length - 1);
+  const into = Math.min(minute, maxMinute);
+  const ms = levelStartMs(clockOf, level - 1) + into * 60_000;
+  const bb = e.levels[level - 1]!.bigBlind;
+  const steps = [0, 5, 10, 15, 20, 30, 40, 45, 50, 55].filter((m) => m <= maxMinute);
+  if (!steps.includes(maxMinute)) steps.push(maxMinute);
+  return (
+    <div className="entry-picker">
+      <div className="entry-levels">
+        {Array.from({ length: last }, (_, k) => k + 1).map((lv) => (
+          <button key={lv} className={`entry-level${lv === level ? " on" : ""}`} onClick={() => setLevel(lv)}>
+            <span className="entry-level-n">Level {lv}</span>
+            <span className="entry-level-b">{blinds(e, lv - 1)}</span>
+          </button>
+        ))}
+      </div>
+      <div className="entry-minutes">
+        <span className="entry-minutes-label">How far into level {level}?</span>
+        <div className="entry-minute-steps">
+          {steps.map((m) => (
+            <button key={m} className={`entry-minute${m === into ? " on" : ""}`} onClick={() => setMinute(m)}>
+              {m === 0 ? "Start" : m === maxMinute && level === last ? "Last call" : `${m} min`}
+            </button>
+          ))}
+        </div>
+        <input type="range" min={0} max={maxMinute} value={into} onChange={(ev) => setMinute(Number(ev.target.value))} />
+      </div>
+      <button className="btn btn-raise entry-go" onClick={() => onPick(ms)}>
+        {ms === 0 ? "Sit down at the start" : `Register ${into} min into level ${level}`}
+        <span className="entry-go-detail">
+          {clock(ms)} · {Math.round(e.startingStack / bb)} big blinds
+        </span>
+      </button>
+    </div>
+  );
+}
+
+const blinds = (e: EventDef, i: number) => {
+  const l = e.levels[i]!;
+  return `${l.smallBlind.toLocaleString("en-US")}/${l.bigBlind.toLocaleString("en-US")}${l.ante ? ` (${l.ante.toLocaleString("en-US")})` : ""}`;
+};
 
 const money = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
 const flag = (country: string) => nationalityCode(country) ?? "un";
@@ -83,7 +139,8 @@ function Logo({ small }: { small?: boolean }) {
   );
 }
 
-export function Menu({ events, onStart }: { events: readonly EventDef[]; onStart: (profile: Profile, event: EventDef) => void }) {
+export function Menu({ events, onStart }: { events: readonly EventDef[]; onStart: (profile: Profile, event: EventDef, entryMs: number) => void }) {
+  const [entering, setEntering] = useState<EventDef | null>(null);
   const [screen, setScreen] = useState<Screen>("title");
   const [profiles, setProfiles] = useState<Profile[]>(loadProfiles);
   const [chosen, setChosen] = useState<Profile | null>(() => profiles.find((p) => p.id === lastProfileId()) ?? null);
@@ -92,7 +149,7 @@ export function Menu({ events, onStart }: { events: readonly EventDef[]; onStart
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (screen === "title" && (e.key === "Enter" || e.key === " ")) setScreen("profiles");
-      else if (e.key === "Escape") setScreen((s) => (s === "events" ? "profiles" : s === "create" ? "profiles" : "title"));
+      else if (e.key === "Escape") setScreen((s) => (s === "entry" ? "events" : s === "events" ? "profiles" : s === "create" ? "profiles" : "title"));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -129,7 +186,7 @@ export function Menu({ events, onStart }: { events: readonly EventDef[]; onStart
                 <button className="menu-profile-pick" onClick={() => pick(p)} aria-label={`Play as ${fullName(p)}`}>
                   <PlatePreview name={fullName(p)} country={p.country} primary={p.primary} secondary={p.secondary} />
                   <span className="menu-profile-meta">
-                    {p.country} · {p.gender === "M" ? "Male" : "Female"}
+                    {p.country} · {p.gender === "M" ? "Male" : "Female"} · {money(bankrollOf(p))} bankroll
                   </span>
                 </button>
                 <button
@@ -180,7 +237,10 @@ export function Menu({ events, onStart }: { events: readonly EventDef[]; onStart
             {events.map((e) => {
               const playable = PLAYABLE_GAMES.has(e.game) && e.levels.length > 0 && e.days.length >= 0;
               return (
-                <button key={e.number} className="menu-event" disabled={!playable} onClick={() => onStart(chosen, e)}>
+                <button key={e.number} className="menu-event" disabled={!playable} onClick={() => {
+                    setEntering(e);
+                    setScreen("entry");
+                  }}>
                   <div className="menu-event-top">
                     <span className="menu-event-number">Event #{e.number}</span>
                     {e.dayStart && <span className="menu-event-date">{e.dayStart}</span>}
@@ -206,6 +266,21 @@ export function Menu({ events, onStart }: { events: readonly EventDef[]; onStart
           </button>
         </div>
       )}
+
+      {screen === "entry" && chosen && entering && (
+        <div className="menu-panel menu-fade">
+          <Logo small />
+          <h2 className="menu-heading">When do you register?</h2>
+          <p className="menu-entry-note">
+            Late registration runs through level {entering.lateRegCloseLevel}. Register late and the event plays on without you until you arrive with a
+            fresh {entering.startingStack.toLocaleString("en-US")} stack.
+          </p>
+          <EntryPicker event={entering} onPick={(ms) => onStart(chosen, entering, ms)} />
+          <button className="menu-back" onClick={() => setScreen("events")}>
+            ← Change event
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -217,8 +292,9 @@ function CreateProfile({ onCreate, onCancel }: { onCreate: (p: Omit<Profile, "id
   const [country, setCountry] = useState("United States");
   const [primary, setPrimary] = useState(SWATCHES[0]![0]);
   const [secondary, setSecondary] = useState(SWATCHES[0]![1]);
+  const [bankroll, setBankroll] = useState(DEFAULT_BANKROLL);
   const ready = firstName.trim().length > 0 && lastName.trim().length > 0;
-  const submit = () => ready && onCreate({ firstName: firstName.trim(), lastName: lastName.trim(), gender, country, primary, secondary });
+  const submit = () => ready && onCreate({ firstName: firstName.trim(), lastName: lastName.trim(), gender, country, primary, secondary, bankroll });
 
   return (
     <div className="menu-panel menu-fade">
@@ -287,6 +363,25 @@ function CreateProfile({ onCreate, onCancel }: { onCreate: (p: Omit<Profile, "id
               <label>
                 Secondary <input type="color" value={secondary} onChange={(e) => setSecondary(e.target.value)} />
               </label>
+            </div>
+          </div>
+          <div className="menu-field menu-field-wide">
+            <span>Starting bankroll</span>
+            <div className="bankroll-options" role="radiogroup" aria-label="Starting bankroll">
+              {BANKROLLS.map((b) => (
+                <button
+                  key={b.amount}
+                  type="button"
+                  role="radio"
+                  aria-checked={bankroll === b.amount}
+                  className={`bankroll-option${bankroll === b.amount ? " on" : ""}`}
+                  onClick={() => setBankroll(b.amount)}
+                >
+                  <span className="bankroll-amount">{money(b.amount)}</span>
+                  <span className="bankroll-label">{b.label}</span>
+                  <span className="bankroll-note">{b.note}</span>
+                </button>
+              ))}
             </div>
           </div>
         </div>
