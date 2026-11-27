@@ -192,7 +192,7 @@ export const sound = {
     tone(t, 880, 0.25, 0.12);
     tone(t + 0.12, 1320, 0.35, 0.1);
   },
-  /** Your free 10 seconds are up and your bank is running. */
+  /** Your free 30 seconds are up and your bank is running. */
   bankStarts(): void {
     if (!audio()) return;
     const t = now();

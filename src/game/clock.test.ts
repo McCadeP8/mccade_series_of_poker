@@ -1,20 +1,27 @@
 import { describe, expect, it } from "vitest";
-import { bankAfter, formatBank, TIME_BANK_MS, turnClock } from "./clock";
+import { bankAfter, FINAL_TABLE_BANK_MS, finalTableBanks, formatBank, refillBanks, TIME_BANK_MS, turnClock } from "./clock";
 import { thinkTime, tempoFor } from "../bots/thinkTime";
 import { createRng } from "../engine/rng";
 
 describe("player clock", () => {
-  it("the first 10 seconds of a turn are free", () => {
-    expect(bankAfter(TIME_BANK_MS, 9_000)).toBe(TIME_BANK_MS);
-    expect(bankAfter(TIME_BANK_MS, 25_000)).toBe(TIME_BANK_MS - 15_000);
+  it("the first 30 seconds of a turn are free", () => {
+    expect(bankAfter(TIME_BANK_MS, 29_000)).toBe(TIME_BANK_MS);
+    expect(bankAfter(TIME_BANK_MS, 45_000)).toBe(TIME_BANK_MS - 15_000);
   });
-  it("times out only when delay and bank are both gone", () => {
-    expect(turnClock(5_000, 14_000).timedOut).toBe(false);
-    expect(turnClock(5_000, 15_000).timedOut).toBe(true);
-    expect(turnClock(5_000, 15_000).bankLeft).toBe(0);
+  it("times out only when the shot clock and bank are both gone", () => {
+    expect(turnClock(5_000, 34_000).timedOut).toBe(false);
+    expect(turnClock(5_000, 35_000).timedOut).toBe(true);
+    expect(turnClock(5_000, 35_000).bankLeft).toBe(0);
+  });
+  it("banks refill each day and grow at the final table", () => {
+    const banks = [10_000, 0, TIME_BANK_MS];
+    refillBanks(banks);
+    expect(banks).toEqual([TIME_BANK_MS, TIME_BANK_MS, TIME_BANK_MS]);
+    finalTableBanks(banks, [1]);
+    expect(banks[1]).toBe(TIME_BANK_MS + FINAL_TABLE_BANK_MS);
   });
   it("formats the bank", () => {
-    expect(formatBank(TIME_BANK_MS)).toBe("10:00");
+    expect(formatBank(TIME_BANK_MS)).toBe("2:00");
     expect(formatBank(6_500)).toBe("0:07");
   });
   it("tempo is steady per player and in range", () => {

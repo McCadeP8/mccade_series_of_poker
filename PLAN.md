@@ -440,6 +440,10 @@ Work is committed on the `build` branch (`main` has no commits yet); steps 22b a
 - Re-entry: built November 21, 2026, at McCade's request (step 14g).
 - Keep explanations in plain language; McCade checks the maths and will push back on hand-waving.
 
+### Shot clock and time banks (November 27, 2026)
+
+At McCade's request, a realistic clock in place of 10 seconds free plus a 10-minute bank for the whole event: **30 seconds free a turn** (the WSOP's shot clock), then a **2-minute time bank** (its four 30-second time-extension chips), **refilled at the start of every day**, and **2 minutes more for everyone at the final table**. Bots use the same clock with their usual think times (so the event's pace is unchanged); a bot counts as rushed (its Accuracy, Position and ICM awareness fade) under 30 seconds of bank instead of a minute. The refills happen in the background jobs (`withClockRules` in `offscreen.ts`), which is where days end and final tables form. `src/game/clock.ts`.
+
 ## Live series (planned November 27, 2026, at McCade's request)
 
 The series becomes a live world: every event runs on one series clock whether you play it or not.

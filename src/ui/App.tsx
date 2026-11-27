@@ -896,7 +896,7 @@ function Game({
   const [seed, setSeed] = useState(start.seed);
   const [opponents, setOpponents] = useState(start.opponents);
   const opponentNames = useMemo(() => opponents.map(nameOf), [opponents]);
-  // Time banks by player id (backgammon style: 10 s free each turn, then the bank runs).
+  // Time banks by player id: 30 s free each turn (the shot clock), then the bank runs (2 minutes a day; see clock.ts).
   // A ref, because the other table's bots spend theirs while the tournament runs on.
   const banksRef = useRef<number[]>(start.banks.slice());
   const restore = start.restore;
@@ -1484,7 +1484,7 @@ function Game({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [heroToAct, turnKey]);
 
-  // Your clock: when the free 10 seconds and your bank are both gone, you check if you can, else fold.
+  // Your clock: when the free 30 seconds and your bank are both gone, you check if you can, else fold.
   const turnElapsed = toAct === null ? 0 : Math.max(0, now - turnStart.current.at);
   const clockNow = toAct === null ? null : turnClock(banks[toAct]!, turnElapsed);
   useEffect(() => {

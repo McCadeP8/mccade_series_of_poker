@@ -12,7 +12,7 @@ import { createRng } from "../engine/rng";
 import { advanceEvent } from "../series/world";
 import type { EventTimes } from "../series/timetable";
 import type { Player } from "../players/createPlayer";
-import { bankAfter, TIME_BANK_MS, TURN_DELAY_MS } from "./clock";
+import { bankAfter, finalTableBanks, refillBanks, TIME_BANK_MS, TURN_DELAY_MS } from "./clock";
 import { advanceTables, handLogSink, isTournamentOver, latestEntry, organise, pendingEntryMs, playersLeft, tournamentClock, playerToAct, playOut, readyTable, tableOf, tourInfo, type Decider, type Tournament } from "./tournament";
 
 type Skills = Player["skills"];
@@ -58,7 +58,7 @@ export interface Progress {
 }
 
 /**
- * A bot short of time plays worse: under a minute left in its bank its
+ * A bot short of time plays worse: under 30 seconds left in its bank its
  * Accuracy, Position and ICM awareness fall away, to almost nothing at zero.
  */
 export function rushed(skills: Skills, bank: number): Skills {
@@ -66,7 +66,7 @@ export function rushed(skills: Skills, bank: number): Skills {
   const keep = 0.1 + 0.9 * (bank / RUSHED_BELOW_MS);
   return { ...skills, accuracy: skills.accuracy * keep, icmAwareness: skills.icmAwareness * keep, positionAwareness: skills.positionAwareness * keep };
 }
-const RUSHED_BELOW_MS = 60_000;
+const RUSHED_BELOW_MS = 30_000;
 
 /** Equity trials per off-screen decision: fewer in big fields, where thousands of hands are played out of sight. */
 const trialsFor = (entries: number) => (entries > 200 ? 12 : 40);
@@ -93,6 +93,24 @@ export function offscreenDecider(init: FieldInit, banks: number[], rng: () => nu
 
 /** Runs one job. `onProgress` hears how a play-out is going. */
 export function runJob(init: FieldInit, job: Job, rng: () => number, onProgress?: (p: Progress) => void): JobResult {
+  const result = runJobInner(init, job, rng, onProgress);
+  return { ...result, banks: withClockRules(job.tour, result.tour, result.banks) };
+}
+
+/**
+ * The time-bank rules between one state and the next: a new day refills every
+ * bank; the final table forming gives everyone left the extra time (see clock.ts).
+ * Days end and final tables form between hands, which is when jobs run.
+ */
+function withClockRules(before: Tournament, after: Tournament, banks: number[]): number[] {
+  const out = banks.slice();
+  if (after.day > before.day) refillBanks(out);
+  const formed = after.events.slice(before.events.length).some((e) => e.type === "finalTable");
+  if (formed) finalTableBanks(out, after.players.filter((p) => p.stack > 0).map((p) => p.id));
+  return out;
+}
+
+function runJobInner(init: FieldInit, job: Job, rng: () => number, onProgress?: (p: Progress) => void): JobResult {
   const banks = job.banks.slice();
   if (job.kind === "series") {
     const logs: HandLog[] = [];
