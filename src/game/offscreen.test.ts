@@ -46,4 +46,21 @@ describe("background jobs", () => {
     expect(seen.length).toBeGreaterThan(0);
     expect(seen[0]).toBe(17);
   });
+
+  it("out of time: you sit out (check or fold) to the end of the day, then the next day starts with a full bank", () => {
+    const init = field(18);
+    // Two-level days, so Day 1 ends quickly.
+    const t = dealAt(newTournament({ ...EIGHTEEN_PLAYER, seed: 6, names, heroId: 0, dayLevels: [2, 2] }), 0);
+    const banks = Array.from({ length: 18 }, (_, i) => (i === 0 ? 0 : TIME_BANK_MS));
+    const { tour, banks: after } = runJob(init, { kind: "sitOut", tour: t, banks }, createRng(3));
+    const you = tour.players[0]!;
+    // Either the day ended with you still in (and your bank refilled), or the blinds took you out first.
+    if (you.stack > 0) {
+      expect(tour.day).toBe(2);
+      expect(after[0]).toBe(TIME_BANK_MS);
+    } else {
+      expect(tour.day).toBe(1);
+    }
+    expect(isTournamentOver(tour)).toBe(false);
+  });
 });

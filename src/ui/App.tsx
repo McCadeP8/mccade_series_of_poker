@@ -1030,7 +1030,7 @@ function Game({
   const resumedHand = resumedTable?.result ? resumedTable.handNumber : 0;
   const tracked = useRef({ started: resumedHand, ended: resumedHand });
   /** Finished hands' log lines, oldest first. */
-  const pastLog = useRef<{ hand: number; lines: LogLine[] }[]>(restore ? restore.feed.slice() : []);
+  const pastLog = useRef<{ hand: number; lines: LogLine[] }[]>(restore ? restore.feed.filter((b, i, all) => all.findIndex((x) => x.hand === b.hand) === i) : []);
   /** Your starting hands this event (all entries), for the analytics grid. */
   const handGrid = useRef<HandGrid>(restore?.grid ?? {});
   /** Re-entry offers so far and what you did, for reading your Rebuy skill. */
@@ -1053,7 +1053,8 @@ function Game({
     }
     if (session.result && session.hand && tracked.current.ended !== session.handNumber) {
       tracked.current.ended = session.handNumber;
-      pastLog.current = [...pastLog.current, { hand: session.handNumber, lines: handLogLines(session) }];
+      // Each hand once (a hand can come round again after a sit-out or a reload).
+      if (!pastLog.current.some((b) => b.hand === session.handNumber)) pastLog.current = [...pastLog.current, { hand: session.handNumber, lines: handLogLines(session) }];
       // Your starting hand and how it went, for the 169-hand grid.
       const heroSeat = session.seats.findIndex((id) => personOf(id) === HERO_PERSON);
       if (heroSeat >= 0) {
@@ -1422,6 +1423,43 @@ function Game({
   // once, so the final standings (and everyone's stats) are ready on the
   // finish screen. Out of time, you sit out and fold every hand until the
   // blinds take your chips (or the others finish without you).
+  // In the live series, out of time: you sit out the rest of the day (or until you're out); the next day starts with a full bank.
+  useEffect(() => {
+    if (!inWorld || !heroTimedOut || heroOut || runningOut || sessionOver) return;
+    let cancelled = false;
+    const gen = generation.current;
+    const before = tour.handsDealt;
+    tracked.current = { started: Number.MAX_SAFE_INTEGER, ended: Number.MAX_SAFE_INTEGER };
+    setPlayingOut({ playersLeft: playersLeftIn(tour), entries: tour.players.length, handsDealt: tour.handsDealt });
+    void runner
+      .run({ kind: "sitOut", tour, banks: banksRef.current }, (p) => {
+        if (!cancelled && gen === generation.current) setPlayingOut(p);
+      })
+      .then(({ tour: done, banks: after, logs }) => {
+        if (cancelled || gen !== generation.current) return;
+        banksRef.current = after;
+        countLogs(logs, done);
+        const simulated = done.handsDealt - before;
+        const stillIn = (done.players[latestEntry(done, HERO_PERSON)]?.stack ?? 0) > 0;
+        pastLog.current = [
+          ...pastLog.current,
+          { hand: done.handsDealt + 0.5, lines: [{ key: "simulated", text: `Out of time: ${simulated} ${simulated === 1 ? "hand was" : "hands were"} played while you sat out${stillIn ? " to the end of the day" : ""}.`, kind: "win" }] },
+        ];
+        setPlayingOut(null);
+        const at = stillIn ? tableOf(done, latestEntry(done, HERO_PERSON)) : null;
+        const next = at !== null && canDeal(done, at) ? dealAt(done, at) : done;
+        // Hands already on the table (counted from the logs above) aren't counted or listed again; your next deal is.
+        const shown = next.tables[at ?? tableId]?.handNumber ?? 0;
+        const fresh = at !== null && next !== done;
+        tracked.current = fresh ? { started: 0, ended: 0 } : { started: shown, ended: shown };
+        setTourState(next);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inWorld, heroTimedOut, heroOut, runningOut, sessionOver]);
+
   useEffect(() => {
     if (inWorld || !(heroOut || heroTimedOut) || reEntryOffer || runningOut || sessionOver) return;
     let cancelled = false;
@@ -2125,7 +2163,10 @@ function Game({
       {playingOut && !runningOut && (
         <div className="card-backdrop">
           <div className="player-card moment playing-out" role="status" aria-label="Playing out the tournament">
-            <div className="moment-title">{reEntryAt !== null ? "Waiting to re-enter" : "Playing out the rest"}</div>
+            <div className="moment-title">{reEntryAt !== null ? "Waiting to re-enter" : inWorld && heroTimedOut ? "Out of Time" : "Playing out the rest"}</div>
+            {inWorld && heroTimedOut && (
+              <p className="moment-text">Your time bank ran out: you sit out, checking or folding, to the end of the day (or until you're out). Tomorrow starts with a full bank.</p>
+            )}
             <p className="moment-text">
               {playingOut.playersLeft.toLocaleString()} of {playingOut.entries.toLocaleString()} players left · {playingOut.handsDealt.toLocaleString()} hands dealt
             </p>
@@ -2180,7 +2221,7 @@ function Game({
           </div>
         </div>
       )}
-      {inWorld && !sessionOver && (heroOut || heroTimedOut) && !runningOut && viewing === null && (
+      {inWorld && !sessionOver && heroOut && !runningOut && !playingOut && viewing === null && (
         <div className="card-backdrop">
           <div className="player-card moment moment-money" role="dialog" aria-label="You're out">
             <div className="moment-title">{heroOut ? "You're Out" : "Out of Time"}</div>

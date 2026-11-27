@@ -30,6 +30,8 @@ export type Job =
   | { readonly kind: "wait"; readonly tour: Tournament; readonly banks: readonly number[] }
   /** You're out (or out of time): everything else is played to the end. */
   | { readonly kind: "playOut"; readonly tour: Tournament; readonly banks: readonly number[] }
+  /** You're out of time: you sit out (check or fold) and the event plays on to the end of the day, or until you're out. */
+  | { readonly kind: "sitOut"; readonly tour: Tournament; readonly banks: readonly number[] }
   /** The live series: an event plays on to a series time, day by day (`advanceEvent`). Carries its own field. */
   | {
       readonly kind: "series";
@@ -157,6 +159,17 @@ function runJobInner(init: FieldInit, job: Job, rng: () => number, onProgress?: 
       const hero = latestEntry(tour, init.heroId);
       const at = hero < 0 ? null : tableOf(tour, hero);
       if (at !== null) tour = readyTable(tour, at, decide);
+    } else if (job.kind === "sitOut") {
+      const day = tour.day;
+      const hero = latestEntry(tour, init.heroId);
+      const report = () => onProgress?.({ playersLeft: playersLeft(tour), entries: tour.players.length, handsDealt: tour.handsDealt, clockMs: tournamentClock(tour) });
+      for (let guard = 0; guard < 2000 && !isTournamentOver(tour) && tour.day === day && (hero < 0 || tour.players[hero]!.stack > 0); guard++) {
+        const before = tournamentClock(tour);
+        // Ten minutes of clock at a time, every table (yours too: you check or fold).
+        tour = organise(advanceTables(tour, decide, before + 10 * 60_000, null, true));
+        report();
+        if (tournamentClock(tour) === before && tour.day === day) break;
+      }
     } else {
       tour = playOut(tour, decide, onProgress ? (t) => onProgress({ playersLeft: playersLeft(t), entries: t.players.length, handsDealt: t.handsDealt }) : undefined);
     }
