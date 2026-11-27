@@ -7,9 +7,11 @@ import type { EventDef } from "../events/library";
 import { PLAYABLE_GAMES } from "../events/library";
 import { levelLengthMs, levelStartMs } from "../game/session";
 import type { SavedGame } from "./App";
-import { addProfile, BANKROLLS, bankrollOf, DEFAULT_BANKROLL, deleteProfile, fullName, lastProfileId, loadProfiles, NATIONALITIES, nationalityCode, plateStyle, rememberLast, type Profile } from "./profiles";
+import { finishEvent, isBusto, newCareer, type CalendarEvent, type Career } from "../career/career";
+import { CareerScreen, GameOver, Schedule } from "./Career";
+import { addProfile, BANKROLLS, careerOf, DEFAULT_BANKROLL, deleteProfile, updateCareer, fullName, lastProfileId, loadProfiles, NATIONALITIES, nationalityCode, plateStyle, rememberLast, type Profile } from "./profiles";
 
-type Screen = "title" | "profiles" | "create" | "events" | "entry";
+type Screen = "title" | "profiles" | "create" | "events" | "entry" | "career";
 
 /** Ready-made plate colours: [primary, secondary]. */
 const SWATCHES: [string, string][] = [
@@ -151,32 +153,54 @@ function Logo({ small }: { small?: boolean }) {
 
 export function Menu({
   events,
+  calendar,
   onStart,
   saved,
   onContinue,
+  initialScreen = "title",
 }: {
+  /** Back from an event: open on the schedule (for the last player) rather than the title. */
+  initialScreen?: "title" | "events";
   events: readonly EventDef[];
+  /** Every event in the sheet, for the schedule (dated or not, playable or not). */
+  calendar: readonly CalendarEvent[];
   onStart: (profile: Profile, event: EventDef, entryMs: number) => void;
   /** An event in progress (saved at the end of your last hand). */
   saved?: SavedGame | null;
   onContinue?: (saved: SavedGame) => void;
 }) {
   const [entering, setEntering] = useState<EventDef | null>(null);
-  const [screen, setScreen] = useState<Screen>("title");
   const [profiles, setProfiles] = useState<Profile[]>(loadProfiles);
   const [chosen, setChosen] = useState<Profile | null>(() => profiles.find((p) => p.id === lastProfileId()) ?? null);
+  const [screen, setScreen] = useState<Screen>(initialScreen === "events" && chosen ? "events" : "title");
 
   // Keyboard: Enter starts from the title; Escape goes back a screen.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (screen === "title" && (e.key === "Enter" || e.key === " ")) setScreen("profiles");
-      else if (e.key === "Escape") setScreen((s) => (s === "entry" ? "events" : s === "events" ? "profiles" : s === "create" ? "profiles" : "title"));
+      else if (e.key === "Escape") setScreen((s) => (s === "entry" || s === "career" ? "events" : s === "events" ? "profiles" : s === "create" ? "profiles" : "title"));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [screen]);
 
-  const pick = (p: Profile) => {
+  /** Saves a change to the chosen player's career and shows it. */
+  const changeCareer = (change: (c: Career) => Career) => {
+    if (!chosen) return;
+    const updated = updateCareer(chosen.id, change);
+    if (updated) {
+      setChosen(updated);
+      setProfiles(loadProfiles());
+    }
+  };
+
+  const pick = (picked: Profile) => {
+    let p = picked;
+    // An event marked in progress with no saved seat to go back to (the save was replaced) is over: no prize.
+    if (p.career?.active && saved?.profile.id !== p.id) {
+      p = updateCareer(p.id, (c) => finishEvent(c, { place: null, fieldSize: 0, prize: 0, tableMax: 9 })) ?? p;
+      setProfiles(loadProfiles());
+    }
     setChosen(p);
     rememberLast(p.id);
     setScreen("events");
@@ -215,7 +239,7 @@ export function Menu({
                 <button className="menu-profile-pick" onClick={() => pick(p)} aria-label={`Play as ${fullName(p)}`}>
                   <PlatePreview name={fullName(p)} country={p.country} primary={p.primary} secondary={p.secondary} />
                   <span className="menu-profile-meta">
-                    {p.country} · {p.gender === "M" ? "Male" : "Female"} · {money(bankrollOf(p))} bankroll
+                    {p.country} · {p.gender === "M" ? "Male" : "Female"} · {money(careerOf(p).bankroll)} bankroll
                   </span>
                 </button>
                 <button
@@ -260,39 +284,48 @@ export function Menu({
           <Logo small />
           <div className="menu-playing-as">
             Playing as <PlatePreview name={fullName(chosen)} country={chosen.country} primary={chosen.primary} secondary={chosen.secondary} />
+            <span className="menu-bankroll" title="Buy-ins come off your bankroll; prizes go into it">
+              Bankroll <b>{money(careerOf(chosen).bankroll)}</b>
+            </span>
           </div>
-          <h2 className="menu-heading">Choose your event</h2>
-          <div className="menu-events">
-            {events.map((e) => {
-              const playable = PLAYABLE_GAMES.has(e.game) && e.levels.length > 0 && e.days.length >= 0;
+          {(() => {
+            const career = careerOf(chosen);
+            const buyIns = calendar.filter((c) => c.playable).map((c) => c.buyIn);
+            if (isBusto(career, buyIns))
               return (
-                <button key={e.number} className="menu-event" disabled={!playable} onClick={() => {
-                    setEntering(e);
-                    setScreen("entry");
-                  }}>
-                  <div className="menu-event-top">
-                    <span className="menu-event-number">Event #{e.number}</span>
-                    {e.dayStart && <span className="menu-event-date">{e.dayStart}</span>}
-                  </div>
-                  <div className="menu-event-name">{e.name.replace(/^#\d+\s*/, "")}</div>
-                  <div className="menu-event-facts">
-                    <span><b>{money(e.buyIn)}</b> buy-in</span>
-                    <span><b>{e.tableMax}</b>-handed</span>
-                    <span><b>{e.startingStack.toLocaleString("en-US")}</b> chips</span>
-                    <span><b>{e.days.length + 1}</b> days</span>
-                    <span>{e.reEntries === 0 ? "Freezeout" : e.reEntries === Infinity ? "Unlimited re-entry" : `${e.reEntries} re-entr${e.reEntries === 1 ? "y" : "ies"}`}</span>
-                  </div>
-                  <div className="menu-event-last">
-                    Last time: {e.expectedEntries.toLocaleString("en-US")} entries · {money(e.prizes)} prize pool · {e.placesPaid} paid
-                  </div>
-                  <div className="menu-event-go">{playable ? "Take your seat →" : "Coming soon"}</div>
-                </button>
+                <GameOver
+                  career={career}
+                  cheapest={Math.min(...buyIns)}
+                  onRestart={() => changeCareer((c) => newCareer(c.startBankroll, "", c.restarts + 1))}
+                  onCareer={() => setScreen("career")}
+                />
               );
-            })}
-          </div>
+            return (
+              <Schedule
+                career={career}
+                calendar={calendar}
+                onCareer={() => setScreen("career")}
+                onResume={saved && onContinue && saved.profile.id === chosen.id ? () => onContinue(saved) : undefined}
+                onNextDay={(next) => changeCareer(() => next)}
+                onEnter={(n) => {
+                  const e = events.find((x) => x.number === n);
+                  if (!e) return;
+                  setEntering(e);
+                  setScreen("entry");
+                }}
+              />
+            );
+          })()}
           <button className="menu-back" onClick={() => setScreen("profiles")}>
             ← Change player
           </button>
+        </div>
+      )}
+
+      {screen === "career" && chosen && (
+        <div className="menu-panel menu-panel-wide menu-fade">
+          <Logo small />
+          <CareerScreen career={careerOf(chosen)} name={fullName(chosen)} plate={plateStyle(chosen) as CSSProperties} onBack={() => setScreen("events")} />
         </div>
       )}
 

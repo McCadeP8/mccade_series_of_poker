@@ -60,6 +60,27 @@ export interface Career {
   readonly startedAt: number;
 }
 
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+/** The first series' year; season 1 is the next summer, and so on. */
+export const FIRST_SERIES_YEAR = 2026;
+
+/** An event sheet date ("26-May") in a season, as "2026-05-26"; "" if unreadable. */
+export function seriesDate(dayStart: string, season: number): string {
+  const m = /^(\d{1,2})[-\s/]([a-z]{3})/i.exec(dayStart.trim());
+  if (!m) return "";
+  const month = MONTHS.indexOf(m[2]!.toLowerCase());
+  if (month < 0) return "";
+  return `${FIRST_SERIES_YEAR + season}-${String(month + 1).padStart(2, "0")}-${m[1]!.padStart(2, "0")}`;
+}
+
+/** "2026-05-26" as "Tue, May 26, 2026". */
+export function dateText(iso: string, withYear = true): string {
+  const [y, mo, d] = iso.split("-").map(Number);
+  if (!y || !mo || !d) return iso;
+  const day = new Date(Date.UTC(y, mo - 1, d));
+  return day.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", ...(withYear ? { year: "numeric" } : {}), timeZone: "UTC" });
+}
+
 export function newCareer(bankroll: number, today = "", restarts = 0): Career {
   return { startBankroll: bankroll, bankroll, season: 0, today, results: [], active: null, stats: emptyStats(), restarts, startedAt: Date.now() };
 }
@@ -173,4 +194,81 @@ export function isBusto(career: Career, buyIns: readonly number[]): boolean {
   if (career.active) return false;
   const cheapest = Math.min(...buyIns);
   return Number.isFinite(cheapest) && career.bankroll < cheapest;
+}
+
+// ---------------------------------------------------------------- the series calendar
+
+/** What the calendar needs to know about an event. */
+export interface CalendarEvent {
+  readonly number: number;
+  readonly name: string;
+  readonly buyIn: number;
+  /** Event sheet date, "26-May". */
+  readonly dayStart: string;
+  /** The engine can play its game (No-Limit Hold'em for now) and it has a structure. */
+  readonly playable: boolean;
+}
+
+export type SlotStatus = "open" | "playing" | "played" | "missed" | "unplayable" | "broke";
+
+export interface Slot {
+  readonly event: CalendarEvent;
+  /** "2026-05-26" this season. */
+  readonly date: string;
+  readonly status: SlotStatus;
+  /** Why it can't be entered, in plain words. */
+  readonly reason: string | null;
+}
+
+export interface Schedule {
+  readonly today: string;
+  /** Events starting today. */
+  readonly todays: readonly Slot[];
+  /** Events on later days, soonest first. */
+  readonly upcoming: readonly Slot[];
+  /** Earlier days' events you didn't play. */
+  readonly missed: readonly Slot[];
+  /** Your results this season, in the order played. */
+  readonly played: readonly EventResult[];
+  /** Event numbers with no date or details in the sheet yet. */
+  readonly comingSoon: readonly number[];
+  /** The next day with an event on it, or null when the series is over. */
+  readonly nextDay: string | null;
+}
+
+/** The series as it stands for you: today's events, what's coming, what you've played. */
+export function buildSchedule(events: readonly CalendarEvent[], career: Career): Schedule {
+  const dated = events
+    .map((event) => ({ event, date: seriesDate(event.dayStart, career.season) }))
+    .filter((x) => x.date !== "")
+    .sort((a, b) => a.date.localeCompare(b.date) || a.event.number - b.event.number);
+  const today = career.today && career.today.startsWith(String(FIRST_SERIES_YEAR + career.season)) ? career.today : (dated[0]?.date ?? "");
+  const played = career.results.filter((r) => r.season === career.season);
+  const slot = ({ event, date }: { event: CalendarEvent; date: string }): Slot => {
+    if (career.active?.eventNumber === event.number) return { event, date, status: "playing", reason: "You have a seat in this event" };
+    if (played.some((r) => r.eventNumber === event.number)) return { event, date, status: "played", reason: "Already played this series" };
+    if (date < today) return { event, date, status: "missed", reason: "Started on an earlier day" };
+    if (!event.playable) return { event, date, status: "unplayable", reason: "Coming soon: this game isn't in the library yet" };
+    const broke = cantAfford(career, event.buyIn);
+    if (broke) return { event, date, status: "broke", reason: broke };
+    if (date > today) return { event, date, status: "open", reason: `Opens ${dateText(date, false)}` };
+    return { event, date, status: "open", reason: null };
+  };
+  const slots = dated.map(slot);
+  return {
+    today,
+    todays: slots.filter((s) => s.date === today),
+    upcoming: slots.filter((s) => s.date > today),
+    missed: slots.filter((s) => s.date < today && s.status === "missed"),
+    played,
+    comingSoon: events.filter((e) => seriesDate(e.dayStart, 0) === "").map((e) => e.number),
+    nextDay: dated.find((x) => x.date > today)?.date ?? null,
+  };
+}
+
+/** On to the next day with events; past the last, the next summer's series starts. */
+export function advanceDay(career: Career, schedule: Schedule, firstDate: (season: number) => string): Career {
+  if (schedule.nextDay) return { ...career, today: schedule.nextDay };
+  const season = career.season + 1;
+  return { ...career, season, today: firstDate(season) };
 }

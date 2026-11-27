@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { emptyStats } from "../bots/skillStats";
-import { addStats, bankrollHistory, cantAfford, finishEvent, isBusto, newCareer, payEntry, summarize } from "./career";
+import { addStats, advanceDay, bankrollHistory, buildSchedule, cantAfford, finishEvent, isBusto, newCareer, payEntry, seriesDate, summarize } from "./career";
 
 const ev = (number: number, buyIn: number) => ({ number, name: `#${number}`, buyIn, date: "2026-05-26" });
 const out = (place: number | null, prize: number) => ({ place, prize, fieldSize: 500, tableMax: 9 });
@@ -64,5 +64,49 @@ describe("career money", () => {
     expect(t.hands).toBe(15);
     expect(t.net).toBe(30);
     expect(t.vpip).toEqual({ chances: 15, taken: 5 });
+  });
+});
+
+describe("series calendar", () => {
+  const cal = [
+    { number: 2, name: "#2 $5,000 NLH", buyIn: 5_000, dayStart: "26-May", playable: true },
+    { number: 3, name: "#3 $1,500 Omaha", buyIn: 1_500, dayStart: "27-May", playable: false },
+    { number: 4, name: "#4 $10,000 NLH", buyIn: 10_000, dayStart: "28-May", playable: true },
+    { number: 5, name: "", buyIn: 0, dayStart: "", playable: false },
+  ];
+
+  it("reads the sheet's dates into this season", () => {
+    expect(seriesDate("26-May", 0)).toBe("2026-05-26");
+    expect(seriesDate("3-Jul", 1)).toBe("2027-07-03");
+    expect(seriesDate("", 0)).toBe("");
+  });
+
+  it("starts on the first day: today's events, then what's coming, and events with no date as coming soon", () => {
+    const s = buildSchedule(cal, newCareer(25_000));
+    expect(s.today).toBe("2026-05-26");
+    expect(s.todays.map((x) => [x.event.number, x.status])).toEqual([[2, "open"]]);
+    expect(s.upcoming.map((x) => [x.event.number, x.status])).toEqual([[3, "unplayable"], [4, "open"]]);
+    expect(s.comingSoon).toEqual([5]);
+    expect(s.nextDay).toBe("2026-05-27");
+  });
+
+  it("greys out what you can't afford, and marks what you've played or missed", () => {
+    let c = { ...newCareer(12_000), today: "2026-05-26" };
+    c = finishEvent(payEntry(c, { number: 2, name: "#2", buyIn: 5_000, date: "2026-05-26" }), { place: 300, prize: 0, fieldSize: 500, tableMax: 8 });
+    const s = buildSchedule(cal, c);
+    expect(s.todays[0]!.status).toBe("played");
+    expect(s.upcoming.find((x) => x.event.number === 4)).toMatchObject({ status: "broke", reason: "Needs $10,000; your bankroll is $7,000" });
+    expect(s.played).toHaveLength(1);
+    const later = buildSchedule(cal, { ...newCareer(25_000), today: "2026-05-28" });
+    expect(later.missed.map((x) => x.event.number)).toEqual([2, 3]);
+  });
+
+  it("after the last day, the next summer's series starts", () => {
+    const c = { ...newCareer(25_000), today: "2026-05-28" };
+    const s = buildSchedule(cal, c);
+    expect(s.nextDay).toBeNull();
+    const next = advanceDay(c, s, (season) => seriesDate("26-May", season));
+    expect(next).toMatchObject({ season: 1, today: "2027-05-26" });
+    expect(buildSchedule(cal, next).todays[0]!.status).toBe("open");
   });
 });

@@ -39,6 +39,8 @@ export function FinishScreen({
   timedOut,
   onOpenPlayer,
   winningHand,
+  bankrollLine,
+  newGameLabel,
 }: {
   place: number;
   playerCount: number;
@@ -60,6 +62,9 @@ export function FinishScreen({
   onOpenPlayer?: (tableSeat: number) => void;
   /** The hand that won the tournament. */
   winningHand?: HandLog | null;
+  /** Career mode: "+$41,200 → bankroll $66,200". */
+  bankrollLine?: string;
+  newGameLabel?: string;
 }) {
   const mine = history.flatMap((log) => {
     const row = log.players.find((p) => p.tableSeat === heroSeat);
@@ -103,6 +108,7 @@ export function FinishScreen({
           <button className="player-card-close" onClick={onClose} aria-label="Close">×</button>
         </header>
         <div className="player-card-body">
+          {bankrollLine && <p className={`finish-bankroll${prize > 0 ? " finish-up" : ""}`}>{bankrollLine}</p>}
           {timedOut && <p className="finish-bust finish-down">You ran out of time and sat out, folding every hand.</p>}
           {won && winningHand && (
             <p className="finish-bust finish-up">
@@ -182,7 +188,7 @@ export function FinishScreen({
         </div>
         <footer className="finish-foot">
           <button className="btn btn-call" onClick={onClose}>Look at the table</button>
-          <button className="btn btn-raise" onClick={onNewGame}>New game</button>
+          <button className="btn btn-raise" onClick={onNewGame}>{newGameLabel ?? "New game"}</button>
         </footer>
       </div>
     </div>

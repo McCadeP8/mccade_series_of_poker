@@ -1,9 +1,10 @@
 import { Menu } from "./Menu";
-import { DEFAULT_PROFILE, fullName, plateStyle, type Profile } from "./profiles";
+import { careerOf, DEFAULT_PROFILE, fullName, plateStyle, profileById, updateCareer, type Profile } from "./profiles";
+import { addStats, cantAfford, finishEvent, payEntry, seriesDate, type CalendarEvent } from "../career/career";
 import type { EventDef } from "../events/library";
 import eventsCsv from "../../data/events/events.csv?raw";
 import structuresCsv from "../../data/events/structures.csv?raw";
-import { eventOptions as libraryEventOptions, readLibrary } from "../events/library";
+import { eventOptions as libraryEventOptions, parseCsv, PLAYABLE_GAMES, readLibrary } from "../events/library";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { botView } from "../bots/botInput";
 import { chooseSkilledAction } from "../bots/skilledBot";
@@ -73,6 +74,7 @@ import {
   tournamentClock,
   pendingEntryMs,
   tourInfo,
+  isTournamentOver,
   type TourEvent,
   type Tournament,
 } from "../game/tournament";
@@ -286,6 +288,16 @@ const FIXED_FIELD = (() => {
 const BIG = new URLSearchParams(window.location.search).get("event") === "1000";
 /** The event library (`data/events`): McCade's event and structure sheets. */
 const LIBRARY = readLibrary(eventsCsv, structuresCsv);
+/** Every event in the sheet for the schedule: the library's details where it has them, "coming soon" otherwise. */
+const CALENDAR: CalendarEvent[] = parseCsv(eventsCsv)
+  .map((row) => Number(row.event))
+  .filter((n) => Number.isInteger(n) && n > 0)
+  .map((n) => {
+    const e = LIBRARY.events.find((x) => x.number === n);
+    return e
+      ? { number: n, name: e.name, buyIn: e.buyIn, dayStart: e.dayStart, playable: PLAYABLE_GAMES.has(e.game) && e.levels.length > 0 }
+      : { number: n, name: "", buyIn: 0, dayStart: "", playable: false };
+  });
 /** ?event=2 plays event #2 from the library (any number but 1000, which is the big test event). */
 let LIBRARY_EVENT = (() => {
   const n = Number(new URLSearchParams(window.location.search).get("event"));
@@ -296,7 +308,32 @@ let LIBRARY_EVENT = (() => {
 /** When you register, on the tournament clock (0: at the start). */
 let HERO_ENTRY_MS = 0;
 
+/** Career mode: whose bankroll pays (a saved profile, chosen on the menu); null for test links. */
+let CAREER_ID: string | null = null;
+
+/** Your bankroll now, or null outside career mode. */
+const careerBankroll = () => (CAREER_ID ? (profileById(CAREER_ID)?.career?.bankroll ?? null) : null);
+
+/** The event as the career records it: number, name, buy-in in dollars, series date. */
+const careerEvent = (e: EventDef, profile: Profile) => {
+  const c = careerOf(profile);
+  return { number: e.number, name: e.name, buyIn: e.buyIn, date: seriesDate(e.dayStart, c.season) || c.today };
+};
+
+/** Pays an entry (first or re-entry) from your bankroll. Returns why not, or null once paid. */
+function payForEntry(): string | null {
+  if (!CAREER_ID || !LIBRARY_EVENT) return null;
+  const profile = profileById(CAREER_ID);
+  if (!profile) return null;
+  const why = cantAfford(careerOf(profile), LIBRARY_EVENT.buyIn);
+  if (why) return why;
+  const event = careerEvent(LIBRARY_EVENT, profile);
+  HERO_PLAYER = updateCareer(CAREER_ID, (c) => payEntry(c, event)) ?? HERO_PLAYER;
+  return null;
+}
+
 function chooseHero(profile: Profile, event: EventDef | null, entryMs = 0): void {
+  CAREER_ID = !SKIP_MENU && profileById(profile.id) && profile.id !== DEFAULT_PROFILE.id ? profile.id : null;
   HERO_ENTRY_MS = entryMs;
   HERO_PLAYER = profile;
   HERO_PROFILE = { name: fullName(profile), country: profile.country };
@@ -587,6 +624,8 @@ export function App() {
   const [resume, setResume] = useState<SavedGame | null>(null);
   /** The saved event offered on the title screen (read again each time the menu opens). */
   const [saved, setSaved] = useState<SavedGame | null>(null);
+  /** Where the menu opens: the title, or the schedule when you come back from an event. */
+  const [menuAt, setMenuAt] = useState<"title" | "events">("title");
   useEffect(() => {
     if (playing !== null) return;
     let live = true;
@@ -602,6 +641,8 @@ export function App() {
     return (
       <Menu
         events={LIBRARY.events}
+        calendar={CALENDAR}
+        initialScreen={menuAt}
         saved={saved}
         onContinue={(saved) => {
           chooseHero(saved.profile, LIBRARY.events.find((e) => e.number === saved.eventNumber) ?? null, saved.entryMs);
@@ -610,9 +651,23 @@ export function App() {
           setPlaying(Date.now());
         }}
         onStart={(profile, event, entryMs) => {
-          // A new event replaces any saved one.
+          // A new event replaces any saved one: that seat is given up (its buy-in is not refunded).
+          const owner = saved ? profileById(saved.profile.id) : null;
+          if (owner?.career?.active) {
+            const left = owner.career.active;
+            const what = `${left.eventName.replace(/\s*\(.*\)$/, "")}`;
+            if (!window.confirm(`${fullName(owner)} still has a seat in ${what}. Starting a new event gives that seat up, and its buy-in is not refunded. Go ahead?`)) return;
+            updateCareer(owner.id, (c) => finishEvent(c, { place: null, fieldSize: 0, prize: 0, tableMax: 9 }));
+          }
           clearSave();
+          setSaved(null);
           chooseHero(profile, event, entryMs);
+          // Your first buy-in comes off the bankroll as you register.
+          const refused = payForEntry();
+          if (refused) {
+            window.alert(refused);
+            return;
+          }
           setResume(null);
           setPlaying(Date.now());
         }}
@@ -620,7 +675,10 @@ export function App() {
     );
   if (error) return <div className="loading">Could not load the players: {error}</div>;
   if (!pool) return <div className="loading">Shuffling up and dealing…</div>;
-  return <Lobby key={playing} pool={pool} resume={resume} onQuit={() => setPlaying(null)} onRestart={() => setPlaying(Date.now())} />;
+  return <Lobby key={playing} pool={pool} resume={resume} onQuit={() => {
+        setMenuAt(CAREER_ID ? "events" : "title");
+        setPlaying(null);
+      }} onRestart={() => setPlaying(Date.now())} />;
 }
 
 /** A game about to start: the seed, the field and the tournament, already run on to your arrival if you register late. */
@@ -836,8 +894,10 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
   const [now, setNow] = useState(() => Date.now());
 
   // Live stats for the hands at your table, by player id (you are 0).
-  // A resumed hand was already counted before it was saved.
-  const resumedHand = restore ? (restore.tour.tables[tableOf(restore.tour, latestEntry(restore.tour, HERO_PERSON)) ?? 0]?.handNumber ?? 0) : 0;
+  // A hand saved once it was over was already counted. Saved mid-hand (you left with Menu), it
+  // starts counting again from where it stands.
+  const resumedTable = restore ? restore.tour.tables[tableOf(restore.tour, latestEntry(restore.tour, HERO_PERSON)) ?? 0] : undefined;
+  const resumedHand = resumedTable?.result ? resumedTable.handNumber : 0;
   const tracked = useRef({ started: resumedHand, ended: resumedHand });
   /** Finished hands' log lines, oldest first. */
   const pastLog = useRef<{ hand: number; lines: LogLine[] }[]>(restore ? restore.feed.slice() : []);
@@ -901,9 +961,14 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
   const reEntryOffer = heroOut && !declinedReEntry && canReEnter(tour, HERO_PERSON);
   /** A re-entry you booked for later: when it's due. */
   const reEntryAt = heroOut ? pendingEntryMs(tour, HERO_PERSON) : null;
+  /** Your event is over: you won, or you're out with no re-entry to come. */
+  const eventDone = sessionOver || (heroOut && !reEntryOffer && reEntryAt === null);
   /** Re-entering later: which level you picked on the "You're Out" card. */
   const [reEntryLevel, setReEntryLevel] = useState<number | null>(null);
   const yourEntries = entriesOf(tour, HERO_PERSON);
+  /** Career mode: your bankroll now (buy-ins paid, prizes in), and why a re-entry can't be paid. */
+  const bankroll = careerBankroll();
+  const reEntryBlocked = bankroll !== null && LIBRARY_EVENT ? cantAfford(careerOf(profileById(CAREER_ID!)!), LIBRARY_EVENT.buyIn) : null;
   const blinds = currentLevel(session);
   const upcoming = nextLevel(session);
   const handsLeft = handsLeftAtLevel(session);
@@ -1049,17 +1114,34 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
     };
   }, [session, result, runningOut, sessionOver, heroOut, moment, tour]);
 
+  // Career: once your event is over (your place known, the rest played out), the prize goes into
+  // your bankroll and the result into your career. Recorded once: the career's event in progress is closed.
+  const [careerLine, setCareerLine] = useState<{ prize: number; bankroll: number } | null>(null);
+  const yourPlace = placeOf(session, HERO);
+  // Out early, your place isn't final until late registration has closed and the rest is played out.
+  const recorded = eventDone && isTournamentOver(tour) && !playingOut && yourPlace !== null && !runningOut;
+  useEffect(() => {
+    if (!recorded) return;
+    if (CAREER_ID && LIBRARY_EVENT) {
+      const prize = prizeFor(session, yourPlace!);
+      const tableMax = tour.options.seatsPerTable;
+      const mine = tracker.current.of(HERO_PERSON);
+      const updated = updateCareer(CAREER_ID, (c) =>
+        c.active ? { ...finishEvent(c, { place: yourPlace, fieldSize: tour.players.length, prize, tableMax }), stats: addStats(c.stats, mine) } : c,
+      );
+      if (updated?.career) {
+        HERO_PLAYER = updated;
+        setCareerLine({ prize, bankroll: updated.career.bankroll });
+      }
+    }
+    clearSave();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recorded]);
+
   // Save and resume (step 18): at the end of every hand, the whole event is saved, so a reload
   // (or Menu, then Continue) sits you back down here. Once your event is over the save is cleared.
-  const eventDone = sessionOver || (heroOut && !reEntryOffer && reEntryAt === null);
-  useEffect(() => {
-    if (SKIP_MENU || runningOut || playingOut) return;
-    if (eventDone && result) {
-      clearSave();
-      return;
-    }
-    const live = tour.tables[tableId];
-    if (live?.hand && !live.result) return;
+  const saveNow = () => {
+    if (SKIP_MENU || recorded) return Promise.resolve(false);
     const saved: SavedGame = {
       version: 1,
       savedAt: Date.now(),
@@ -1080,9 +1162,18 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
       feed: pastLog.current,
       declinedReEntry,
     };
-    void writeSave(saved).then((ok) => ok || console.warn("Event not saved (storage full or blocked, or a newer save took its place)."));
+    return writeSave(saved).then((ok) => ok || (console.warn("Event not saved (storage full or blocked, or a newer save took its place)."), false));
+  };
+  // As you sit down, then at the end of every hand.
+  const savedOnce = useRef(false);
+  useEffect(() => {
+    if (SKIP_MENU || runningOut || playingOut || recorded) return;
+    const live = tour.tables[tableId];
+    if (savedOnce.current && live?.hand && !live.result) return;
+    savedOnce.current = true;
+    void saveNow();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tour, runningOut, playingOut, declinedReEntry, eventDone]);
+  }, [tour, runningOut, playingOut, declinedReEntry, recorded]);
 
   // A new turn starts its clock.
   const turnKey = toAct === null ? "" : `${session.handNumber}:${betting.log.length}`;
@@ -1477,6 +1568,11 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
               Late reg {formatBank(lateRegLeft)} · {tour.players.length} entries
             </span>
           )}
+          {bankroll !== null && (
+            <span className="bankroll-chip" title="Your career bankroll: buy-ins paid so far come off it, prizes go in">
+              Bankroll {units(bankroll)}
+            </span>
+          )}
           <span className="table-label">{activeTables(tour).length === 1 && !tour.registrationOpen ? "Final table" : `Table ${tableId + 1}`}</span>
           <span>{runningOut ? playersLeft + session.seats.filter((t) => session.players[t]!.stack === 0).length : playersLeft} of {playerCount} left</span>
           <button className="test-toggle leaderboard-button" onClick={() => setShowLeaderboard(true)}>
@@ -1485,7 +1581,10 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
           <button
             className="test-toggle leaderboard-button menu-return"
             onClick={() => {
-              if (SKIP_MENU ? window.confirm("Leave this event and go back to the menu? The event will be lost.") : true) onQuit();
+              // Leaving keeps your seat: the event is saved as it stands (mid-hand too) for Continue.
+              if (SKIP_MENU) {
+                if (window.confirm("Leave this event and go back to the menu? The event will be lost.")) onQuit();
+              } else void saveNow().then(() => onQuit());
             }}
             title={SKIP_MENU ? "Back to the menu" : "Back to the menu: your seat is saved, press Continue to come back"}
           >
@@ -1846,8 +1945,13 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
                 ? ` (re-entry ${yourEntries} of ${tour.options.reEntry.maxReEntries} allowed)`
                 : ""}.
             </p>
+            {bankroll !== null && (
+              <p className={`moment-text bankroll-note${reEntryBlocked ? " finish-down" : ""}`}>
+                {reEntryBlocked ? `You can't re-enter: ${reEntryBlocked}.` : `Bankroll ${units(bankroll)}: re-entering leaves ${units(bankroll - (LIBRARY_EVENT?.buyIn ?? 0))}.`}
+              </p>
+            )}
             <div className="moment-buttons">
-              <button className="btn btn-raise" onClick={() => setTourState(reEnter(tour, HERO_PERSON))}>Re-enter now</button>
+              <button className="btn btn-raise" disabled={!!reEntryBlocked} onClick={() => payForEntry() === null && setTourState(reEnter(tour, HERO_PERSON))}>Re-enter now</button>
               <button className="btn btn-call" onClick={() => setDeclinedReEntry(true)}>No thanks</button>
             </div>
             {laterLevels.length > 0 && (
@@ -1861,8 +1965,8 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
                 </select>
                 <button
                   className="btn btn-call"
-                  disabled={reEntryLevel === null}
-                  onClick={() => reEntryLevel !== null && setTourState(reEnter(tour, HERO_PERSON, reEntryLevel))}
+                  disabled={reEntryLevel === null || !!reEntryBlocked}
+                  onClick={() => reEntryLevel !== null && payForEntry() === null && setTourState(reEnter(tour, HERO_PERSON, reEntryLevel))}
                 >
                   Book it
                 </button>
@@ -1902,7 +2006,9 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
             ordinal={ordinal}
             winningHand={tour.winningHand}
             onViewHand={(n) => setViewing(n)}
-            onNewGame={newGame}
+            onNewGame={CAREER_ID ? onQuit : newGame}
+            newGameLabel={CAREER_ID ? "Back to the schedule" : undefined}
+            bankrollLine={careerLine ? `${careerLine.prize > 0 ? `+${units(careerLine.prize)}` : "No prize"} → bankroll ${units(careerLine.bankroll)}` : undefined}
             onClose={() => setFinishClosed(true)}
             onOpenPlayer={(tableSeat) => {
               setInspectFull(true);

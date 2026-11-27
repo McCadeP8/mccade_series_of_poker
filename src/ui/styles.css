@@ -1212,3 +1212,65 @@ body {
 /* ---- Continue a saved event (step 18) ---- */
 .menu-continue { display: flex; flex-direction: column; align-items: center; gap: 4px; margin-bottom: 10px; }
 .menu-continue-detail { font: 600 12px system-ui, sans-serif; letter-spacing: 0.02em; text-transform: none; opacity: 0.8; }
+
+/* ---- Career money (bankroll) ---- */
+.menu-bankroll { margin-left: 14px; font-size: 14px; color: var(--muted, #aab); }
+.menu-bankroll b { color: #ffe08a; font-size: 16px; }
+.bankroll-chip { padding: 2px 8px; border-radius: 999px; background: rgba(255, 224, 138, 0.14); color: #ffe08a; font-weight: 700; white-space: nowrap; }
+.finish-bankroll { font-size: 18px; font-weight: 800; margin: 0 0 10px; }
+.bankroll-note { font-size: 13px; opacity: 0.9; }
+
+/* ---- Series schedule (career mode) ---- */
+.sched { width: 100%; display: grid; gap: 12px; }
+.sched-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding-bottom: 6px; border-bottom: 1px solid var(--panel-edge); }
+.sched-series { font: 800 12px system-ui, sans-serif; letter-spacing: 0.25em; text-transform: uppercase; color: #ffe08a; }
+.sched-today { font: 700 24px Georgia, "Times New Roman", serif; }
+.sched-actions { display: flex; gap: 10px; align-items: center; }
+.sched-h { margin: 8px 0 0; font: 800 12px system-ui, sans-serif; letter-spacing: 0.2em; text-transform: uppercase; color: var(--muted); }
+.sched-empty { margin: 0; color: var(--muted); font-size: 14px; }
+.sched-list { display: grid; gap: 4px; }
+.sched-row { display: grid; grid-template-columns: 110px 1fr auto; gap: 12px; padding: 8px 12px; border-radius: 10px; background: rgba(255, 255, 255, 0.04); font-size: 14px; }
+.sched-date { color: var(--muted); }
+.sched-note { color: #cfe0fb; text-align: right; }
+.sched-row.sched-unplayable, .sched-row.sched-missed { opacity: 0.55; }
+.sched-row.sched-broke .sched-note, .sched-reason { color: #ff9a8a !important; }
+.sched-row.sched-cash .sched-note { color: #7fe0a8; }
+.sched-slot.sched-played, .sched-slot.sched-playing { opacity: 0.6; }
+
+/* ---- Career summary ---- */
+.menu-panel-wide { width: min(1000px, 100%); max-height: calc(100vh - 40px); overflow-y: auto; }
+.career { width: 100%; display: grid; gap: 16px; justify-items: stretch; }
+.career-title { display: flex; align-items: center; gap: 14px; justify-content: center; }
+.career-since { color: var(--muted); font-size: 13px; letter-spacing: 0.1em; text-transform: uppercase; }
+.career-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.career-tile { background: rgba(255, 255, 255, 0.05); border: 1px solid var(--panel-edge); border-radius: 12px; padding: 12px; display: grid; gap: 2px; justify-items: center; }
+.career-tile span { font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.career-tile small { color: var(--muted); font-size: 11px; letter-spacing: 0.15em; text-transform: uppercase; }
+.career-section h3 { margin: 0 0 8px; font: 800 12px system-ui, sans-serif; letter-spacing: 0.2em; text-transform: uppercase; color: #ffe08a; }
+.career-note { margin: 6px 0; color: var(--muted); font-size: 13px; }
+.career-graph { width: 100%; height: auto; background: rgba(255, 255, 255, 0.03); border-radius: 12px; }
+.career-grid { stroke: rgba(255, 255, 255, 0.08); }
+.career-start { stroke: rgba(255, 224, 138, 0.5); stroke-dasharray: 4 4; }
+.career-axis { fill: var(--muted); font-size: 11px; }
+.career-line { fill: none; stroke: #6fa6ee; stroke-width: 2.5; stroke-linejoin: round; }
+.career-dot { stroke: #0a1022; stroke-width: 1.5; }
+.career-dot.up { fill: #5fd38a; }
+.career-dot.down { fill: #ff7a6a; }
+.career-results th { text-align: left; font-size: 11px; color: var(--muted); font-weight: 700; padding: 4px 6px; }
+.career-results td { padding: 6px; font-size: 13px; }
+
+/* The bracelet case: one gold bracelet per event won. */
+.bracelet-case { display: flex; flex-wrap: wrap; gap: 14px; padding: 16px; border-radius: 14px; background: radial-gradient(ellipse at top, #2a1e3a, #120c1c); border: 1px solid rgba(255, 224, 138, 0.25); box-shadow: inset 0 0 30px rgba(0, 0, 0, 0.6); min-height: 90px; }
+.bracelet-case.empty { align-items: center; justify-content: center; color: var(--muted); font-size: 14px; }
+.bracelet { width: 130px; display: grid; justify-items: center; gap: 4px; text-align: center; }
+.bracelet-band { width: 104px; height: 34px; border-radius: 50%; border: 7px solid #d9a521; border-top-color: #ffe08a; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.6); margin-bottom: -30px; }
+.bracelet-face { width: 54px; height: 54px; border-radius: 50%; display: grid; place-content: center; background: radial-gradient(circle at 35% 30%, #fff3c0, #d9a521 60%, #8a6410); color: #2a1c00; box-shadow: 0 0 18px rgba(255, 210, 90, 0.5); }
+.bracelet-year { font-size: 10px; font-weight: 800; }
+.bracelet-event { font-size: 15px; font-weight: 900; }
+.bracelet-name { font-size: 12px; font-weight: 700; color: #ffe08a; }
+.bracelet-prize { font-size: 12px; color: var(--muted); }
+
+/* ---- Busto: game over ---- */
+.busto { display: grid; gap: 14px; justify-items: center; text-align: center; max-width: 560px; }
+.busto-title { font: 800 46px Georgia, "Times New Roman", serif; color: #ff7a6a; letter-spacing: 0.08em; text-transform: uppercase; }
+.busto-text { margin: 0; font-size: 16px; line-height: 1.5; }
