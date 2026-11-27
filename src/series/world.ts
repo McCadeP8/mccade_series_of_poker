@@ -1,0 +1,213 @@
+/**
+ * The series world: every event runs on one series clock, whether you play it
+ * or not. Plain data and functions, so it runs in the background worker, on the
+ * page, or in tests.
+ *
+ * - `planFields`: who plays each event. Each event's field is drawn from the
+ *   player pool (weighted by the event's toughness and buy-in, as before),
+ *   leaving out everyone drawn for an earlier event whose days overlap it, so
+ *   no one plays two events at once.
+ * - `startEvent`: the event's tournament, with you not registered (`heroAbsent`).
+ * - `advanceEvent`: plays it on to a series time: day by day, each day starting
+ *   at its start time on its date, stopping overnight once a day's levels are
+ *   done.
+ * - `liveSummary` / `finalSummary`: what the schedule's tiles show.
+ */
+import type { EventDef } from "../events/library";
+import { eventOptions } from "../events/library";
+import type { Player } from "../players/createPlayer";
+import { drawField, fieldToughness, type Quality } from "../players/field";
+import { createRng } from "../engine/rng";
+import { describeHand, rankHand } from "../engine/handRank";
+import { cardFromString } from "../engine/cards";
+import { offscreenDecider, type FieldInit } from "../game/offscreen";
+import { TIME_BANK_MS } from "../game/clock";
+import { advanceTables, isTournamentOver, newTournament, organise, placeIn, playersLeft, totalEntries, tournamentClock, type Tournament } from "../game/tournament";
+import { levelNumberAt } from "../game/session";
+import { eventTimes, overlap, type EventTimes } from "./timetable";
+
+/** You are person 0 in every event; the field are persons 1 and up. */
+export const HERO = 0;
+
+/** How many days an event runs: one per day plan, plus the final day. */
+export const dayCount = (e: EventDef) => e.days.length + 1;
+
+export const timesOf = (e: EventDef, season: number): EventTimes | null => eventTimes({ dayStart: e.dayStart, startTime: e.startTime, dayCount: dayCount(e) }, season);
+
+/** An event's seed in a season: the same every time for the same career. */
+export const eventSeed = (careerSeed: number, season: number, number: number) => ((careerSeed ^ Math.imul(season + 1, 0x9e3779b9) ^ Math.imul(number, 0x85ebca6b)) >>> 0) || 1;
+
+/** The tournament options for an event in the world (you not registered). */
+export function worldOptions(e: EventDef, seed: number) {
+  return { ...eventOptions(e), seed, heroId: HERO, heroAbsent: true };
+}
+
+/**
+ * Each playable event's field (pool ids, for persons 1 and up), in event-number
+ * order: nobody drawn for an event is drawn for a later one whose days overlap it.
+ */
+export function planFields(events: readonly EventDef[], pool: readonly Player[], season: number, careerSeed: number, quality: Quality = "standard"): Map<number, number[]> {
+  const out = new Map<number, number[]>();
+  const placed: { times: EventTimes; ids: Set<number> }[] = [];
+  for (const e of [...events].sort((a, b) => a.number - b.number)) {
+    const times = timesOf(e, season);
+    if (!times) continue;
+    const seed = eventSeed(careerSeed, season, e.number);
+    const options = worldOptions(e, seed);
+    const count = totalEntries(options) - 1;
+    const busy = new Set<number>();
+    for (const p of placed) if (overlap(p.times, times)) for (const id of p.ids) busy.add(id);
+    const free = busy.size ? pool.filter((p) => !busy.has(p.id)) : pool;
+    const field = drawField(free, count, seed, fieldToughness(options.fieldToughness ?? 0, quality), e.buyIn);
+    const ids = field.map((p) => p.id);
+    out.set(e.number, ids);
+    placed.push({ times, ids: new Set(ids) });
+  }
+  return out;
+}
+
+/** Who plays, for the decider: you (null) and the field by person. */
+export function fieldInit(opponentIds: readonly number[], byId: ReadonlyMap<number, Player>): FieldInit {
+  return { heroId: HERO, field: [null, ...opponentIds.map((id) => ({ skills: byId.get(id)!.skills, tempoId: id }))] };
+}
+
+/** An event's tournament at its start, you not registered. */
+export function startEvent(e: EventDef, seed: number, heroName: string, opponents: readonly Player[]): Tournament {
+  const options = worldOptions(e, seed);
+  const reEntry = options.reEntry ? { ...options.reEntry, skills: [null, ...opponents.map((p) => p.skills)] } : undefined;
+  return newTournament({ ...options, reEntry, names: [heroName, ...opponents.map((p) => `${p.firstName} ${p.lastName}`)] });
+}
+
+/** The series time a tournament has reached: its day's start plus the time played that day. */
+export function seriesTimeOf(t: Tournament, times: EventTimes): number {
+  const dayStart = times.dayStarts[Math.min(t.day, times.dayStarts.length) - 1] ?? times.from;
+  return dayStart + Math.max(0, tournamentClock(t) - t.dayStartMs);
+}
+
+/** The tournament clock a series time means on the event's current day (it can't run backwards). */
+export function clockAt(t: Tournament, times: EventTimes, seriesMs: number): number {
+  const dayStart = times.dayStarts[Math.min(t.day, times.dayStarts.length) - 1] ?? times.from;
+  return Math.max(tournamentClock(t), t.dayStartMs + (seriesMs - dayStart));
+}
+
+/**
+ * Plays an event on to a series time: each day up to the time (or to its end,
+ * if the time is past it), then the next day from its own start. Nothing
+ * happens before Day 1 starts. `banks` (time banks by entry) is changed in place.
+ */
+export function advanceEvent(t: Tournament, times: EventTimes, seriesMs: number, init: FieldInit, banks: number[], rng: () => number, onProgress?: (t: Tournament) => void): Tournament {
+  let tour = t;
+  const decide = offscreenDecider(init, banks, rng);
+  while (banks.length < tour.players.length + tour.arrivals.length) banks.push(TIME_BANK_MS);
+  for (let guard = 0; guard < 10_000 && !isTournamentOver(tour); guard++) {
+    const day = tour.day;
+    const dayStart = times.dayStarts[Math.min(day, times.dayStarts.length) - 1] ?? times.from;
+    if (seriesMs < dayStart) break; // overnight, or not started yet
+    const target = clockAt(tour, times, seriesMs);
+    const before = tournamentClock(tour);
+    // A chunk at a time (an hour of clock), so progress can be shown.
+    tour = organise(advanceTables(tour, decide, Math.min(target, before + 3_600_000), null, true));
+    while (banks.length < tour.players.length + tour.arrivals.length) banks.push(TIME_BANK_MS);
+    onProgress?.(tour);
+    if (tour.day !== day) continue; // the day ended: the next starts on its own date
+    if (tournamentClock(tour) >= target) break;
+    if (tournamentClock(tour) === before) break; // nothing more can happen today (the day is done, waiting for tomorrow)
+  }
+  return tour;
+}
+
+export interface LiveSummary {
+  readonly kind: "live";
+  readonly day: number;
+  readonly level: number;
+  readonly entries: number;
+  readonly playersLeft: number;
+  readonly averageStack: number;
+  readonly bigBlind: number;
+  readonly prizePool: number;
+  readonly placesPaid: number;
+  readonly inTheMoney: boolean;
+  readonly minCash: number;
+  readonly firstPrize: number;
+  readonly registrationOpen: boolean;
+  /** Overnight: the day's levels are done and the next day starts later. */
+  readonly bagged: boolean;
+}
+
+export interface FinalSummary {
+  readonly kind: "final";
+  readonly entries: number;
+  readonly prizePool: number;
+  readonly placesPaid: number;
+  readonly winner: string;
+  readonly firstPrize: number;
+  /** The winning hand: label, the winner's cards, what they made, and who they beat. */
+  readonly winningHand: { label: string; cards: string; made: string | null; beat: string[] } | null;
+  readonly day: number;
+  readonly level: number;
+  /** Your finishes, by entry (place and prize), if you played. */
+  readonly yours: readonly { entry: number; place: number; prize: number }[];
+}
+
+export function liveSummary(t: Tournament, seriesMs: number, times: EventTimes): LiveSummary {
+  const left = playersLeft(t);
+  const chips = t.players.reduce((s, p) => s + p.stack, 0);
+  const clock = tournamentClock(t);
+  const level = levelNumberAt(t.options, clock) + 1;
+  const pool = t.payouts.reduce((a, b) => a + b, 0);
+  const dayStart = times.dayStarts[Math.min(t.day, times.dayStarts.length) - 1] ?? times.from;
+  return {
+    kind: "live",
+    day: t.day,
+    level,
+    entries: t.players.length,
+    playersLeft: left,
+    averageStack: left ? chips / left : 0,
+    bigBlind: t.options.levels[Math.min(level, t.options.levels.length) - 1]?.bigBlind ?? 0,
+    prizePool: pool,
+    placesPaid: t.payouts.length,
+    inTheMoney: left <= t.payouts.length,
+    minCash: t.payouts[t.payouts.length - 1] ?? 0,
+    firstPrize: t.payouts[0] ?? 0,
+    registrationOpen: t.registrationOpen,
+    bagged: seriesTimeOf(t, times) < seriesMs - 60_000 && seriesMs >= dayStart,
+  };
+}
+
+export function finalSummary(t: Tournament): FinalSummary {
+  const winner = t.players.find((p) => p.stack > 0)!;
+  const log = t.winningHand;
+  let winningHand: FinalSummary["winningHand"] = null;
+  if (log) {
+    const me = log.players.find((p) => p.tableSeat === winner.id);
+    const board = log.hand.board ? log.hand.board.split(" ").map(cardFromString) : [];
+    const made = me?.holeCards && board.length >= 3 ? describeHand(rankHand([...me.holeCards.split(" ").map(cardFromString), ...board])) : null;
+    winningHand = {
+      label: log.hand.label ?? String(log.hand.handNumber),
+      cards: me?.holeCards ?? "",
+      made,
+      beat: log.players.filter((p) => p.tableSeat !== winner.id && p.finalStack === 0 && p.startingStack > 0).map((p) => `${p.name}${p.holeCards ? ` (${p.holeCards})` : ""}`),
+    };
+  }
+  const yours = t.players
+    .filter((p) => p.person === HERO)
+    .map((p) => {
+      const place = placeIn(t, p.id) ?? t.players.length;
+      return { entry: p.entry, place, prize: t.payouts[place - 1] ?? 0 };
+    });
+  return {
+    kind: "final",
+    entries: t.players.length,
+    prizePool: t.payouts.reduce((a, b) => a + b, 0),
+    placesPaid: t.payouts.length,
+    winner: winner.name,
+    firstPrize: t.payouts[0] ?? 0,
+    winningHand,
+    day: t.day,
+    level: levelNumberAt(t.options, tournamentClock(t)) + 1,
+    yours,
+  };
+}
+
+/** A fresh rng for an event's background play, different each time it's advanced but repeatable from the seed. */
+export const worldRng = (seed: number, step: number) => createRng((seed ^ Math.imul(step + 1, 0x27d4eb2d)) >>> 0);

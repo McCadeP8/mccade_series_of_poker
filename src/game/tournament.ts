@@ -45,6 +45,11 @@ export interface TournamentOptions {
    * entrant at this time on the clock (before late registration closes).
    */
   readonly heroEntryMs?: number;
+  /**
+   * You haven't registered (the event runs in the series without you): you're
+   * left out of the starting field and no arrival is booked. `registerLate` adds you.
+   */
+  readonly heroAbsent?: boolean;
   /** Fixed prizes by place, 1st first, in buy-ins. Leave out to pay by the size of the field (`payoutsFor`). */
   readonly payouts?: readonly number[];
   readonly buyIn: number;
@@ -427,7 +432,7 @@ export function newTournament(options: TournamentOptions): Tournament {
   // Registering late, you aren't among the starting players: the others keep their person numbers, with ids from 0.
   const heroLate = heroEntersLate(options);
   const players: TourPlayer[] = Array.from({ length: playerCount * flights }, (_, person) => person)
-    .filter((person) => !(heroLate && person === options.heroId))
+    .filter((person) => !((heroLate || options.heroAbsent) && person === options.heroId))
     .map((person, id) => ({
       id,
       person,
@@ -457,7 +462,7 @@ export function newTournament(options: TournamentOptions): Tournament {
     .flatMap((plan, f) => plan.map((atMs) => ({ flight: f, atMs })))
     .sort((a, b) => a.atMs - b.atMs || a.flight - b.flight)
     .map((a, i) => ({ person: playerCount * flights + i, entry: 1, flight: a.flight, atMs: a.atMs }));
-  if (heroLate) arrivals = withArrival(arrivals, { person: options.heroId!, entry: 1, flight: flightOf(Math.floor(options.heroId! / playerCount)), atMs: options.heroEntryMs! });
+  if (heroLate && !options.heroAbsent) arrivals = withArrival(arrivals, { person: options.heroId!, entry: 1, flight: flightOf(Math.floor(options.heroId! / playerCount)), atMs: options.heroEntryMs! });
   return {
     options,
     players,
@@ -1175,6 +1180,21 @@ export function reEnter(t: Tournament, person: number, atMs = tournamentClock(t)
   const flight = t.players[latestEntry(t, person)]!.flight;
   return organise({ ...t, arrivals: withArrival(t.arrivals, { person, entry: entriesOf(t, person) + 1, flight, atMs }) });
 }
+
+/**
+ * A first entry for someone not yet in the event (you, registering from the
+ * schedule while late registration is open): seated like a late entrant, now or
+ * at `atMs` later on the clock.
+ */
+export function registerLate(t: Tournament, person: number, atMs = tournamentClock(t)): Tournament {
+  if (!canRegister(t, person)) throw new Error("Can't register now");
+  atMs = Math.max(tournamentClock(t), Math.min(atMs, t.options.lateRegistration!.closeMs - 1));
+  return organise({ ...t, arrivals: withArrival(t.arrivals, { person, entry: 1, flight: 0, atMs }) });
+}
+
+/** Whether someone with no entry yet may register now. */
+export const canRegister = (t: Tournament, person: number) =>
+  t.registrationOpen && t.options.lateRegistration !== undefined && tournamentClock(t) < t.options.lateRegistration.closeMs && entriesOf(t, person) === 0;
 
 /** The empty chair at a table where a newcomer posts the big blind soonest. */
 function arrivalChair(table: TableState, rng: () => number): number {
