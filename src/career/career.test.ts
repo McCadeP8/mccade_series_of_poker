@@ -26,6 +26,20 @@ describe("career money", () => {
     expect(c.results[0]!.cost).toBe(10_000);
   });
 
+  it("each entry is its own result: its own place, prize and buy-in; the event counts once", () => {
+    let c = payEntry(newCareer(25_000), ev(2, 5_000));
+    c = payEntry(c, ev(2, 5_000));
+    c = finishEvent(c, { place: 12, prize: 30_000, fieldSize: 500, tableMax: 8, perEntry: [{ place: 480, prize: 0 }, { place: 12, prize: 30_000 }] });
+    expect(c.results.map((r) => [r.entry, r.ofEntries, r.place, r.prize, r.cost])).toEqual([
+      [1, 2, 480, 0, 5_000],
+      [2, 2, 12, 30_000, 5_000],
+    ]);
+    expect(c.bankroll).toBe(45_000);
+    expect(c.results.map((r) => r.bankrollAfter)).toEqual([15_000, 45_000]);
+    const s = summarize(c);
+    expect(s).toMatchObject({ events: 1, entries: 2, cashes: 1, spent: 10_000, profit: 20_000 });
+  });
+
   it("an event you can't afford is refused, with the reason", () => {
     const c = newCareer(4_000);
     expect(cantAfford(c, 5_000)).toBe("Needs $5,000; your bankroll is $4,000");

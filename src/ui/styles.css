@@ -1377,3 +1377,36 @@ body {
 .hand-list-label { color: #ffe08a; font-weight: 700; }
 .highlight.clickable { cursor: pointer; }
 .highlight.clickable:hover { border-color: #ffe08a; }
+
+/* ---- Notes on opponents ---- */
+.player-notes textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 64px; font: 14px system-ui, sans-serif; padding: 8px 10px; border-radius: 8px; background: #0d1530; color: var(--text); border: 1px solid var(--panel-edge); }
+.player-notes textarea:focus { outline: 2px solid #ffe08a; outline-offset: -1px; }
+.player-notes h3 small { font-weight: 400; color: var(--muted); text-transform: none; letter-spacing: 0; }
+.plate-note { margin-left: 4px; font-size: 11px; color: #ffe08a; }
+
+/* ---- Scouting report ---- */
+.scout { display: grid; gap: 10px; }
+.scout-head { display: grid; grid-template-columns: auto 1fr 1.3fr; gap: 14px; align-items: center; padding: 14px; border-radius: 14px; background: linear-gradient(135deg, rgba(255, 224, 138, 0.1), rgba(255, 255, 255, 0.03)); border: 1px solid rgba(255, 224, 138, 0.3); }
+.scout-overall { display: grid; justify-items: center; padding: 6px 16px; border-right: 1px solid var(--panel-edge); }
+.scout-overall-n { font: 900 48px Georgia, "Times New Roman", serif; color: #ffe08a; line-height: 1; }
+.scout-overall small { font-size: 11px; letter-spacing: 0.2em; text-transform: uppercase; color: var(--muted); }
+.scout-overall em { font-style: normal; font-size: 12px; color: var(--text); margin-top: 2px; }
+.scout-tier-name { font: 800 24px Georgia, "Times New Roman", serif; }
+.scout-tier-scale { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.scout-tier-scale span { font-size: 10px; padding: 2px 6px; border-radius: 999px; background: rgba(255, 255, 255, 0.05); color: var(--muted); }
+.scout-tier-scale span.on { background: #ffe08a; color: #1b1200; font-weight: 800; }
+.scout-animal { display: flex; gap: 12px; align-items: center; }
+.scout-animal-icon { font-size: 46px; line-height: 1; }
+.scout-animal-name { font: 800 20px Georgia, "Times New Roman", serif; }
+.scout-animal-blurb { font-size: 13px; color: var(--text); }
+.scout-animal-style { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.scout-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px 18px; }
+.scout-group h4 { margin: 4px 0; font-size: 12px; letter-spacing: 0.1em; text-transform: uppercase; color: #ffe08a; }
+.scout-group h4 small { text-transform: none; letter-spacing: 0; color: var(--muted); font-weight: 400; }
+.scout-row { display: grid; grid-template-columns: 130px 1fr 28px 58px; gap: 8px; align-items: center; font-size: 13px; padding: 2px 0; }
+.scout-row.unknown { opacity: 0.45; }
+.scout-bar { position: relative; height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.08); }
+.scout-range { position: absolute; top: 0; bottom: 0; border-radius: 4px; background: rgba(111, 166, 238, 0.45); }
+.scout-dot { position: absolute; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: #ffe08a; border: 2px solid #0a1022; }
+.scout-ci { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+@media (max-width: 760px) { .scout-head { grid-template-columns: 1fr; } .scout-overall { border-right: 0; } }

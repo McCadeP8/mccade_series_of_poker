@@ -20,11 +20,14 @@ export interface EventResult {
   readonly date: string;
   readonly season: number;
   readonly buyIn: number;
-  /** Bullets fired: 1, or more with re-entries. */
+  /** Bullets this result covers: 1 for each entry's own result (older results: all of them). */
   readonly entries: number;
-  /** What you paid in all: buy-in × entries. */
+  /** Which of your entries in the event this is (1, 2 ...), and how many you fired; absent on older results. */
+  readonly entry?: number;
+  readonly ofEntries?: number;
+  /** What this result paid: the buy-in (older results: buy-in × entries). */
   readonly cost: number;
-  /** Your finish (your last entry's), or null if you left the event unfinished. */
+  /** This entry's finish, or null if you left the event unfinished. */
   readonly place: number | null;
   /** Entries in the event. */
   readonly fieldSize: number;
@@ -43,7 +46,20 @@ export interface EventResult {
 }
 
 /** Where an event's hands are stored. */
-export const resultKey = (r: Pick<EventResult, "season" | "eventNumber" | "finishedAt">) => `${r.season}-${r.eventNumber}-${r.finishedAt}`;
+export const resultKey = (r: Pick<EventResult, "season" | "eventNumber" | "finishedAt" | "entry">) =>
+  `${r.season}-${r.eventNumber}-${r.finishedAt}${r.entry ? `-e${r.entry}` : ""}`;
+
+/** Which event a result belongs to (entries of one event share it). */
+export const eventKey = (r: Pick<EventResult, "season" | "eventNumber">) => `${r.season}-${r.eventNumber}`;
+
+/** One entry's ending, for `finishEvent`. */
+export interface EntryOutcome {
+  readonly place: number | null;
+  readonly prize: number;
+  readonly stats?: BotStats;
+  readonly grid?: HandGrid;
+  readonly hands?: readonly HandRow[];
+}
 
 /** The event you're in now: paid for, not yet over. */
 export interface ActiveEvent {
@@ -116,45 +132,52 @@ export function payEntry(career: Career, event: { number: number; name: string; 
 }
 
 /**
- * The event is over for you: the prize (0 if none) goes into the bankroll and the
- * result into the history. `place` null means you left it unfinished (no prize).
+ * The event is over for you: each entry's prize (0 if none) goes into the bankroll and
+ * each entry becomes its own result, so a re-entry shows apart from the bullet before it.
+ * `place` null means you left it unfinished (no prize). Without `perEntry`, the event is
+ * one result covering every entry (as before re-entries were split).
  */
 export function finishEvent(
   career: Career,
-  outcome: { place: number | null; fieldSize: number; prize: number; tableMax: number; stats?: BotStats; grid?: HandGrid; hands?: readonly HandRow[] },
+  outcome: { place: number | null; fieldSize: number; prize: number; tableMax: number; stats?: BotStats; grid?: HandGrid; hands?: readonly HandRow[]; perEntry?: readonly EntryOutcome[] },
   now = Date.now(),
 ): Career {
   const a = career.active;
   if (!a) return career;
-  const prize = outcome.place === null ? 0 : outcome.prize;
-  const bankroll = career.bankroll + prize;
-  const result: EventResult = {
-    eventNumber: a.eventNumber,
-    eventName: a.eventName,
-    date: a.date,
-    season: career.season,
-    buyIn: a.buyIn,
-    entries: a.entries,
-    cost: a.buyIn * a.entries,
-    place: outcome.place,
-    fieldSize: outcome.fieldSize,
-    prize,
-    finalTable: outcome.place !== null && outcome.place <= outcome.tableMax,
-    bracelet: outcome.place === 1,
-    bankrollAfter: bankroll,
-    finishedAt: now,
-    ...(outcome.stats ? { stats: outcome.stats } : {}),
-    ...(outcome.grid ? { grid: outcome.grid } : {}),
-    ...(outcome.hands ? { handCount: outcome.hands.length } : {}),
-  };
-  return {
-    ...career,
-    bankroll,
-    active: null,
-    results: [...career.results, result],
-    stats: outcome.stats ? addStats(career.stats, outcome.stats) : career.stats,
-    grid: outcome.grid ? addGrids(career.grid, outcome.grid) : career.grid,
-  };
+  const parts: EntryOutcome[] = outcome.perEntry?.length ? [...outcome.perEntry] : [{ place: outcome.place, prize: outcome.prize, stats: outcome.stats, grid: outcome.grid, hands: outcome.hands }];
+  const split = parts.length > 1 || !!outcome.perEntry?.length;
+  let bankroll = career.bankroll;
+  let stats = career.stats;
+  let grid = career.grid;
+  const results: EventResult[] = parts.map((p, i) => {
+    const prize = p.place === null ? 0 : p.prize;
+    bankroll += prize;
+    if (p.stats) stats = addStats(stats, p.stats);
+    if (p.grid) grid = addGrids(grid, p.grid);
+    // Bullets paid for but never seated are charged to the last entry.
+    const bullets = split ? (i === parts.length - 1 ? Math.max(1, a.entries - (parts.length - 1)) : 1) : a.entries;
+    return {
+      eventNumber: a.eventNumber,
+      eventName: a.eventName,
+      date: a.date,
+      season: career.season,
+      buyIn: a.buyIn,
+      entries: bullets,
+      ...(split ? { entry: i + 1, ofEntries: parts.length } : {}),
+      cost: a.buyIn * bullets,
+      place: p.place,
+      fieldSize: outcome.fieldSize,
+      prize,
+      finalTable: p.place !== null && p.place <= outcome.tableMax,
+      bracelet: p.place === 1,
+      bankrollAfter: bankroll,
+      finishedAt: now,
+      ...(p.stats ? { stats: p.stats } : {}),
+      ...(p.grid ? { grid: p.grid } : {}),
+      ...(p.hands ? { handCount: p.hands.length } : {}),
+    };
+  });
+  return { ...career, bankroll, active: null, results: [...career.results, ...results], stats, grid };
 }
 
 export interface CareerSummary {
@@ -170,6 +193,7 @@ export interface CareerSummary {
   readonly biggest: EventResult | null;
   readonly finalTables: number;
   readonly bracelets: number;
+  /** Bullets fired: every buy-in, re-entries included. Cashes and final tables count per entry. */
   readonly entries: number;
 }
 
@@ -178,7 +202,8 @@ export function summarize(career: Career): CareerSummary {
   const winnings = r.reduce((s, x) => s + x.prize, 0);
   const spent = r.reduce((s, x) => s + x.cost, 0);
   return {
-    events: r.length,
+    // An event counts once however many entries you fired in it.
+    events: new Set(r.map(eventKey)).size,
     cashes: r.filter((x) => x.prize > 0).length,
     winnings,
     spent,
@@ -193,7 +218,10 @@ export function summarize(career: Career): CareerSummary {
 
 /** The bankroll over time: the start, then after each event. */
 export function bankrollHistory(career: Career): { label: string; bankroll: number }[] {
-  return [{ label: "Start", bankroll: career.startBankroll }, ...career.results.map((x) => ({ label: `#${x.eventNumber}`, bankroll: x.bankrollAfter }))];
+  return [
+    { label: "Start", bankroll: career.startBankroll },
+    ...career.results.map((x) => ({ label: `#${x.eventNumber}${x.entry && (x.ofEntries ?? 1) > 1 ? `·${x.entry}` : ""}`, bankroll: x.bankrollAfter })),
+  ];
 }
 
 /** Adds one event's stats into the lifetime totals. */

@@ -9,7 +9,7 @@ import { summarize, type BotStats, type Rate } from "../bots/skillStats";
 import type { Player, PlayerColors } from "../players/createPlayer";
 import { countryCode } from "../players/names";
 
-const GROUPS: { title: string; note?: string; skills: [SkillName, string][] }[] = [
+export const SKILL_GROUPS: { title: string; note?: string; skills: [SkillName, string][] }[] = [
   {
     title: "Preflop",
     note: "50 is balanced",
@@ -144,7 +144,10 @@ export function PlayerCard({
   onViewHand,
   showSkills,
   onClose,
+  note,
 }: {
+  /** Your notes on this opponent: the text and where changes go (saved as you type). */
+  note?: { text: string; onChange: (text: string) => void };
   profile: CardProfile;
   /** Live stats from the hands you sat at the same table, when See Stats is on. */
   stats: BotStats | null;
@@ -196,6 +199,7 @@ export function PlayerCard({
           <button className="player-card-close" onClick={onClose} aria-label="Close">×</button>
         </header>
         <div className="player-card-body">
+          {note && <NoteBox note={note} name={profile.name} />}
           {knockedOut && (
             <section className="knocked-out">
               <h3>{knockedOut.won ? "Champion · won the tournament" : `Knocked out · ${ordinal(knockedOut.place)}`}</h3>
@@ -248,7 +252,7 @@ export function PlayerCard({
             </section>
           )}
           {player && showSkills &&
-            GROUPS.map((group) => (
+            SKILL_GROUPS.map((group) => (
               <section key={group.title}>
                 <h3>
                   {group.title}
@@ -268,6 +272,28 @@ export function PlayerCard({
         </div>
       </div>
     </div>
+  );
+}
+
+/** A notes box: saved as you type, kept for the next time you meet this player. */
+function NoteBox({ note, name }: { note: { text: string; onChange: (text: string) => void }; name: string }) {
+  const [text, setText] = useState(note.text);
+  return (
+    <section className="player-notes">
+      <h3>
+        Your notes <small>· saved as you type, there next time you meet {name.split(" ")[0]}</small>
+      </h3>
+      <textarea
+        value={text}
+        placeholder="e.g. 3-bets light from the button, folds to river bets…"
+        rows={3}
+        onChange={(e) => {
+          setText(e.target.value);
+          note.onChange(e.target.value);
+        }}
+        onKeyDown={(e) => e.stopPropagation()}
+      />
+    </section>
   );
 }
 

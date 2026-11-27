@@ -41,13 +41,13 @@ export interface Player {
 type StyleSkill =
   | "handsPlayed" | "raiseVsCall" | "reRaise" | "foldToReRaise" | "steal" | "blindDefense"
   | "cBet" | "foldToBets" | "aggression" | "bluff" | "checkRaise" | "showdown" | "betSizing";
-const STYLE_SKILLS: readonly StyleSkill[] = [
+export const STYLE_SKILLS: readonly StyleSkill[] = [
   "handsPlayed", "raiseVsCall", "reRaise", "foldToReRaise", "steal", "blindDefense",
   "cBet", "foldToBets", "aggression", "bluff", "checkRaise", "showdown", "betSizing",
 ];
 
 /** Each style's centre for the 13 style skills, in STYLE_SKILLS order. */
-const STYLE_CENTRES: Record<Style, readonly number[]> = {
+export const STYLE_CENTRES: Record<Style, readonly number[]> = {
   //                  hands rvc  3bet f3b steal bdef cbet ftb  agg bluff cr  sd  size
   "tight-aggressive": [45, 65, 55, 50, 60, 50, 60, 50, 62, 50, 50, 45, 50],
   "loose-aggressive": [68, 70, 70, 40, 75, 62, 70, 40, 75, 68, 58, 50, 58],

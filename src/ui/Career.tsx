@@ -5,6 +5,8 @@
  */
 import { useEffect, useState, type CSSProperties } from "react";
 import { EventReview, HandList, Situations } from "./Situations";
+import { ScoutingReport } from "./Scouting";
+import type { Player } from "../players/createPlayer";
 import { loadEventHands } from "../career/handStore";
 import type { HandRow } from "../career/handRows";
 import {
@@ -26,6 +28,8 @@ import { STATS } from "./PlayerCard";
 
 const money = (n: number) => `${n < 0 ? "−" : ""}$${Math.round(Math.abs(n)).toLocaleString("en-US")}`;
 const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th")}`;
+/** " · entry 2 of 3" for a re-entered event's results. */
+const entryTag = (r: EventResult) => (r.entry && (r.ofEntries ?? 1) > 1 ? ` · entry ${r.entry} of ${r.ofEntries}` : "");
 const shortName = (name: string) => name.replace(/^#\d+\s*/, "").replace(/\s*\(.*\)$/, "");
 
 function SlotCard({ slot, onEnter, onResume }: { slot: Slot; onEnter: (n: number) => void; onResume?: () => void }) {
@@ -136,6 +140,7 @@ export function Schedule({
               <span className="sched-date">{dateText(r.date, false)}</span>
               <span className="sched-name">
                 #{r.eventNumber} {shortName(r.eventName)}
+                {entryTag(r)}
               </span>
               <span className="sched-note">
                 {r.place === null ? "Left unfinished" : `${ordinal(r.place)} of ${r.fieldSize.toLocaleString("en-US")}`} · {r.prize > 0 ? `won ${money(r.prize)}` : `−${money(r.cost)}`}
@@ -439,7 +444,22 @@ function PlayStats({ stats, grid }: { stats: BotStats; grid: HandGrid }) {
 
 const sumStats = (list: readonly (BotStats | undefined)[]) => list.reduce<BotStats>((t, s) => (s ? addStats(t, s) : t), emptyStats());
 
-export function CareerScreen({ profileId, career, name, plate, onBack }: { profileId: string; career: Career; name: string; plate: CSSProperties; onBack: () => void }) {
+export function CareerScreen({
+  profileId,
+  career,
+  name,
+  plate,
+  onBack,
+  pool,
+}: {
+  profileId: string;
+  career: Career;
+  name: string;
+  plate: CSSProperties;
+  onBack: () => void;
+  /** The player pool, for placing your Overall among real players (null while it loads). */
+  pool: readonly Player[] | null;
+}) {
   const [scope, setScope] = useState<Scope>({ kind: "career" });
   // Every stored hand of the events in view (kept apart from the profile, compressed), loaded as the scope changes.
   const [rows, setRows] = useState<{ key: string; rows: HandRow[] } | null>(null);
@@ -463,17 +483,17 @@ export function CareerScreen({ profileId, career, name, plate, onBack }: { profi
   const sub: Career = scope.kind === "season" ? { ...career, results, startBankroll: before?.bankrollAfter ?? career.startBankroll } : career;
   const s = summarize(sub);
   const bracelets = results.filter((r) => r.bracelet);
-  const title = scope.kind === "career" ? "Career" : scope.kind === "season" ? `${FIRST_SERIES_YEAR + scope.season} series` : event ? `#${event.eventNumber} ${shortName(event.eventName)}` : "";
+  const title = scope.kind === "career" ? "Career" : scope.kind === "season" ? `${FIRST_SERIES_YEAR + scope.season} series` : event ? `#${event.eventNumber} ${shortName(event.eventName)}${entryTag(event)}` : "";
   const tiles: [string, string, string?][] = [
     ...(scope.kind === "career" ? ([["Bankroll", money(career.bankroll), `Started at ${money(career.startBankroll)}`]] as [string, string, string?][]) : []),
     ["Profit", `${s.profit >= 0 ? "+" : ""}${money(s.profit)}`, "Prizes won minus buy-ins paid"],
     ["ROI", s.roi === null ? "–" : `${s.roi >= 0 ? "+" : ""}${(s.roi * 100).toFixed(1)}%`, `${money(s.profit)} ÷ ${money(s.spent)} paid`],
     ["Events", String(s.events), `${s.entries} entries in all`],
-    ["Cashes", s.events ? `${s.cashes} of ${s.events}` : "0", s.events ? `${pct(s.cashes, s.events, 0)} of events` : undefined],
+    ["Cashes", s.entries ? `${s.cashes} of ${s.entries}` : "0", s.entries ? `${pct(s.cashes, s.entries, 0)} of entries` : undefined],
     ["Winnings", money(s.winnings), "All prizes won"],
     ["Buy-ins paid", money(s.spent), `${s.entries} entries`],
     ["Biggest score", s.biggest ? money(s.biggest.prize) : "–", s.biggest ? `${ordinal(s.biggest.place!)} in #${s.biggest.eventNumber}` : undefined],
-    ["Final tables", s.events ? `${s.finalTables} of ${s.events}` : "0"],
+    ["Final tables", s.entries ? `${s.finalTables} of ${s.entries}` : "0", "per entry"],
     ["Bracelets", String(s.bracelets)],
   ];
   return (
@@ -509,7 +529,8 @@ export function CareerScreen({ profileId, career, name, plate, onBack }: { profi
           <option value="">One event…</option>
           {career.results.map((r, i) => (
             <option key={i} value={i}>
-              {r.date.slice(0, 4)} #{r.eventNumber} {shortName(r.eventName)} ({r.place === null ? "unfinished" : ordinal(r.place)})
+              {r.date.slice(0, 4)} #{r.eventNumber} {shortName(r.eventName)}
+              {entryTag(r)} ({r.place === null ? "unfinished" : ordinal(r.place)})
             </option>
           ))}
         </select>
@@ -557,6 +578,11 @@ export function CareerScreen({ profileId, career, name, plate, onBack }: { profi
           )}
         </section>
       )}
+
+      <section className="career-section">
+        <h3>Scouting report</h3>
+        <ScoutingReport stats={stats} pool={pool} />
+      </section>
 
       <section className="career-section">
         <h3>How you played</h3>
@@ -618,6 +644,7 @@ export function CareerScreen({ profileId, career, name, plate, onBack }: { profi
                     <td>{dateText(r.date)}</td>
                     <td>
                       #{r.eventNumber} {shortName(r.eventName)}
+                      {entryTag(r)}
                     </td>
                     <td>
                       {r.place === null ? "Left unfinished" : `${ordinal(r.place)} of ${r.fieldSize.toLocaleString("en-US")}`}

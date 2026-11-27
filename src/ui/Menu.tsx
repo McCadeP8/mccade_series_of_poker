@@ -7,6 +7,7 @@ import type { EventDef } from "../events/library";
 import { PLAYABLE_GAMES } from "../events/library";
 import { levelLengthMs, levelStartMs } from "../game/session";
 import type { SavedGame } from "./App";
+import type { Player } from "../players/createPlayer";
 import { finishEvent, isBusto, newCareer, type CalendarEvent, type Career } from "../career/career";
 import { CareerScreen, GameOver, Schedule } from "./Career";
 import { clearProfileHands } from "../career/handStore";
@@ -159,7 +160,10 @@ export function Menu({
   saved,
   onContinue,
   initialScreen = "title",
+  pool,
 }: {
+  /** The player pool (for your scouting report); null while it loads. */
+  pool?: readonly Player[] | null;
   /** Back from an event: open on the schedule (for the last player) rather than the title. */
   initialScreen?: "title" | "events";
   events: readonly EventDef[];
@@ -329,7 +333,7 @@ export function Menu({
       {screen === "career" && chosen && (
         <div className="menu-panel menu-panel-wide menu-fade">
           <Logo small />
-          <CareerScreen profileId={chosen.id} career={careerOf(chosen)} name={fullName(chosen)} plate={plateStyle(chosen) as CSSProperties} onBack={() => setScreen("events")} />
+          <CareerScreen pool={pool ?? null} profileId={chosen.id} career={careerOf(chosen)} name={fullName(chosen)} plate={plateStyle(chosen) as CSSProperties} onBack={() => setScreen("events")} />
         </div>
       )}
 

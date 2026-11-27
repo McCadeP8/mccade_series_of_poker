@@ -1,8 +1,9 @@
 import { Menu } from "./Menu";
 import { careerOf, DEFAULT_PROFILE, fullName, plateStyle, profileById, updateCareer, type Profile } from "./profiles";
 import { recordHand, type HandGrid } from "../career/analytics";
-import { handRow, type HandRow } from "../career/handRows";
+import { gridOf, handRow, type HandRow } from "../career/handRows";
 import { saveEventHands } from "../career/handStore";
+import { notedPlayers, noteOn, saveNote } from "./notes";
 import { cantAfford, finishEvent, payEntry, resultKey, seriesDate, type CalendarEvent } from "../career/career";
 import type { EventDef } from "../events/library";
 import eventsCsv from "../../data/events/events.csv?raw";
@@ -369,6 +370,8 @@ export interface SavedGame {
   readonly banks: readonly number[];
   readonly seen: Map<string | number, BotStats>;
   readonly whole: Map<string | number, BotStats>;
+  /** Your stats by entry (absent in older saves). */
+  readonly entries?: Map<string | number, BotStats>;
   readonly counted: Set<number>;
   readonly liveCounted: Set<number>;
   readonly met: Set<number>;
@@ -654,6 +657,7 @@ export function App() {
         events={LIBRARY.events}
         calendar={CALENDAR}
         initialScreen={menuAt}
+        pool={pool}
         saved={saved}
         onContinue={(saved) => {
           chooseHero(saved.profile, LIBRARY.events.find((e) => e.number === saved.eventNumber) ?? null, saved.entryMs);
@@ -791,6 +795,8 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
   const botRng = useRef(createRng(seed ^ 0x9e3779b9));
   // Stats: what you've seen (hands at your table) and everyone's whole tournament.
   const tracker = useRef(new StatTracker(restore?.seen));
+  /** Your stats by entry (player id), so each re-entry has its own result. */
+  const entryTracker = useRef(new StatTracker(restore?.entries));
   const fullTracker = useRef(new StatTracker(restore?.whole));
   /** Other tables' hands already counted into the whole-tournament stats, by hand number. */
   const counted = useRef(restore?.counted ?? new Set<number>());
@@ -885,6 +891,8 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
   currentBb = session.hand?.betting.bigBlind ?? currentLevel(session).bigBlind;
   /** The hand open in the hand viewer, by hand number. */
   const [viewing, setViewing] = useState<number | null>(null);
+  /** Opponents you've written notes on (by pool id): their plates show a pencil. */
+  const [noted, setNoted] = useState(() => notedPlayers(HERO_PLAYER.id));
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [showStructure, setShowStructure] = useState(false);
   /** The finish screen, once the tournament ends for you; closed means "let me look at the table". */
@@ -921,6 +929,7 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
       tracked.current.started = session.handNumber;
       // Stats by person, so a re-entry carries on the same numbers.
       tracker.current.startHand(session.seats.map((id) => personOf(id)));
+      entryTracker.current.startHand(session.seats);
       fullTracker.current.startHand(session.seats.map((id) => personOf(id)));
       liveCounted.current.add(session.handNumber);
       for (const id of session.seats) met.current.add(id);
@@ -961,7 +970,7 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
           }),
         );
       }
-      for (const stats of [tracker.current, fullTracker.current]) {
+      for (const stats of [tracker.current, fullTracker.current, entryTracker.current]) {
         stats.endHand(
           session.hand,
           session.seats.map((t) => session.startStacks[t]!),
@@ -975,6 +984,7 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
     const seat = legalActions(current.hand!.betting)?.seat;
     if (seat !== undefined) {
       tracker.current.action(current.hand!, seat, action);
+      if (isYou(current.seats[seat]!)) entryTracker.current.action(current.hand!, seat, action);
       fullTracker.current.action(current.hand!, seat, action);
       const tableSeat = current.seats[seat]!;
       // Bots are charged their sampled think time; you, the real time you took.
@@ -1176,10 +1186,25 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
       const stats = tracker.current.of(HERO_PERSON);
       const grid = handGrid.current;
       const hands = handRows.current;
-      const updated = updateCareer(CAREER_ID, (c) => (c.active ? finishEvent(c, { place: yourPlace, fieldSize: tour.players.length, prize, tableMax, stats, grid, hands }) : c));
+      // Each of your entries is its own result: its place, prize, stats and hands.
+      const mine = tour.players.filter((p) => p.person === HERO_PERSON).sort((a, b) => a.entry - b.entry);
+      const perEntry = mine.map((p) => {
+        const place = placeOf(session, p.id);
+        const rows = hands.filter((r) => r.entry === p.entry);
+        return {
+          place,
+          prize: place === null ? 0 : prizeFor(session, place),
+          // Older saves have no per-entry stats: a single entry takes the event's.
+          stats: entryTracker.current.stats.has(p.id) ? entryTracker.current.of(p.id) : mine.length === 1 ? stats : undefined,
+          grid: rows.length ? gridOf(rows) : mine.length === 1 ? grid : undefined,
+          hands: rows,
+        };
+      });
+      const updated = updateCareer(CAREER_ID, (c) => (c.active ? finishEvent(c, { place: yourPlace, fieldSize: tour.players.length, prize, tableMax, stats, grid, hands, perEntry }) : c));
       if (updated?.career) {
-        const last = updated.career.results[updated.career.results.length - 1];
-        if (last) void saveEventHands(updated.id, resultKey(last), hands);
+        // Each entry's hands are stored under its own result.
+        const fresh = updated.career.results.slice(-perEntry.length);
+        fresh.forEach((res, i) => void saveEventHands(updated.id, resultKey(res), perEntry[i]!.hands));
         HERO_PLAYER = updated;
         setCareerLine({ prize, bankroll: updated.career.bankroll });
       }
@@ -1206,6 +1231,7 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
       banks: banksRef.current,
       seen: tracker.current.stats,
       whole: fullTracker.current.stats,
+      entries: entryTracker.current.stats,
       counted: counted.current,
       liveCounted: liveCounted.current,
       met: met.current,
@@ -1758,7 +1784,9 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
             const out = !runningOut && place !== null && place > 1;
             const profile = profileOf(tableSeat);
             // A plate opens a card when there is something to show: stats for anyone, skills for opponents.
-            const canOpen = display.seeStats || (display.seeSkill && profile !== null);
+            // Opponents always open (for your notes); you open when See Stats is on.
+            const canOpen = display.seeStats || profile !== null;
+            const hasNote = profile !== null && noted.has(profile.id);
             const classes = [
               "seat",
               tableSeat === toAct ? "seat-active" : "",
@@ -1856,6 +1884,11 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
                   >
                     <div className="plate-name">
                       <span className="plate-name-text">{player.name}</span>
+                      {hasNote && (
+                        <span className="plate-note" title="You have notes on this player">
+                          ✎
+                        </span>
+                      )}
                       <span className={`fi fi-${countryCode(profile?.country ?? HERO_PROFILE.country)} flag`} title={profile?.country ?? HERO_PROFILE.country} />
                     </div>
                     <div className="plate-action">{plateLine}</div>
@@ -2175,6 +2208,20 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
           stats={display.seeStats || inspectFull ? tracker.current.of(personOf(inspected)) : null}
           fullStats={display.seeStats || inspectFull ? fullTracker.current.of(personOf(inspected)) : null}
           startWith={inspectFull ? "full" : "seen"}
+          note={
+            isYou(inspected)
+              ? undefined
+              : (() => {
+                  const p = profileOf(inspected)!;
+                  return {
+                    text: noteOn(HERO_PLAYER.id, p.id),
+                    onChange: (text: string) => {
+                      saveNote(HERO_PLAYER.id, p.id, text);
+                      setNoted(notedPlayers(HERO_PLAYER.id));
+                    },
+                  };
+                })()
+          }
           knockedOut={(() => {
             const place = placeOf(session, inspected);
             if (place === null) return null;
