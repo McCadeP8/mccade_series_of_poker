@@ -3,7 +3,8 @@ import { careerOf, DEFAULT_PROFILE, fullName, plateStyle, profileById, updateCar
 import { recordHand, type HandGrid } from "../career/analytics";
 import { gridOf, handRow, type HandRow } from "../career/handRows";
 import { saveEventHands } from "../career/handStore";
-import { notedPlayers, noteOn, saveNote } from "./notes";
+import { careerNotesKey, notesFor, noteOn, saveNote } from "./notes";
+import { createPortal } from "react-dom";
 import { cantAfford, finishEvent, payEntry, resultKey, seriesDate, type CalendarEvent, type ReEntryChoice } from "../career/career";
 import type { EventDef } from "../events/library";
 import eventsCsv from "../../data/events/events.csv?raw";
@@ -892,8 +893,11 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
   currentBb = session.hand?.betting.bigBlind ?? currentLevel(session).bigBlind;
   /** The hand open in the hand viewer, by hand number. */
   const [viewing, setViewing] = useState<number | null>(null);
-  /** Opponents you've written notes on (by pool id): their plates show a pencil. */
-  const [noted, setNoted] = useState(() => notedPlayers(HERO_PLAYER.id));
+  /** Your notes in this career, by opponent pool id: their plates show a pencil, and the note on hover. */
+  const notesKey = careerNotesKey(HERO_PLAYER.id, HERO_PLAYER.career?.startedAt);
+  const [noted, setNoted] = useState(() => notesFor(notesKey));
+  /** The note shown while you hover a name plate, and where that plate is on screen. */
+  const [noteHover, setNoteHover] = useState<{ text: string; box: DOMRect } | null>(null);
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [showStructure, setShowStructure] = useState(false);
   /** The finish screen, once the tournament ends for you; closed means "let me look at the table". */
@@ -1797,7 +1801,7 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
             // A plate opens a card when there is something to show: stats for anyone, skills for opponents.
             // Opponents always open (for your notes); you open when See Stats is on.
             const canOpen = display.seeStats || profile !== null;
-            const hasNote = profile !== null && noted.has(profile.id);
+            const noteText = profile !== null ? noted.get(profile.id) : undefined;
             const classes = [
               "seat",
               tableSeat === toAct ? "seat-active" : "",
@@ -1892,11 +1896,13 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
                     className={`plate${tableSeat === HERO ? " plate-hero" : ""}${canOpen ? " plate-clickable" : ""}`}
                     style={profile ? ({ "--main": profile.colors.main, "--accent": profile.colors.accent } as CSSProperties) : (plateStyle(HERO_PLAYER) as CSSProperties)}
                     onClick={canOpen ? () => setInspected(tableSeat) : undefined}
+                    onMouseEnter={noteText ? (e) => setNoteHover({ text: noteText, box: e.currentTarget.getBoundingClientRect() }) : undefined}
+                    onMouseLeave={noteText ? () => setNoteHover(null) : undefined}
                   >
                     <div className="plate-name">
                       <span className="plate-name-text">{player.name}</span>
-                      {hasNote && (
-                        <span className="plate-note" title="You have notes on this player">
+                      {noteText && (
+                        <span className="plate-note" aria-label="You have notes on this player">
                           ✎
                         </span>
                       )}
@@ -2110,6 +2116,23 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
           />
         );
       })()}
+      {noteHover &&
+        createPortal(
+          // Drawn on the page itself, so a folded (dimmed) seat doesn't dim it and nothing covers it.
+          <div
+            className="plate-note-pop"
+            role="tooltip"
+            style={
+              noteHover.box.bottom + 140 < window.innerHeight
+                ? { left: noteHover.box.left + noteHover.box.width / 2, top: noteHover.box.bottom + 8 }
+                : { left: noteHover.box.left + noteHover.box.width / 2, bottom: window.innerHeight - noteHover.box.top + 8 }
+            }
+          >
+            <b>Your notes</b>
+            {noteHover.text}
+          </div>,
+          document.body,
+        )}
       {notices.length > 0 && (
         <div className="notices" role="status">
           {notices.map((n) => (
@@ -2225,10 +2248,10 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
               : (() => {
                   const p = profileOf(inspected)!;
                   return {
-                    text: noteOn(HERO_PLAYER.id, p.id),
+                    text: noteOn(notesKey, p.id),
                     onChange: (text: string) => {
-                      saveNote(HERO_PLAYER.id, p.id, text);
-                      setNoted(notedPlayers(HERO_PLAYER.id));
+                      saveNote(notesKey, p.id, text);
+                      setNoted(notesFor(notesKey));
                     },
                   };
                 })()

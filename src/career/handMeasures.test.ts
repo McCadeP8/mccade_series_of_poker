@@ -5,7 +5,8 @@ import { AVERAGE_SKILLS } from "../bots/skilledBot";
 import { buildHandLog } from "../engine/handLog";
 import { createRng } from "../engine/rng";
 import { createPlayers } from "../players/createPlayer";
-import { measureHands, measureValue, moneyPressure, type Observation } from "./handMeasures";
+import { equityVsKnown, measureHands, measureValue, moneyPressure, type Observation } from "./handMeasures";
+import { cardFromString } from "../engine/cards";
 import { bankrollShareFor, poolScale, scout } from "./scouting";
 
 /** Hands from a short simulation, from each bot's seat. */
@@ -26,6 +27,16 @@ function play(bots: Skills[], hands: number, stackBb: number, tilt = false): Obs
 }
 
 describe("hand-history measures", () => {
+  it("equity against the cards actually held: aces over 7-2, and an exact river", () => {
+    const c = (s: string) => s.split(" ").map(cardFromString);
+    const aa = equityVsKnown(c("Ah As"), [c("7d 2c")], [], 2000, createRng(1));
+    expect(aa).toBeGreaterThan(0.84);
+    expect(aa).toBeLessThan(0.92);
+    expect(equityVsKnown(c("Ah As"), [c("Kd Kc")], c("Kh 9s 4d 2c 3h"), 50, createRng(1))).toBe(0);
+    expect(equityVsKnown(c("Ah Kd"), [c("Ac Kc")], c("Qs Jd 2h 3c 8s"), 50, createRng(1))).toBe(0.5);
+  });
+
+
   it("counts every measure from hand logs", () => {
     const bots = Array.from({ length: 6 }, () => ({ ...AVERAGE_SKILLS }));
     const m = measureHands(play(bots, 300, 40, true)[0]!);

@@ -1410,3 +1410,12 @@ body {
 .scout-dot { position: absolute; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: #ffe08a; border: 2px solid #0a1022; }
 .scout-ci { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 @media (max-width: 760px) { .scout-head { grid-template-columns: 1fr; } .scout-overall { border-right: 0; } }
+
+/* Your notes on an opponent, shown when you hover their name plate. */
+.plate-note-pop {
+  position: fixed; transform: translateX(-50%); z-index: 200;
+  width: max-content; max-width: 260px; padding: 8px 10px; border-radius: 10px; text-align: left; white-space: pre-wrap;
+  font: 500 12px/1.4 system-ui, sans-serif; color: var(--text); background: #0d1530; border: 1px solid #ffe08a;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6); pointer-events: none;
+}
+.plate-note-pop b { display: block; font-size: 10px; letter-spacing: 0.15em; text-transform: uppercase; color: #ffe08a; margin-bottom: 2px; }

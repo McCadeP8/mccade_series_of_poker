@@ -39,6 +39,7 @@ export interface History {
 
 /** Skills read from hand histories, and the measure each comes from (Accuracy has two: the one that tells more is used). */
 const HISTORY_SKILLS: Record<MeasureName, SkillName> = {
+  equity: "accuracy",
   winRate: "accuracy",
   accuracy: "accuracy",
   tilt: "tilt",

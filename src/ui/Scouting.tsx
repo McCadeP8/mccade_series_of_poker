@@ -56,7 +56,7 @@ export function ScoutingReport({ stats, pool, history }: { stats: BotStats; pool
       <p className="career-note">
         Read from {report.hands.toLocaleString("en-US")} hands. Each skill shows its likeliest value and, shaded, the range it most likely sits in (80% sure).
         {little ? " With this few hands the ranges are wide: they narrow as you play." : ""} Most skills come from your stats. The hidden ones come from your hand
-        histories (Accuracy from whether your calls and folds after the flop fit your hand; Tilt from how you play after a big loss; Adaptability from betting
+        histories (Accuracy from whether you continued or folded right when facing a bet, judged against the cards the others actually held; Tilt from how you play after a big loss; Adaptability from betting
         weak hands into players who fold a lot; Bubble tightness, ICM awareness and Shove point from how you play near the money and when short), your buy-ins
         against your bankroll, and your re-entry choices. Skills still grey haven't had enough chances yet: the Overall assumes they could be anything a real
         player's are.

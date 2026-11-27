@@ -1,7 +1,8 @@
 /**
  * Your notes on opponents, kept in this browser. Opponents come from the same
- * pool every event, so a note on someone is there the next time you meet them.
- * Each of your players keeps their own notes.
+ * pool every event, so a note on someone is there the next time you meet them
+ * in the same career. Notes belong to one career: starting a new career (after
+ * going broke) starts with none.
  */
 const KEY = "mcsop.notes.v1";
 
@@ -34,14 +35,17 @@ export function saveNote(profileId: string, playerId: number, text: string): voi
   }
 }
 
-/** Opponents you've written notes on (their pool ids). */
-export function notedPlayers(profileId: string): Set<number> {
-  return new Set(Object.keys(load()[profileId] ?? {}).map(Number));
+/** Your notes in this career, by opponent pool id. */
+export function notesFor(careerKey: string): Map<number, string> {
+  return new Map(Object.entries(load()[careerKey] ?? {}).map(([id, text]) => [Number(id), text]));
 }
+
+/** Notes belong to one career: a player's key plus when that career started, so a new career starts with none. */
+export const careerNotesKey = (profileId: string, careerStartedAt: number | undefined) => `${profileId}:${careerStartedAt ?? 0}`;
 
 export function deleteNotes(profileId: string): void {
   const all = load();
-  delete all[profileId];
+  for (const key of Object.keys(all)) if (key === profileId || key.startsWith(`${profileId}:`)) delete all[key];
   try {
     localStorage.setItem(KEY, JSON.stringify(all));
   } catch {

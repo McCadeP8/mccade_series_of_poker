@@ -24,6 +24,7 @@ const DEEP = Number(process.argv[3] ?? 1500);
 const BUBBLE: TournamentInfo = { playersLeft: 46, placesPaid: 45, averageStack: 300, myRank: 20, nextPayJump: 0, chipsInPlay: 46 * 300, level: 8 };
 
 const SKILL_OF: Record<MeasureName, SkillName> = {
+  equity: "accuracy",
   winRate: "accuracy",
   accuracy: "accuracy",
   tilt: "tilt",

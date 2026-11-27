@@ -19,6 +19,51 @@
  *   the share that are all-in.
  */
 import type { HandLog } from "../engine/handLog";
+import { cardFromString, createDeck, type Card } from "../engine/cards";
+import { rankHand } from "../engine/handRank";
+import { createRng } from "../engine/rng";
+
+const cardKey = (c: Card) => `${c.rank}${c.suit}`;
+
+/**
+ * Your chance of winning against the hands the others actually held (everything
+ * still to come drawn at random, ties shared): the hindsight judge of a call.
+ */
+export function equityVsKnown(hole: readonly Card[], others: readonly (readonly Card[])[], board: readonly Card[], trials: number, rng: () => number): number {
+  if (!others.length) return 1;
+  const seen = new Set([...hole, ...others.flat(), ...board].map(cardKey));
+  const deck = createDeck().filter((c) => !seen.has(cardKey(c)));
+  const need = 5 - board.length;
+  if (need === 0) trials = 1;
+  let total = 0;
+  for (let t = 0; t < trials; t++) {
+    for (let i = 0; i < need; i++) {
+      const j = i + Math.floor(rng() * (deck.length - i));
+      const tmp = deck[i]!;
+      deck[i] = deck[j]!;
+      deck[j] = tmp;
+    }
+    const full = [...board, ...deck.slice(0, need)];
+    const mine = rankHand([...hole, ...full]).score;
+    let best = true;
+    let ties = 1;
+    for (const h of others) {
+      const theirs = rankHand([...h, ...full]).score;
+      if (theirs > mine) {
+        best = false;
+        break;
+      }
+      if (theirs === mine) ties++;
+    }
+    if (best) total += 1 / ties;
+  }
+  return total / trials;
+}
+
+const BOARD_AT = { preflop: 0, flop: 3, turn: 4, river: 5 } as const;
+/** Close calls (chance within this of the pot odds) are left out: either answer can be right. */
+const CLOSE = 0.08;
+const TRIALS = 120;
 
 export interface Count {
   taken: number;
@@ -34,6 +79,8 @@ export interface Sum {
 }
 
 export interface MeasureCounts {
+  /** Facing a bet: decisions where your chance against the hands actually held clearly beat the price, or clearly didn't, and you got it right. */
+  equity: Count;
   /** Your result each hand in big blinds: the win rate. */
   winBb: Sum;
   accuracy: Count;
@@ -49,6 +96,7 @@ export interface MeasureCounts {
 }
 
 export const emptyMeasures = (): MeasureCounts => ({
+  equity: count(),
   winBb: { n: 0, sum: 0, sumSq: 0 },
   accuracy: count(),
   tiltAfter: count(),
@@ -88,6 +136,13 @@ export function moneyPressure(playersLeft: number, placesPaid: number): number {
   return Math.max(0, Math.min(1, 1 - away / Math.max(3, placesPaid * 0.3)));
 }
 
+/** A stable seed from a hand id, so the same hand always gets the same runouts. */
+function hashOf(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+
 const NEAR = 0.5;
 const NO_PAIR = 0.12;
 const PAIR = 0.2;
@@ -110,6 +165,27 @@ export function measureHands(obs: readonly Observation[]): MeasureCounts {
     const vpip = pre.some((a) => a.action === "call" || a.action === "raise" || a.action === "bet");
     const bb = log.hand.bigBlind;
     const near = pressure >= NEAR;
+    // Accuracy against the cards: every time you faced a bet, with everyone's cards known from the log.
+    const facing = mine.filter((a) => a.toCall > 0 && (a.action === "fold" || a.action === "call" || a.action === "raise"));
+    if (facing.length && me.holeCards) {
+      const rng = createRng(hashOf(log.hand.handId));
+      const hole = me.holeCards.split(" ").map(cardFromString);
+      const fullBoard = log.hand.board ? log.hand.board.split(" ").map(cardFromString) : [];
+      for (const a of facing) {
+        // Who was still in when you decided.
+        const folded = new Set(log.actions.filter((x) => x.actionIndex < a.actionIndex && x.action === "fold").map((x) => x.seat));
+        const others = log.players.filter((p) => p.seat !== seat && !folded.has(p.seat) && p.holeCards).map((p) => p.holeCards.split(" ").map(cardFromString));
+        if (!others.length) continue;
+        const board = fullBoard.slice(0, BOARD_AT[a.street]);
+        if (board.length < BOARD_AT[a.street]) continue;
+        const chance = equityVsKnown(hole, others, board, TRIALS, rng);
+        const price = a.potOdds;
+        if (Math.abs(chance - price) < CLOSE) continue;
+        m.equity.chances++;
+        if ((a.action !== "fold") === chance > price) m.equity.taken++;
+      }
+    }
+
     // Win rate: this hand's result in its big blinds (capped at 100 either way, so one cooler doesn't swamp it).
     const net = Math.max(-100, Math.min(100, me.net / bb));
     m.winBb.n++;
@@ -181,9 +257,10 @@ export function measureHands(obs: readonly Observation[]): MeasureCounts {
 }
 
 /** How each measure becomes one number from its counts (rates, or a ratio or difference of two rates). */
-export type MeasureName = "winRate" | "accuracy" | "tilt" | "adaptability" | "bubbleTightness" | "icmAwareness" | "shovePoint";
+export type MeasureName = "equity" | "winRate" | "accuracy" | "tilt" | "adaptability" | "bubbleTightness" | "icmAwareness" | "shovePoint";
 type CountKey = Exclude<keyof MeasureCounts, "winBb">;
 export const MEASURES: Record<MeasureName, { kind: "mean" } | { kind: "rate"; of: CountKey } | { kind: "ratio" | "diff"; num: CountKey; den: CountKey }> = {
+  equity: { kind: "rate", of: "equity" },
   winRate: { kind: "mean" },
   accuracy: { kind: "rate", of: "accuracy" },
   tilt: { kind: "ratio", num: "tiltAfter", den: "tiltBase" },
