@@ -4,8 +4,34 @@
  * correlation between skill and measure over every bot: how much the measure tells (near 0: little).
  * Do not edit by hand: run the script again.
  */
-export const CORRELATION: Record<string, number> = {"winRate":0.149,"accuracy":0.105,"tilt":0.082,"adaptability":0.109,"bubbleTightness":-0.496,"icmAwareness":-0.332,"shovePoint":0.883};
+export const CORRELATION: Record<string, number> = {"equity":0.344,"winRate":0.149,"accuracy":0.105,"tilt":0.082,"adaptability":0.109,"bubbleTightness":-0.496,"icmAwareness":-0.332,"shovePoint":0.883};
 export const HISTORY_CALIBRATION: Record<string, { skill: number[]; stat: number[] }> = {
+ "equity": {
+  "skill": [
+   5,
+   15,
+   25,
+   35,
+   45,
+   55,
+   65,
+   75,
+   85,
+   95
+  ],
+  "stat": [
+   0.7655,
+   0.78493,
+   0.79973,
+   0.79974,
+   0.80247,
+   0.80543,
+   0.8171,
+   0.8209,
+   0.82091,
+   0.82092
+  ]
+ },
  "winRate": {
   "skill": [
    5,
