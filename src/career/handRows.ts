@@ -10,6 +10,7 @@ import type { HandResult } from "../engine/pots";
 import { describeHand, type HandRank } from "../engine/handRank";
 import { positionNames } from "../engine/handLog";
 import { cardToString } from "../engine/cards";
+import type { HandLog } from "../engine/handLog";
 import { emptyCell, handClass, type HandCell, type HandGrid } from "./analytics";
 
 export interface HandRow {
@@ -52,6 +53,8 @@ export interface HandRow {
   readonly pot: number;
   /** Who won the pot you lost (their name and cards), for bad beats. */
   readonly beatBy: string | null;
+  /** The whole hand (every player's cards, the board, each action), for the hand history viewer. */
+  readonly log?: HandLog;
 }
 
 export const netChips = (r: HandRow) => r.endStack - r.startStack;
@@ -71,6 +74,7 @@ export interface RowContext {
   readonly icm: number | null;
   /** Names by hand seat, for "beaten by". */
   readonly names: readonly string[];
+  readonly log?: HandLog;
 }
 
 /** The record of one finished hand, from your seat. */
@@ -111,6 +115,7 @@ export function handRow(hand: Hand, result: HandResult, seat: number, startStack
     madeRank: rank ? [rank.category, ...rank.tiebreak] : null,
     pot,
     beatBy,
+    ...(ctx.log ? { log: ctx.log } : {}),
   };
 }
 
@@ -124,7 +129,8 @@ export function positionsFor(players: number): string[] {
 export interface RowFilter {
   /** Players dealt in, or null for any. */
   readonly players: number | null;
-  readonly position: string | null;
+  /** Positions to include; empty for any. */
+  readonly positions: readonly string[];
   /** Starting hand classes; empty for any. */
   readonly classes: readonly string[];
   /** Stack in big blinds, inclusive. */
@@ -134,13 +140,13 @@ export interface RowFilter {
   readonly playedOnly: boolean;
 }
 
-export const anyFilter = (maxBb = Infinity): RowFilter => ({ players: null, position: null, classes: [], minBb: 0, maxBb, playedOnly: false });
+export const anyFilter = (maxBb = Infinity): RowFilter => ({ players: null, positions: [], classes: [], minBb: 0, maxBb, playedOnly: false });
 
 export function filterRows(rows: readonly HandRow[], f: RowFilter): HandRow[] {
   return rows.filter(
     (r) =>
       (f.players === null || r.players === f.players) &&
-      (f.position === null || r.position === f.position) &&
+      (f.positions.length === 0 || f.positions.includes(r.position)) &&
       (f.classes.length === 0 || f.classes.includes(r.cls)) &&
       stackBb(r) >= f.minBb &&
       stackBb(r) <= f.maxBb &&

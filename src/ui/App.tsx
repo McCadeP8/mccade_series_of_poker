@@ -149,7 +149,12 @@ let chipMode = false;
 let bbMode = false;
 let currentBb = 10;
 const inBb = (amount: number, bb = currentBb) => `${Number((amount / bb).toFixed(1)).toLocaleString("en-US")} BB`;
-const chips = (amount: number) => (bbMode ? inBb(amount) : chipMode ? amount.toLocaleString("en-US") : money(amount));
+const chips = (amount: number) => (bbMode ? inBb(amount) : plain(amount));
+/**
+ * Amounts that BB Mode leaves alone: blinds and antes (a level in big blinds is always "0.5 / 1"),
+ * the structure sheet, and standings or summaries spanning many levels (one level's big blind would mislead).
+ */
+const plain = (amount: number) => (chipMode ? amount.toLocaleString("en-US") : money(amount));
 
 const CHIP_NAMES: Record<string, string> = { darkgreen: "dark green" };
 
@@ -952,6 +957,7 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
             averageStack: average,
             icm,
             names: session.seats.map((t) => session.players[t]!.name),
+            log: session.history.find((l) => l.hand.handNumber === session.handNumber),
           }),
         );
       }
@@ -1592,14 +1598,12 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
         <div className="tournament-info">
           <span className="info-main">
             {dayLabel}Level {session.levelIndex + 1} ·{" "}
-            {display.bbMode
-              ? `Blinds ${inBb(blinds.smallBlind, blinds.bigBlind)} / ${inBb(blinds.bigBlind, blinds.bigBlind)} · Ante ${inBb(blinds.ante, blinds.bigBlind)}`
-              : `Blinds ${chips(blinds.smallBlind)}/${chips(blinds.bigBlind)} · Ante ${chips(blinds.ante)}`}
+            {`Blinds ${plain(blinds.smallBlind)}/${plain(blinds.bigBlind)} · Ante ${plain(blinds.ante)}`}
             {blindsJustRose && <span className="blinds-up">Blinds up</span>}
           </span>
           <span>
             {upcoming
-              ? `Next: ${display.bbMode ? `${inBb(upcoming.smallBlind)} / ${inBb(upcoming.bigBlind)}` : `${chips(upcoming.smallBlind)}/${chips(upcoming.bigBlind)}`} ${
+              ? `Next: ${plain(upcoming.smallBlind)}/${plain(upcoming.bigBlind)} ${
                   levelLeft !== null
                     ? levelLeft > 0
                       ? `in ${formatBank(levelLeft)}`
@@ -1670,14 +1674,12 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
               {levelLeft === null ? "Final" : levelLeft > 0 ? formatBank(levelLeft) : "0:00"}
             </div>
             <div className="level-clock-blinds">
-              {display.bbMode
-                ? `${inBb(blinds.smallBlind, blinds.bigBlind)} / ${inBb(blinds.bigBlind, blinds.bigBlind)} · ante ${inBb(blinds.ante, blinds.bigBlind)}`
-                : `${chips(blinds.smallBlind)} / ${chips(blinds.bigBlind)} · ante ${chips(blinds.ante)}`}
+              {`${plain(blinds.smallBlind)} / ${plain(blinds.bigBlind)} · ante ${plain(blinds.ante)}`}
             </div>
             {upcoming && (
               <div className="level-clock-next">
                 {levelLeft === 0 ? "Up next hand: " : "Next: "}
-                {display.bbMode ? `${inBb(upcoming.smallBlind)} / ${inBb(upcoming.bigBlind)}` : `${chips(upcoming.smallBlind)} / ${chips(upcoming.bigBlind)}`}
+                {`${plain(upcoming.smallBlind)} / ${plain(upcoming.bigBlind)}`}
               </div>
             )}
             {lateRegLeft !== null && (
@@ -1986,7 +1988,7 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
             <div className="moment-title">You're Out</div>
             <p className="moment-text">
               Your {ordinal(yourEntries)} entry finished {ordinal(placeOf(session, HERO) ?? 0)}. Late registration is still open
-              {lateRegLeft !== null ? ` for ${formatBank(lateRegLeft)}` : ""}: re-enter for {units(options.buyIn ?? 1)} with a fresh {chips(tour.options.startingStack)} stack at a new seat
+              {lateRegLeft !== null ? ` for ${formatBank(lateRegLeft)}` : ""}: re-enter for {units(options.buyIn ?? 1)} with a fresh {plain(tour.options.startingStack)} stack at a new seat
               {tour.options.reEntry && Number.isFinite(tour.options.reEntry.maxReEntries)
                 ? ` (re-entry ${yourEntries} of ${tour.options.reEntry.maxReEntries} allowed)`
                 : ""}.
@@ -2047,7 +2049,7 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
               const r = s.rate(heroStats);
               return { label: s.label, title: s.name, value: r.chances ? `${((r.taken / r.chances) * 100).toFixed(2)}%` : "–" };
             }) : []}
-            amount={chips}
+            amount={plain}
             units={units}
             ordinal={ordinal}
             winningHand={tour.winningHand}
@@ -2113,7 +2115,7 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
             const seat = session.players.findIndex((_, t) => !runningOut && placeOf(session, t) === i + 1);
             return seat >= 0 ? session.players[seat]!.name : null;
           })}
-          blinds={(amount, bb) => (display.bbMode ? inBb(amount, bb) : chips(amount))}
+          blinds={(amount) => plain(amount)}
           units={units}
           ordinal={ordinal}
           onClose={() => setShowStructure(false)}
@@ -2152,7 +2154,7 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
           tables={activeTables(tour).map((x) => ({ id: x.id, players: x.chairs.filter((c) => c !== null).length, chips: x.chairs.reduce<number>((s, c) => s + (c === null ? 0 : tour.players[c]!.stack), 0) }))}
           yourTable={tableOf(tour, HERO)}
           met={met.current}
-          amount={chips}
+          amount={plain}
           canOpen={(row) => display.seeStats || (display.seeSkill && !row.isHero)}
           onOpen={(tableSeat) => setInspected(tableSeat)}
           onClose={() => setShowLeaderboard(false)}

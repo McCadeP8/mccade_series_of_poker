@@ -47,7 +47,8 @@ describe("hand rows", () => {
       row({ players: 6, position: "BTN", cls: "AKs", startStack: 5000, endStack: 2000, bigBlind: 100, played: true }),
     ];
     expect(filterRows(rows, { ...anyFilter(), players: 9 })).toHaveLength(2);
-    expect(filterRows(rows, { ...anyFilter(), position: "BTN" })).toHaveLength(2);
+    expect(filterRows(rows, { ...anyFilter(), positions: ["BTN"] })).toHaveLength(2);
+    expect(filterRows(rows, { ...anyFilter(), positions: ["BTN", "UTG"] })).toHaveLength(3);
     expect(filterRows(rows, { ...anyFilter(), classes: ["AKs"], minBb: 20, maxBb: 40 })).toEqual([rows[0]]);
     expect(filterRows(rows, { ...anyFilter(), playedOnly: true })).toHaveLength(2);
     const g = gridOf(rows);

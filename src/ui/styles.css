@@ -1354,3 +1354,26 @@ body {
 .chart-dot { stroke: #0a1022; stroke-width: 2; }
 .chart-cross { stroke: rgba(255, 255, 255, 0.35); stroke-width: 1; }
 .chart-tip { position: absolute; top: 28px; transform: translateX(-50%); pointer-events: none; display: grid; gap: 2px; padding: 6px 9px; border-radius: 8px; background: #0d1530; border: 1px solid var(--panel-edge); font-size: 12px; white-space: nowrap; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5); }
+
+/* ---- Situations: position chips, hand picker, hand list ---- */
+.sit-wide { grid-column: 1 / -1; display: grid; gap: 6px; }
+.sit-label { font-size: 12px; color: var(--muted); }
+.sit-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sit-chip { font: 700 12px system-ui, sans-serif; padding: 5px 10px; border-radius: 999px; cursor: pointer; background: rgba(255, 255, 255, 0.05); color: var(--text); border: 1px solid var(--panel-edge); display: inline-flex; gap: 6px; align-items: baseline; }
+.sit-chip small { font-weight: 400; color: var(--muted); font-size: 10px; }
+.sit-chip.on { background: #ffe08a; color: #1b1200; border-color: #ffe08a; }
+.sit-chip.on small { color: #5a4300; }
+.sit-chip-clear { background: none; color: var(--muted); }
+.sit-hand-text { font: 600 12px system-ui, sans-serif; padding: 5px 10px; border-radius: 999px; background: #0d1530; color: var(--text); border: 1px solid var(--panel-edge); width: 150px; }
+.hand-picker { display: grid; grid-template-columns: repeat(13, 1fr); gap: 2px; max-width: 520px; user-select: none; }
+.picker-cell { all: unset; box-sizing: border-box; cursor: pointer; text-align: center; font: 700 10px system-ui, sans-serif; padding: 6px 0; border-radius: 3px; background: rgba(255, 255, 255, 0.06); color: var(--muted); }
+.picker-cell.pair { background: rgba(255, 255, 255, 0.1); }
+.picker-cell.on { background: #ffe08a; color: #1b1200; }
+.picker-cell:hover { outline: 1px solid #ffe08a; }
+.hand-history-list { margin-top: 12px; }
+.hand-list { display: grid; gap: 3px; max-height: 320px; overflow-y: auto; }
+.hand-list-row { all: unset; box-sizing: border-box; cursor: pointer; display: grid; grid-template-columns: 70px 80px 1fr 70px 90px; gap: 10px; padding: 6px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.04); font-size: 13px; font-variant-numeric: tabular-nums; }
+.hand-list-row:hover { background: rgba(255, 224, 138, 0.1); }
+.hand-list-label { color: #ffe08a; font-weight: 700; }
+.highlight.clickable { cursor: pointer; }
+.highlight.clickable:hover { border-color: #ffe08a; }

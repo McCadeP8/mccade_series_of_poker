@@ -4,7 +4,7 @@
  * stats, bracelet case) and game over when the bankroll can't cover an event.
  */
 import { useEffect, useState, type CSSProperties } from "react";
-import { EventReview, Situations } from "./Situations";
+import { EventReview, HandList, Situations } from "./Situations";
 import { loadEventHands } from "../career/handStore";
 import type { HandRow } from "../career/handRows";
 import {
@@ -260,7 +260,18 @@ const METRICS: { id: GridMetric; label: string; note: string }[] = [
 ];
 
 /** The 13 × 13 starting-hand grid: A at the top left, pairs on the diagonal, suited above it, offsuit below. */
-function HandGridView({ grid, onFilterHand }: { grid: HandGrid; onFilterHand?: (cls: string) => void }) {
+function HandGridView({
+  grid,
+  onFilterHand,
+  handsOf,
+  openHand,
+}: {
+  grid: HandGrid;
+  onFilterHand?: (cls: string) => void;
+  /** The hands behind a square (when hand records exist), and opening one's history. */
+  handsOf?: (cls: string) => HandRow[];
+  openHand?: (row: HandRow) => void;
+}) {
   const [metric, setMetric] = useState<GridMetric>("net");
   const [picked, setPicked] = useState<string | null>(null);
   const total = gridTotal(grid);
@@ -366,7 +377,7 @@ function HandGridView({ grid, onFilterHand }: { grid: HandGrid; onFilterHand?: (
               </dl>
               {onFilterHand && (
                 <button className="menu-back hand-detail-filter" onClick={() => onFilterHand(picked)}>
-                  Show only {picked} →
+                  Filter everything to {picked} →
                 </button>
               )}
             </>
@@ -379,6 +390,12 @@ function HandGridView({ grid, onFilterHand }: { grid: HandGrid; onFilterHand?: (
           )}
         </div>
       </div>
+      {picked && handsOf && openHand && (
+        <div className="hand-history-list">
+          <h4 className="review-h">Your {picked} hands · click one for the full hand history</h4>
+          <HandList rows={handsOf(picked)} onOpen={openHand} />
+        </div>
+      )}
     </div>
   );
 }
@@ -562,7 +579,7 @@ export function CareerScreen({ profileId, career, name, plate, onBack }: { profi
         {handRows && handRows.length > 0 ? (
           <>
             <p className="career-note">Filter down to a situation: table size, your position, your cards, your stack in big blinds. The numbers and the grid show only the hands that match.</p>
-            <Situations key={scopeKey} rows={handRows} renderGrid={(g, onFilterHand) => <HandGridView grid={g} onFilterHand={onFilterHand} />} />
+            <Situations key={scopeKey} rows={handRows} renderGrid={(g, onFilterHand, handsOf, openHand) => <HandGridView grid={g} onFilterHand={onFilterHand} handsOf={handsOf} openHand={openHand} />} />
           </>
         ) : Object.keys(grid).length ? (
           <>

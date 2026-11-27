@@ -6,6 +6,8 @@
  */
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { classAt, GRID_RANKS, type HandGrid } from "../career/analytics";
+import { HandViewer } from "./HandViewer";
+import { createPortal } from "react-dom";
 import {
   anyFilter,
   bestHand,
@@ -66,12 +68,73 @@ function RangeSlider({ min, max, from, to, onChange }: { min: number; max: numbe
   );
 }
 
+/**
+ * Choosing starting hands on a 13 × 13 grid: click a hand to add or remove it, or press and drag
+ * across hands to paint them all the same way.
+ */
+function HandPicker({ chosen, rows, onChange }: { chosen: readonly string[]; rows: readonly HandRow[]; onChange: (classes: string[]) => void }) {
+  const drag = useRef<{ adding: boolean } | null>(null);
+  // The picks while a press-and-drag is under way: kept in a ref too, so a quick click (press and
+  // release before the screen updates) still counts.
+  const draftRef = useRef<Set<string> | null>(null);
+  const [draft, setDraftState] = useState<Set<string> | null>(null);
+  const setDraft = (d: Set<string> | null) => {
+    draftRef.current = d;
+    setDraftState(d);
+  };
+  const set = draft ?? new Set(chosen);
+  const seen = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const r of rows) m.set(r.cls, (m.get(r.cls) ?? 0) + 1);
+    return m;
+  }, [rows]);
+  const paint = (cls: string, adding: boolean) => {
+    const next = new Set(draftRef.current ?? chosen);
+    if (adding) next.add(cls);
+    else next.delete(cls);
+    setDraft(next);
+  };
+  const finish = () => {
+    if (draftRef.current) onChange([...draftRef.current]);
+    drag.current = null;
+    setDraft(null);
+  };
+  return (
+    <div className="hand-picker" onMouseLeave={finish} onMouseUp={finish}>
+      {GRID_RANKS.map((_, row) =>
+        GRID_RANKS.map((__, col) => {
+          const cls = classAt(row, col);
+          const on = set.has(cls);
+          return (
+            <button
+              key={cls}
+              className={`picker-cell${on ? " on" : ""}${row === col ? " pair" : ""}`}
+              title={`${cls}: dealt ${seen.get(cls) ?? 0} times`}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                drag.current = { adding: !on };
+                paint(cls, !on);
+              }}
+              onMouseEnter={() => drag.current && paint(cls, drag.current.adding)}
+            >
+              {cls}
+            </button>
+          );
+        }),
+      )}
+    </div>
+  );
+}
+
 function Filters({ rows, filter, setFilter, handText, setHandText }: { rows: readonly HandRow[]; filter: RowFilter; setFilter: (f: RowFilter) => void; handText: string; setHandText: (t: string) => void }) {
   const sizes = [...new Set(rows.map((r) => r.players))].sort((a, b) => a - b);
-  const positions = filter.players ? positionsFor(filter.players) : [...new Set(["UTG", "UTG+1", "UTG+2", "UTG+3", "UTG+4", "HJ", "CO", "BTN", "SB", "BB", "BTN/SB"])];
+  // At one table size, its positions in acting order; at any size, every position you've played from.
+  const ORDER = ["UTG", "UTG+1", "UTG+2", "UTG+3", "UTG+4", "UTG+5", "HJ", "CO", "BTN", "SB", "BB", "BTN/SB"];
+  const positions = filter.players ? positionsFor(filter.players) : ORDER.filter((p) => rows.some((r) => r.position === p));
   const maxBb = Math.max(10, Math.ceil(Math.max(...rows.map(stackBb), 0) / 10) * 10);
   const topBb = Number.isFinite(filter.maxBb) ? Math.min(filter.maxBb, maxBb) : maxBb;
   const group = HAND_GROUPS.find((g) => g.classes.length === filter.classes.length && g.classes.every((c) => filter.classes.includes(c)));
+  const [pickerOpen, setPickerOpen] = useState(false);
   return (
     <div className="sit-filters">
       <label>
@@ -80,9 +143,9 @@ function Filters({ rows, filter, setFilter, handText, setHandText }: { rows: rea
           value={filter.players ?? ""}
           onChange={(e) => {
             const players = e.target.value === "" ? null : Number(e.target.value);
-            // A position that doesn't exist at the new table size is dropped.
-            const position = players && filter.position && !positionsFor(players).includes(filter.position) ? null : filter.position;
-            setFilter({ ...filter, players, position });
+            // Positions that don't exist at the new table size are dropped.
+            const kept = players ? filter.positions.filter((p) => positionsFor(players).includes(p)) : filter.positions;
+            setFilter({ ...filter, players, positions: kept });
           }}
         >
           <option value="">Any</option>
@@ -93,47 +156,62 @@ function Filters({ rows, filter, setFilter, handText, setHandText }: { rows: rea
           ))}
         </select>
       </label>
-      <label>
-        <span>Position</span>
-        <select value={filter.position ?? ""} onChange={(e) => setFilter({ ...filter, position: e.target.value || null })}>
-          <option value="">Any</option>
-          {positions.map((p) => (
-            <option key={p} value={p}>
-              {p}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        <span>Starting hands</span>
-        <select
-          value={group?.id ?? (filter.classes.length ? "custom" : "")}
-          onChange={(e) => {
-            const g = HAND_GROUPS.find((x) => x.id === e.target.value);
-            setHandText("");
-            setFilter({ ...filter, classes: g ? g.classes : [] });
-          }}
-        >
-          <option value="">Any</option>
+      <div className="sit-wide">
+        <span className="sit-label">Positions {filter.positions.length ? `(${filter.positions.length} chosen)` : "(any)"}</span>
+        <div className="sit-chips" role="group" aria-label="Positions">
+          {positions.map((p) => {
+            const on = filter.positions.includes(p);
+            const n = rows.filter((r) => r.position === p && (filter.players === null || r.players === filter.players)).length;
+            return (
+              <button
+                key={p}
+                className={`sit-chip${on ? " on" : ""}`}
+                aria-pressed={on}
+                onClick={() => setFilter({ ...filter, positions: on ? filter.positions.filter((x) => x !== p) : [...filter.positions, p] })}
+                title={`${n} hands`}
+              >
+                {p}
+                <small>{n}</small>
+              </button>
+            );
+          })}
+          {filter.positions.length > 0 && (
+            <button className="sit-chip sit-chip-clear" onClick={() => setFilter({ ...filter, positions: [] })}>
+              Any
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="sit-wide">
+        <span className="sit-label">
+          Starting hands {filter.classes.length ? `(${filter.classes.length} of 169: ${group ? group.label : filter.classes.length <= 6 ? filter.classes.join(", ") : "your picks"})` : "(any)"}
+        </span>
+        <div className="sit-chips">
           {HAND_GROUPS.map((g) => (
-            <option key={g.id} value={g.id}>
+            <button key={g.id} className={`sit-chip${group?.id === g.id ? " on" : ""}`} onClick={() => (setHandText(""), setFilter({ ...filter, classes: g.classes }))}>
               {g.label}
-            </option>
+            </button>
           ))}
-          {filter.classes.length > 0 && !group && <option value="custom">{filter.classes.length <= 4 ? filter.classes.join(", ") : `${filter.classes.length} hands`}</option>}
-        </select>
-      </label>
-      <label>
-        <span>Or type hands</span>
-        <input
-          value={handText}
-          placeholder="AKs, QQ, T9o"
-          onChange={(e) => {
-            setHandText(e.target.value);
-            setFilter({ ...filter, classes: parseClasses(e.target.value) });
-          }}
-        />
-      </label>
+          <input
+            className="sit-hand-text"
+            value={handText}
+            placeholder="Type: AKs, QQ, T9o"
+            onChange={(e) => {
+              setHandText(e.target.value);
+              setFilter({ ...filter, classes: parseClasses(e.target.value) });
+            }}
+          />
+          <button className={`sit-chip${pickerOpen ? " on" : ""}`} onClick={() => setPickerOpen(!pickerOpen)}>
+            {pickerOpen ? "Hide grid" : "Pick on a grid"}
+          </button>
+          {filter.classes.length > 0 && (
+            <button className="sit-chip sit-chip-clear" onClick={() => (setHandText(""), setFilter({ ...filter, classes: [] }))}>
+              Any
+            </button>
+          )}
+        </div>
+        {pickerOpen && <HandPicker chosen={filter.classes} rows={rows} onChange={(classes) => (setHandText(""), setFilter({ ...filter, classes }))} />}
+      </div>
       <label className="sit-bb">
         <span>
           Stack: {filter.minBb} to {topBb >= maxBb ? `${maxBb}+` : topBb} big blinds
@@ -184,8 +262,15 @@ function Summary({ rows }: { rows: readonly HandRow[] }) {
 }
 
 /** Situations: filters, then the summary and the starting-hand grid for what matches. */
-export function Situations({ rows, renderGrid }: { rows: readonly HandRow[]; renderGrid: (grid: HandGrid, onFilterHand: (cls: string) => void) => ReactNode }) {
+export function Situations({
+  rows,
+  renderGrid,
+}: {
+  rows: readonly HandRow[];
+  renderGrid: (grid: HandGrid, onFilterHand: (cls: string) => void, handsOf: (cls: string) => HandRow[], openHand: (row: HandRow) => void) => ReactNode;
+}) {
   const [filter, setFilter] = useState<RowFilter>(anyFilter());
+  const [viewing, setViewing] = useState<HandRow | null>(null);
   const [handText, setHandText] = useState("");
   const matching = useMemo(() => filterRows(rows, filter), [rows, filter]);
   const grid = useMemo(() => gridOf(matching), [matching]);
@@ -196,11 +281,59 @@ export function Situations({ rows, renderGrid }: { rows: readonly HandRow[]; ren
         {count(matching.length)} of {count(rows.length)} hands match.
       </p>
       <Summary rows={matching} />
-      {renderGrid(grid, (cls) => {
-        setHandText(cls);
-        setFilter({ ...filter, classes: [cls] });
-      })}
+      {renderGrid(
+        grid,
+        (cls) => {
+          setHandText(cls);
+          setFilter({ ...filter, classes: [cls] });
+        },
+        (cls) => matching.filter((r) => r.cls === cls),
+        setViewing,
+      )}
+      {viewing && <HandHistory row={viewing} onClose={() => setViewing(null)} />}
     </>
+  );
+}
+
+/** A finished hand in full (every player's cards, the board, each action), from your records. */
+export function HandHistory({ row, onClose }: { row: HandRow; onClose: () => void }) {
+  // Drawn on the page itself: inside the menu panel (blurred backdrop) a full-screen popup would be trapped in the panel.
+  return createPortal(<HandHistoryBody row={row} onClose={onClose} />, document.body);
+}
+
+function HandHistoryBody({ row, onClose }: { row: HandRow; onClose: () => void }) {
+  if (!row.log)
+    return (
+      <div className="card-backdrop" onClick={onClose}>
+        <div className="player-card moment" onClick={(e) => e.stopPropagation()}>
+          <div className="moment-title">Hand {row.label}</div>
+          <p className="moment-text">This hand was recorded before full hand histories were kept: {row.cards}, {row.position}, {bbText(netBb(row))}.</p>
+          <button className="btn btn-call" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      </div>
+    );
+  return <HandViewer log={row.log} money={(n) => `$${Math.round(n).toLocaleString("en-US")}`} onClose={onClose} />;
+}
+
+/** The hands behind one grid square: click one for its full history. */
+export function HandList({ rows, onOpen }: { rows: readonly HandRow[]; onOpen: (row: HandRow) => void }) {
+  if (!rows.length) return <p className="career-note">No hands match.</p>;
+  return (
+    <div className="hand-list">
+      {rows.map((r, i) => (
+        <button key={`${r.label}-${i}`} className="hand-list-row" onClick={() => onOpen(r)} title="Open the hand history">
+          <span className="hand-list-label">{r.label}</span>
+          <span>{r.cards}</span>
+          <span>
+            {r.position} · {r.players}-max
+          </span>
+          <span>{Math.round(stackBb(r))} BB</span>
+          <span className={netBb(r) > 0 ? "finish-up" : netBb(r) < 0 ? "finish-down" : ""}>{netBb(r) === 0 ? "±0" : bbText(netBb(r))}</span>
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -303,9 +436,9 @@ function LineChart({ labels, series, format, ariaLabel }: { labels: readonly str
   );
 }
 
-function Highlight({ title, row, children }: { title: string; row: HandRow | null; children?: ReactNode }) {
+function Highlight({ title, row, children, onOpen }: { title: string; row: HandRow | null; children?: ReactNode; onOpen?: (row: HandRow) => void }) {
   return (
-    <div className="highlight">
+    <div className={`highlight${row && onOpen ? " clickable" : ""}`} onClick={row && onOpen ? () => onOpen(row) : undefined} title={row && onOpen ? "Open the hand history" : undefined}>
       <div className="highlight-title">{title}</div>
       {row ? (
         <>
@@ -331,34 +464,36 @@ export function EventReview({ rows }: { rows: readonly HandRow[] }) {
   const peak = rows.reduce<HandRow | null>((b, r) => (!b || r.endStack > b.endStack ? r : b), null);
   const hasIcm = rows.some((r) => r.icm !== null);
   const entries = new Set(rows.map((r) => r.entry)).size;
+  const [viewing, setViewing] = useState<HandRow | null>(null);
   return (
     <div className="review">
+      {viewing && <HandHistory row={viewing} onClose={() => setViewing(null)} />}
       <div className="highlights">
-        <Highlight title="Best hand" row={best}>
+        <Highlight onOpen={setViewing} title="Best hand" row={best}>
           {best?.made} {best && <small>{won(best) ? "won" : "lost"} {bbText(netBb(best))}</small>}
         </Highlight>
-        <Highlight title="Worst beat" row={beat}>
+        <Highlight onOpen={setViewing} title="Worst beat" row={beat}>
           {beat && (
             <>
               {beat.made}, beaten by {beat.beatBy} <small>{bbText(netBb(beat))}</small>
             </>
           )}
         </Highlight>
-        <Highlight title="Biggest pot won" row={win}>
+        <Highlight onOpen={setViewing} title="Biggest pot won" row={win}>
           {win && (
             <>
               {bbText(netBb(win))} <small>{chipsText(win.pot)} chip pot{win.made ? `, ${win.made}` : ", no showdown"}</small>
             </>
           )}
         </Highlight>
-        <Highlight title="Biggest pot lost" row={loss}>
+        <Highlight onOpen={setViewing} title="Biggest pot lost" row={loss}>
           {loss && (
             <>
               {bbText(netBb(loss))} <small>{chipsText(loss.pot)} chip pot{loss.made ? `, ${loss.made}` : ""}</small>
             </>
           )}
         </Highlight>
-        <Highlight title="Biggest stack" row={peak}>
+        <Highlight onOpen={setViewing} title="Biggest stack" row={peak}>
           {peak && (
             <>
               {chipsText(peak.endStack)} chips <small>{(peak.endStack / Math.max(1, peak.averageStack)).toFixed(1)}× the average</small>
