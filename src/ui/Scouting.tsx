@@ -6,7 +6,7 @@
 import { useMemo } from "react";
 import type { BotStats } from "../bots/skillStats";
 import type { Player } from "../players/createPlayer";
-import { poolScale, scout, TIERS } from "../career/scouting";
+import { poolScale, scout, TIERS, type History } from "../career/scouting";
 import { SKILL_GROUPS } from "./PlayerCard";
 
 const scaleCache = new WeakMap<readonly Player[], ReturnType<typeof poolScale>>();
@@ -16,8 +16,8 @@ const scaleOf = (pool: readonly Player[]) => {
   return s;
 };
 
-export function ScoutingReport({ stats, pool }: { stats: BotStats; pool: readonly Player[] | null }) {
-  const report = useMemo(() => (pool && stats.hands ? scout(stats, pool, scaleOf(pool)) : null), [stats, pool]);
+export function ScoutingReport({ stats, pool, history }: { stats: BotStats; pool: readonly Player[] | null; history?: History }) {
+  const report = useMemo(() => (pool && stats.hands ? scout(stats, pool, scaleOf(pool), 400, 7, history) : null), [stats, pool, history]);
   if (!pool) return <p className="career-note">Loading the player pool…</p>;
   if (!report) return <p className="career-note">Play some hands and your scouting report appears here.</p>;
   const { overall, animal } = report;
@@ -55,8 +55,11 @@ export function ScoutingReport({ stats, pool }: { stats: BotStats; pool: readonl
       </div>
       <p className="career-note">
         Read from {report.hands.toLocaleString("en-US")} hands. Each skill shows its likeliest value and, shaded, the range it most likely sits in (80% sure).
-        {little ? " With this few hands the ranges are wide: they narrow as you play." : ""} Skills in grey don't show in any one stat, so they're unknown: the Overall
-        assumes they could be anything a real player's are, which is why its range is wide.
+        {little ? " With this few hands the ranges are wide: they narrow as you play." : ""} Most skills come from your stats. The hidden ones come from your hand
+        histories (Accuracy from whether your calls and folds after the flop fit your hand; Tilt from how you play after a big loss; Adaptability from betting
+        weak hands into players who fold a lot; Bubble tightness, ICM awareness and Shove point from how you play near the money and when short), your buy-ins
+        against your bankroll, and your re-entry choices. Skills still grey haven't had enough chances yet: the Overall assumes they could be anything a real
+        player's are.
       </p>
       <div className="scout-groups">
         {SKILL_GROUPS.map((g) => (

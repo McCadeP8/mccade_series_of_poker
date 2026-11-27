@@ -4,7 +4,7 @@ import { recordHand, type HandGrid } from "../career/analytics";
 import { gridOf, handRow, type HandRow } from "../career/handRows";
 import { saveEventHands } from "../career/handStore";
 import { notedPlayers, noteOn, saveNote } from "./notes";
-import { cantAfford, finishEvent, payEntry, resultKey, seriesDate, type CalendarEvent } from "../career/career";
+import { cantAfford, finishEvent, payEntry, resultKey, seriesDate, type CalendarEvent, type ReEntryChoice } from "../career/career";
 import type { EventDef } from "../events/library";
 import eventsCsv from "../../data/events/events.csv?raw";
 import structuresCsv from "../../data/events/structures.csv?raw";
@@ -380,6 +380,7 @@ export interface SavedGame {
   /** Your starting hands so far (absent in saves from before analytics). */
   readonly grid?: HandGrid;
   readonly rows?: readonly HandRow[];
+  readonly reEntryChoices?: readonly ReEntryChoice[];
 }
 
 /** The saved event, if there is one this build can resume. */
@@ -922,6 +923,12 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
   const pastLog = useRef<{ hand: number; lines: LogLine[] }[]>(restore ? restore.feed.slice() : []);
   /** Your starting hands this event (all entries), for the analytics grid. */
   const handGrid = useRef<HandGrid>(restore?.grid ?? {});
+  /** Re-entry offers so far and what you did, for reading your Rebuy skill. */
+  const reEntryChoices = useRef<ReEntryChoice[]>(restore?.reEntryChoices ? restore.reEntryChoices.slice() : []);
+  const noteReEntry = (took: boolean) => {
+    const bb = currentLevel(session).bigBlind;
+    reEntryChoices.current.push({ took, buyIn: LIBRARY_EVENT?.buyIn ?? 0, freshBb: tour.options.startingStack / Math.max(1, bb), entriesUsed: yourEntries });
+  };
   /** Every hand you were dealt this event, in order (all entries). */
   const handRows = useRef<HandRow[]>(restore?.rows ? restore.rows.slice() : []);
   useEffect(() => {
@@ -967,6 +974,7 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
             icm,
             names: session.seats.map((t) => session.players[t]!.name),
             log: session.history.find((l) => l.hand.handNumber === session.handNumber),
+            paid: tour.payouts.length,
           }),
         );
       }
@@ -1198,6 +1206,8 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
           stats: entryTracker.current.stats.has(p.id) ? entryTracker.current.of(p.id) : mine.length === 1 ? stats : undefined,
           grid: rows.length ? gridOf(rows) : mine.length === 1 ? grid : undefined,
           hands: rows,
+          // The offers go with the event's last entry.
+          reEntryChoices: p === mine[mine.length - 1] ? reEntryChoices.current : undefined,
         };
       });
       const updated = updateCareer(CAREER_ID, (c) => (c.active ? finishEvent(c, { place: yourPlace, fieldSize: tour.players.length, prize, tableMax, stats, grid, hands, perEntry }) : c));
@@ -1238,6 +1248,7 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
       feed: pastLog.current,
       grid: handGrid.current,
       rows: handRows.current,
+      reEntryChoices: reEntryChoices.current,
       declinedReEntry,
     };
     return writeSave(saved).then((ok) => ok || (console.warn("Event not saved (storage full or blocked, or a newer save took its place)."), false));
@@ -2032,8 +2043,8 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
               </p>
             )}
             <div className="moment-buttons">
-              <button className="btn btn-raise" disabled={!!reEntryBlocked} onClick={() => payForEntry() === null && setTourState(reEnter(tour, HERO_PERSON))}>Re-enter now</button>
-              <button className="btn btn-call" onClick={() => setDeclinedReEntry(true)}>No thanks</button>
+              <button className="btn btn-raise" disabled={!!reEntryBlocked} onClick={() => payForEntry() === null && (noteReEntry(true), setTourState(reEnter(tour, HERO_PERSON)))}>Re-enter now</button>
+              <button className="btn btn-call" onClick={() => (noteReEntry(false), setDeclinedReEntry(true))}>No thanks</button>
             </div>
             {laterLevels.length > 0 && (
               <div className="re-enter-later">
@@ -2047,7 +2058,7 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
                 <button
                   className="btn btn-call"
                   disabled={reEntryLevel === null || !!reEntryBlocked}
-                  onClick={() => reEntryLevel !== null && payForEntry() === null && setTourState(reEnter(tour, HERO_PERSON, reEntryLevel))}
+                  onClick={() => reEntryLevel !== null && payForEntry() === null && (noteReEntry(true), setTourState(reEnter(tour, HERO_PERSON, reEntryLevel)))}
                 >
                   Book it
                 </button>

@@ -43,6 +43,18 @@ export interface EventResult {
   readonly grid?: HandGrid;
   /** Hands you were dealt; the hands themselves are stored apart (`handStore.ts`) under `resultKey`. */
   readonly handCount?: number;
+  /** Re-entry offers in this event and what you did (kept on the event's last entry), for reading your Rebuy skill. */
+  readonly reEntryChoices?: readonly ReEntryChoice[];
+}
+
+/** One re-entry offer: did you take it, and the situation (as the bots weigh it). */
+export interface ReEntryChoice {
+  readonly took: boolean;
+  readonly buyIn: number;
+  /** A fresh stack in big blinds at the time. */
+  readonly freshBb: number;
+  /** Entries already used, the busted one included. */
+  readonly entriesUsed: number;
 }
 
 /** Where an event's hands are stored. */
@@ -54,6 +66,7 @@ export const eventKey = (r: Pick<EventResult, "season" | "eventNumber">) => `${r
 
 /** One entry's ending, for `finishEvent`. */
 export interface EntryOutcome {
+  readonly reEntryChoices?: readonly ReEntryChoice[];
   readonly place: number | null;
   readonly prize: number;
   readonly stats?: BotStats;
@@ -175,6 +188,7 @@ export function finishEvent(
       ...(p.stats ? { stats: p.stats } : {}),
       ...(p.grid ? { grid: p.grid } : {}),
       ...(p.hands ? { handCount: p.hands.length } : {}),
+      ...(p.reEntryChoices?.length ? { reEntryChoices: p.reEntryChoices } : {}),
     };
   });
   return { ...career, bankroll, active: null, results: [...career.results, ...results], stats, grid };

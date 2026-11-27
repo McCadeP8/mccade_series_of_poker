@@ -3,7 +3,9 @@
  * what you've played), the career summary (bankroll graph, results, lifetime
  * stats, bracelet case) and game over when the bankroll can't cover an event.
  */
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { measureHands, moneyPressure, type Observation } from "../career/handMeasures";
+import type { History } from "../career/scouting";
 import { EventReview, HandList, Situations } from "./Situations";
 import { ScoutingReport } from "./Scouting";
 import type { Player } from "../players/createPlayer";
@@ -476,6 +478,25 @@ export function CareerScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeKey, profileId]);
   const handRows = rows?.key === scopeKey ? rows.rows : null;
+  // What your hand histories and career add to the scouting report (the skills no stat shows).
+  const history = useMemo<History>(() => {
+    const obs: Observation[] = [];
+    for (const row of handRows ?? []) {
+      const seat = row.log?.players.find((p) => p.holeCards === row.cards)?.seat;
+      if (!row.log || seat === undefined) continue;
+      obs.push({ log: row.log, seat, pressure: row.paid ? moneyPressure(row.playersLeft, row.paid) : 0 });
+    }
+    // Each event's buy-in against the bankroll just before it (re-entries left out: the event was already chosen).
+    const buyIns: { buyIn: number; bankrollBefore: number }[] = [];
+    let before = career.startBankroll;
+    for (const r of career.results) {
+      if (results.includes(r) && (r.entry === undefined || r.entry === 1)) buyIns.push({ buyIn: r.buyIn, bankrollBefore: before });
+      before = r.bankrollAfter;
+    }
+    const reEntries = results.flatMap((r) => r.reEntryChoices ?? []);
+    return { measures: obs.length ? measureHands(obs) : undefined, buyIns, reEntries };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handRows, scopeKey]);
   const stats = scope.kind === "career" ? career.stats : scope.kind === "season" ? sumStats(results.map((r) => r.stats)) : (event?.stats ?? emptyStats());
   const grid = scope.kind === "career" ? (career.grid ?? addGrids(...results.map((r) => r.grid))) : addGrids(...results.map((r) => r.grid));
   // A series on its own: its bankroll graph starts where the bankroll stood before its first event.
@@ -581,7 +602,7 @@ export function CareerScreen({
 
       <section className="career-section">
         <h3>Scouting report</h3>
-        <ScoutingReport stats={stats} pool={pool} />
+        <ScoutingReport stats={stats} pool={pool} history={history} />
       </section>
 
       <section className="career-section">

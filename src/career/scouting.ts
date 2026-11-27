@@ -24,6 +24,42 @@ import type { BotStats } from "../bots/skillStats";
 import { createRng } from "../engine/rng";
 import { STYLE_CENTRES, STYLE_SKILLS, strengthScore, type Player, type Style } from "../players/createPlayer";
 import { CALIBRATION } from "./skillCalibration";
+import { CORRELATION, HISTORY_CALIBRATION } from "./historyCalibration";
+import { MEASURES, type MeasureCounts, type MeasureName } from "./handMeasures";
+import { RE_ENTRY, reEntryChance } from "../bots/skilledBot";
+import type { ReEntryChoice } from "./career";
+
+/** What your hand histories and career add: the measures, your buy-ins against your bankroll, and your re-entry choices. */
+export interface History {
+  readonly measures?: MeasureCounts;
+  /** Each event's buy-in and your bankroll just before paying it. */
+  readonly buyIns?: readonly { buyIn: number; bankrollBefore: number }[];
+  readonly reEntries?: readonly ReEntryChoice[];
+}
+
+/** Skills read from hand histories, and the measure each comes from (Accuracy has two: the one that tells more is used). */
+const HISTORY_SKILLS: Record<MeasureName, SkillName> = {
+  winRate: "accuracy",
+  accuracy: "accuracy",
+  tilt: "tilt",
+  adaptability: "adaptability",
+  bubbleTightness: "bubbleTightness",
+  icmAwareness: "icmAwareness",
+  shovePoint: "shovePoint",
+};
+/** A measure is only used if, in the bots, it follows its skill at least this closely (rank correlation). */
+const MIN_CORRELATION = 0.2;
+/** Fewest chances behind a measure before it's used. */
+const MIN_CHANCES = 12;
+
+/** A comfortable buy-in for you: a tenth of the bankroll you had (the usual bankroll advice is a twentieth to a tenth). */
+const COMFORT_SHARE = 0.1;
+/** Your Buy-in vs bankroll skill from the bankroll you had: the bots' own formula (`comfortableBuyIn`) read backwards. */
+export function bankrollShareFor(bankroll: number): number {
+  const comfortable = Math.max(1, bankroll * COMFORT_SHARE);
+  return Math.max(1, Math.min(99, 44 - RE_ENTRY.pointsPerTenfold * Math.log10(comfortable / RE_ENTRY.comfortAtMedian)));
+}
+
 
 export interface SkillEstimate {
   /** Middle answer, 1-99. */
@@ -80,9 +116,16 @@ const normal = (rng: () => number) => Math.sqrt(-2 * Math.log(rng() || 1e-12)) *
 
 /** A stat read back to a skill through the calibration curve (straight lines between points, extended at the ends). */
 export function statToSkill(skill: SkillName, stat: number): number | null {
-  const c = CALIBRATION[skill];
-  if (!c || c.stat.length < 2) return null;
-  const { skill: xs, stat: ys } = c;
+  return readCurve(CALIBRATION[skill], stat);
+}
+
+/** Reads a value back through a curve of typical values by skill, rising or falling. */
+function readCurve(c: { skill: number[]; stat: number[] } | undefined, stat: number): number | null {
+  if (!c || c.stat.length < 2 || !Number.isFinite(stat)) return null;
+  const falling = c.stat[c.stat.length - 1]! < c.stat[0]!;
+  const xs = c.skill;
+  const ys = falling ? c.stat.map((y) => -y) : c.stat;
+  if (falling) stat = -stat;
   let i = 0;
   while (i < ys.length - 2 && stat > ys[i + 1]!) i++;
   const t = (stat - ys[i]!) / (ys[i + 1]! - ys[i]! || 1e-9);
@@ -204,7 +247,62 @@ function overallFor(strength: number, scale: { strengths: number[]; overalls: nu
   return scale.overalls[Math.min(scale.overalls.length - 1, lo)]!;
 }
 
-export function scout(stats: BotStats, pool: readonly Player[], scale = poolScale(pool), draws = 400, seed = 7): Scouting {
+/** Draws one plausible value of a hand-history measure from its counts. */
+function drawMeasure(name: MeasureName, m: MeasureCounts, rng: () => number): number {
+  const d = MEASURES[name];
+  const draw = (c: { taken: number; chances: number }) => drawRate(c.taken, c.chances, rng);
+  if (d.kind === "mean") {
+    const { n, sum, sumSq } = m.winBb;
+    if (!n) return NaN;
+    const mean = sum / n;
+    const sd = Math.sqrt(Math.max(0, sumSq / n - mean * mean));
+    return mean + (sd / Math.sqrt(n)) * normal(rng);
+  }
+  if (d.kind === "rate") return draw(m[d.of]);
+  const a = draw(m[d.num]);
+  const b = draw(m[d.den]);
+  return d.kind === "diff" ? a - b : b > 0 ? a / b : NaN;
+}
+
+/** Chances behind a measure: the smaller side. */
+function chancesOf(name: MeasureName, m: MeasureCounts): number {
+  const d = MEASURES[name];
+  if (d.kind === "mean") return m.winBb.n;
+  return d.kind === "rate" ? m[d.of].chances : Math.min(m[d.num].chances, m[d.den].chances);
+}
+
+/**
+ * Rebuy from your re-entry choices: the bots' own chance formula (`reEntryChance`), with
+ * your Bankroll share and Accuracy, scored at every Rebuy level against what you did.
+ * Returns the chance of each level 1..99 (uniform start), or null with no choices.
+ */
+function rebuyPosterior(choices: readonly ReEntryChoice[], bankrollShare: number, accuracy: number): number[] | null {
+  if (!choices.length) return null;
+  const logs = Array.from({ length: 99 }, (_, i) => {
+    const rebuy = i + 1;
+    let ll = 0;
+    for (const c of choices) {
+      const p = Math.min(0.999, Math.max(0.001, reEntryChance({ rebuy, bankrollShare, accuracy }, { buyInDollars: c.buyIn, freshBigBlinds: c.freshBb, entriesUsed: c.entriesUsed })));
+      ll += Math.log(c.took ? p : 1 - p);
+    }
+    return ll;
+  });
+  const top = Math.max(...logs);
+  const w = logs.map((l) => Math.exp(l - top));
+  const sum = w.reduce((a, b) => a + b, 0);
+  return w.map((x) => x / sum);
+}
+
+function drawFrom(weights: readonly number[], rng: () => number): number {
+  let u = rng();
+  for (let i = 0; i < weights.length; i++) {
+    u -= weights[i]!;
+    if (u <= 0) return i + 1;
+  }
+  return weights.length;
+}
+
+export function scout(stats: BotStats, pool: readonly Player[], scale = poolScale(pool), draws = 400, seed = 7, history: History = {}): Scouting {
   const rng = createRng(seed);
   const samples: Record<string, number[]> = Object.fromEntries(SKILL_NAMES.map((n) => [n, []]));
   const chances: Partial<Record<SkillName, number>> = {};
@@ -220,6 +318,35 @@ export function scout(stats: BotStats, pool: readonly Player[], scale = poolScal
       const v = drawn.chances > 0 && Number.isFinite(drawn.value) ? statToSkill(name, drawn.value) : null;
       if (v !== null) skills[name] = v;
     }
+    // The hidden skills, from your hand histories.
+    const m = history.measures;
+    if (m) {
+      for (const [measure, skill] of Object.entries(HISTORY_SKILLS) as [MeasureName, SkillName][]) {
+        const n = chancesOf(measure, m);
+        if (n < MIN_CHANCES || Math.abs(CORRELATION[measure] ?? 0) < MIN_CORRELATION) continue;
+        // Two measures for one skill: only the one that tells more.
+        const rival = (Object.entries(HISTORY_SKILLS) as [MeasureName, SkillName][]).find(([o, s]) => s === skill && o !== measure && Math.abs(CORRELATION[o] ?? 0) > Math.abs(CORRELATION[measure] ?? 0));
+        if (rival) continue;
+        const v = readCurve(HISTORY_CALIBRATION[measure], drawMeasure(measure, m, rng));
+        if (v === null) continue;
+        skills[skill] = v;
+        chances[skill] = n;
+      }
+    }
+    // Buy-in vs bankroll: from the bankroll you had at one of your events (each draw picks one).
+    if (history.buyIns?.length) {
+      const pick = history.buyIns[Math.floor(rng() * history.buyIns.length)]!;
+      skills.bankrollShare = bankrollShareFor(pick.bankrollBefore);
+      chances.bankrollShare = history.buyIns.length;
+    }
+    // Rebuy: from your re-entry choices, weighed with this draw's Bankroll share and Accuracy.
+    if (history.reEntries?.length) {
+      const post = rebuyPosterior(history.reEntries, skills.bankrollShare, skills.accuracy);
+      if (post) {
+        skills.rebuy = drawFrom(post, rng);
+        chances.rebuy = history.reEntries.length;
+      }
+    }
     for (const name of SKILL_NAMES) samples[name]!.push(skills[name]);
     overalls.push(overallFor(strengthScore(skills as Skills), scale));
   }
@@ -229,7 +356,8 @@ export function scout(stats: BotStats, pool: readonly Player[], scale = poolScal
   };
   const skills = Object.fromEntries(
     SKILL_NAMES.map((name) => {
-      const measured = chances[name] !== undefined && chances[name]! > 0 && CALIBRATION[name] !== undefined;
+      const fromHistory = (Object.values(HISTORY_SKILLS) as SkillName[]).includes(name) || name === "bankrollShare" || name === "rebuy";
+      const measured = chances[name] !== undefined && chances[name]! > 0 && (CALIBRATION[name] !== undefined || fromHistory);
       return [name, est(samples[name]!, measured, chances[name] ?? 0)];
     }),
   ) as Record<SkillName, SkillEstimate>;

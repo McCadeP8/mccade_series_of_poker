@@ -1,0 +1,213 @@
+/**
+ * Reading the skills no single stat shows from hand histories. Each measure is
+ * a count (so its uncertainty is known) taken the same way from your hands and
+ * from bots with known skills, and the bots' curves (`historyCalibration.ts`)
+ * turn your number into a skill.
+ *
+ * - Accuracy: facing a bet after the flop, how often the decision fits the hand:
+ *   carrying on with a pair or better, folding with no pair. (Hands in between
+ *   are left out: either can be right.)
+ * - Tilt: how much looser you play (VPIP) in the two hands after losing a
+ *   quarter of your stack or more, against the rest.
+ * - Adaptability: with a weak hand and the chance to bet first after the flop,
+ *   how much more often you bet into players you've seen fold a lot than into
+ *   players who don't.
+ * - Bubble tightness: VPIP near the bubble against VPIP elsewhere.
+ * - ICM awareness: how often you call bets of a third of your stack or more near
+ *   the bubble, against elsewhere.
+ * - Shove point: of your raises before the flop with 25 big blinds or fewer,
+ *   the share that are all-in.
+ */
+import type { HandLog } from "../engine/handLog";
+
+export interface Count {
+  taken: number;
+  chances: number;
+}
+const count = (): Count => ({ taken: 0, chances: 0 });
+
+/** A running total for an average with a known spread (win rate in big blinds a hand). */
+export interface Sum {
+  n: number;
+  sum: number;
+  sumSq: number;
+}
+
+export interface MeasureCounts {
+  /** Your result each hand in big blinds: the win rate. */
+  winBb: Sum;
+  accuracy: Count;
+  tiltAfter: Count;
+  tiltBase: Count;
+  adaptFoldy: Count;
+  adaptSticky: Count;
+  bubbleNear: Count;
+  bubbleAway: Count;
+  icmNear: Count;
+  icmAway: Count;
+  shove: Count;
+}
+
+export const emptyMeasures = (): MeasureCounts => ({
+  winBb: { n: 0, sum: 0, sumSq: 0 },
+  accuracy: count(),
+  tiltAfter: count(),
+  tiltBase: count(),
+  adaptFoldy: count(),
+  adaptSticky: count(),
+  bubbleNear: count(),
+  bubbleAway: count(),
+  icmNear: count(),
+  icmAway: count(),
+  shove: count(),
+});
+
+export function addMeasures(a: MeasureCounts, b: MeasureCounts): MeasureCounts {
+  const out = emptyMeasures();
+  for (const k of Object.keys(out) as (keyof MeasureCounts)[]) {
+    if (k === "winBb") out.winBb = { n: a.winBb.n + b.winBb.n, sum: a.winBb.sum + b.winBb.sum, sumSq: a.winBb.sumSq + b.winBb.sumSq };
+    else out[k] = { taken: (a[k] as Count).taken + (b[k] as Count).taken, chances: (a[k] as Count).chances + (b[k] as Count).chances };
+  }
+  return out;
+}
+
+/** One hand from one player's seat, in order. */
+export interface Observation {
+  readonly log: HandLog;
+  /** The player's seat in this hand (`HandPlayerRow.seat`). */
+  readonly seat: number;
+  /** Money pressure as the hand was dealt: 0 far from the money, up to 1 on the bubble (as the bots feel it). */
+  readonly pressure: number;
+}
+
+/** Near the money, as the bots feel it: 0 far away, rising to 1 on the bubble; 0.3 once in the money. */
+export function moneyPressure(playersLeft: number, placesPaid: number): number {
+  if (placesPaid <= 0) return 0;
+  const away = playersLeft - placesPaid;
+  if (away <= 0) return 0.3;
+  return Math.max(0, Math.min(1, 1 - away / Math.max(3, placesPaid * 0.3)));
+}
+
+const NEAR = 0.5;
+const NO_PAIR = 0.12;
+const PAIR = 0.2;
+
+/**
+ * Counts every measure over one player's hands, in the order played (tilt and
+ * adaptability depend on what came before). Opponents are told apart by name.
+ */
+export function measureHands(obs: readonly Observation[]): MeasureCounts {
+  const m = emptyMeasures();
+  /** Hands since a big loss (Infinity: none lately). */
+  let sinceLoss = Infinity;
+  /** What you've seen each opponent do facing bets after the flop. */
+  const seen = new Map<string, { faced: number; folded: number; hands: number }>();
+  for (const { log, seat, pressure } of obs) {
+    const me = log.players.find((p) => p.seat === seat);
+    if (!me) continue;
+    const mine = log.actions.filter((a) => a.seat === seat);
+    const pre = mine.filter((a) => a.street === "preflop");
+    const vpip = pre.some((a) => a.action === "call" || a.action === "raise" || a.action === "bet");
+    const bb = log.hand.bigBlind;
+    const near = pressure >= NEAR;
+    // Win rate: this hand's result in its big blinds (capped at 100 either way, so one cooler doesn't swamp it).
+    const net = Math.max(-100, Math.min(100, me.net / bb));
+    m.winBb.n++;
+    m.winBb.sum += net;
+    m.winBb.sumSq += net * net;
+
+    // Tilt: the two hands after a big loss, against the rest.
+    const t = sinceLoss <= 2 ? m.tiltAfter : m.tiltBase;
+    t.chances++;
+    if (vpip) t.taken++;
+
+    // Bubble: VPIP near the bubble against elsewhere.
+    const b = near ? m.bubbleNear : m.bubbleAway;
+    b.chances++;
+    if (vpip) b.taken++;
+
+    for (const a of mine) {
+      // ICM: facing a bet of a third of the stack or more.
+      if (a.toCall > 0 && a.stackBefore > 0 && a.toCall >= a.stackBefore / 3) {
+        const c = near ? m.icmNear : m.icmAway;
+        c.chances++;
+        if (a.action === "call" || a.action === "raise") c.taken++;
+      }
+      // Accuracy: facing a bet after the flop, the clear-cut cases.
+      if (a.street !== "preflop" && a.toCall > 0 && (a.handStrength >= PAIR || a.handStrength < NO_PAIR)) {
+        m.accuracy.chances++;
+        const goesOn = a.action !== "fold";
+        if (goesOn === a.handStrength >= PAIR) m.accuracy.taken++;
+      }
+      // Adaptability: first to bet after the flop with a weak hand, by who's still in.
+      if (a.street !== "preflop" && a.toCall === 0 && a.handStrength < NO_PAIR) {
+        const before = log.actions.filter((x) => x.actionIndex < a.actionIndex);
+        const out = new Set(before.filter((x) => x.action === "fold").map((x) => x.seat));
+        const rivals = log.players.filter((p) => p.seat !== seat && !out.has(p.seat));
+        const read = rivals.map((p) => seen.get(p.name)).filter((r): r is { faced: number; folded: number; hands: number } => !!r && r.hands >= 20 && r.faced >= 3);
+        if (read.length === rivals.length && read.length > 0) {
+          const foldy = read.reduce((s, r) => s + r.folded / r.faced, 0) / read.length >= 0.5;
+          const c = foldy ? m.adaptFoldy : m.adaptSticky;
+          c.chances++;
+          if (a.action === "bet" || a.action === "raise") c.taken++;
+        }
+      }
+    }
+
+    // Shove point: raises before the flop at 25 big blinds or fewer.
+    for (const a of pre) {
+      if ((a.action === "raise" || a.action === "bet") && a.stackBefore / bb <= 25) {
+        m.shove.chances++;
+        if (a.allIn) m.shove.taken++;
+      }
+    }
+
+    // What this hand showed about the others (for later hands).
+    for (const p of log.players) {
+      if (p.seat === seat) continue;
+      const r = seen.get(p.name) ?? { faced: 0, folded: 0, hands: 0 };
+      r.hands++;
+      for (const a of log.actions) {
+        if (a.seat !== p.seat || a.street === "preflop" || a.toCall <= 0) continue;
+        r.faced++;
+        if (a.action === "fold") r.folded++;
+      }
+      seen.set(p.name, r);
+    }
+
+    sinceLoss = me.startingStack > 0 && -me.net >= me.startingStack * 0.25 ? 1 : sinceLoss + 1;
+  }
+  return m;
+}
+
+/** How each measure becomes one number from its counts (rates, or a ratio or difference of two rates). */
+export type MeasureName = "winRate" | "accuracy" | "tilt" | "adaptability" | "bubbleTightness" | "icmAwareness" | "shovePoint";
+type CountKey = Exclude<keyof MeasureCounts, "winBb">;
+export const MEASURES: Record<MeasureName, { kind: "mean" } | { kind: "rate"; of: CountKey } | { kind: "ratio" | "diff"; num: CountKey; den: CountKey }> = {
+  winRate: { kind: "mean" },
+  accuracy: { kind: "rate", of: "accuracy" },
+  tilt: { kind: "ratio", num: "tiltAfter", den: "tiltBase" },
+  adaptability: { kind: "diff", num: "adaptFoldy", den: "adaptSticky" },
+  bubbleTightness: { kind: "ratio", num: "bubbleNear", den: "bubbleAway" },
+  icmAwareness: { kind: "ratio", num: "icmNear", den: "icmAway" },
+  shovePoint: { kind: "rate", of: "shove" },
+};
+
+const rate = (c: Count) => (c.chances ? c.taken / c.chances : NaN);
+
+/** A measure's value from counts (NaN when there's nothing to go on). */
+export function measureValue(name: MeasureName, m: MeasureCounts): number {
+  const d = MEASURES[name];
+  if (d.kind === "mean") return m.winBb.n ? m.winBb.sum / m.winBb.n : NaN;
+  if (d.kind === "rate") return rate(m[d.of]);
+  const a = rate(m[d.num]);
+  const b = rate(m[d.den]);
+  return d.kind === "diff" ? a - b : b > 0 ? a / b : NaN;
+}
+
+/** The counts that limit how sure a measure can be (the smaller side). */
+export function measureChances(name: MeasureName, m: MeasureCounts): number {
+  const d = MEASURES[name];
+  if (d.kind === "mean") return m.winBb.n;
+  return d.kind === "rate" ? m[d.of].chances : Math.min(m[d.num].chances, m[d.den].chances);
+}

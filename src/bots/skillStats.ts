@@ -9,6 +9,7 @@
 import { legalActions, potTotal, type Action, type BettingState } from "../engine/betting";
 import { actInHand, dealHand, finishHand, isHandOver, type Hand } from "../engine/hand";
 import { rankHand } from "../engine/handRank";
+import type { HandResult } from "../engine/pots";
 import { createRng } from "../engine/rng";
 import { configFromLog, type HandLog } from "../engine/handLog";
 import { botView, type OpponentRead, type Skills, type TournamentInfo } from "./botInput";
@@ -197,6 +198,8 @@ export interface SimOptions {
   readonly tilt?: boolean;
   /** Give each bot reads on the others, built from what it has seen them do (default on). */
   readonly reads?: boolean;
+  /** Called with every finished hand (for building hand logs in calibration runs). */
+  readonly onHand?: (hand: Hand, result: HandResult, handIndex: number) => void;
 }
 
 const newFlags = (): SeatFlags => ({ actedPreflop: false, vpip: false, raisedPreflop: false, facedThreeBet: false, lastPreflopRaiser: false, cBetChance: false, facedCBet: false });
@@ -329,6 +332,7 @@ export function simulateTable(bots: readonly Skills[], options: SimOptions): Bot
       hand = actInHand(hand, action);
     }
     const result = finishHand(hand);
+    options.onHand?.(hand, result, h);
     bots.forEach((_, seat) => {
       const s = stats[seat]!;
       const handNet = result.finalStacks[seat]! - stack;

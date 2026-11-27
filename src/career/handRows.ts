@@ -42,6 +42,8 @@ export interface HandRow {
   readonly averageStack: number;
   /** Your prize equity by ICM once the hand was over (dollars; projected while registration is open). */
   readonly icm: number | null;
+  /** Places paid as the hand was played (projected while registration is open); absent on older records. */
+  readonly paid?: number;
   readonly played: boolean;
   readonly raised: boolean;
   readonly showdown: boolean;
@@ -75,6 +77,7 @@ export interface RowContext {
   /** Names by hand seat, for "beaten by". */
   readonly names: readonly string[];
   readonly log?: HandLog;
+  readonly paid?: number;
 }
 
 /** The record of one finished hand, from your seat. */
@@ -116,6 +119,7 @@ export function handRow(hand: Hand, result: HandResult, seat: number, startStack
     pot,
     beatBy,
     ...(ctx.log ? { log: ctx.log } : {}),
+    ...(ctx.paid !== undefined ? { paid: ctx.paid } : {}),
   };
 }
 
