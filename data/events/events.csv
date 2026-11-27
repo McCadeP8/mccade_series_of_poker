@@ -1,7 +1,7 @@
 event,name,game,buy_in,table_max,starting_stack,prizes,expected_entries,places_paid,rebuys,days,late_reg_close_level,flights,day_start
 1,,,,,,,,,,,,,
-2,"#2 $5,000 8-Handed No-Limit Hold'em (1 Re-Entry)",NLH,5000,8,5000,2622000,570,86,1,"(10,10,F5,Winner)",12,1,26-May
-3,,,,,,,,,,,,,
+2,"$5,000 8-HANDED NO-LIMIT HOLD’EM",NLH,5000,8,5000,2622000,570,86,1,"(10,10,F5,Winner)",12,1,26-May
+3,$500 INDUSTRY EMPLOYEES,NLH,500,9,2500,375990,906,136,1,"(15,Winner)",9,1,27-May
 4,,,,,,,,,,,,,
 5,,,,,,,,,,,,,
 6,,,,,,,,,,,,,

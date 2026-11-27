@@ -33,6 +33,8 @@ export interface EventDef {
   readonly lateRegCloseLevel: number;
   readonly flights: number;
   readonly dayStart: string;
+  /** When each day starts, "11:00" (24-hour); the sheet's optional `start_time` column, else 11:00. */
+  readonly startTime: string;
   readonly levels: readonly BlindLevel[];
 }
 
@@ -86,6 +88,12 @@ const num = (s: string | undefined) => (s === undefined || s === "" ? NaN : Numb
 /** Reads both sheets. Blank event rows (just a number) are skipped. */
 export function readLibrary(eventsCsv: string, structuresCsv: string): Library {
   const problems: string[] = [];
+  // A sheet saved from Excel as plain "CSV" (Windows-1252) turns curly apostrophes into unreadable
+  // characters when read as UTF-8: they're almost always apostrophes, so they're put back as one.
+  if (eventsCsv.includes("�")) {
+    problems.push("events.csv isn't saved as UTF-8: unreadable characters were read as apostrophes (save as \"CSV UTF-8\" to avoid this)");
+    eventsCsv = eventsCsv.replace(/�/g, "’");
+  }
   const levelsByEvent = new Map<number, { level: number; level_: BlindLevel }[]>();
   for (const r of parseCsv(structuresCsv)) {
     const event = num(r.event);
@@ -153,6 +161,7 @@ export function readLibrary(eventsCsv: string, structuresCsv: string): Library {
       lateRegCloseLevel,
       flights,
       dayStart: r.day_start ?? "",
+      startTime: /^\d{1,2}:\d{2}$/.test((r.start_time ?? "").trim()) ? r.start_time!.trim() : "11:00",
       levels: levels.map((l) => l.level_),
     });
   }

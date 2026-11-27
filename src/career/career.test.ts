@@ -91,7 +91,8 @@ describe("series calendar", () => {
 
   it("reads the sheet's dates into this season", () => {
     expect(seriesDate("26-May", 0)).toBe("2026-05-26");
-    expect(seriesDate("3-Jul", 1)).toBe("2027-07-03");
+    // Later years keep the weekday: Friday July 3, 2026 is Friday July 2, 2027.
+    expect(seriesDate("3-Jul", 1)).toBe("2027-07-02");
     expect(seriesDate("", 0)).toBe("");
   });
 
@@ -120,7 +121,7 @@ describe("series calendar", () => {
     const s = buildSchedule(cal, c);
     expect(s.nextDay).toBeNull();
     const next = advanceDay(c, s, (season) => seriesDate("26-May", season));
-    expect(next).toMatchObject({ season: 1, today: "2027-05-26" });
+    expect(next).toMatchObject({ season: 1, today: "2027-05-25" });
     expect(buildSchedule(cal, next).todays[0]!.status).toBe("open");
   });
 });

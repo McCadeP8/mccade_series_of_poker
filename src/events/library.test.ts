@@ -17,7 +17,7 @@ describe("event library", () => {
   it("loads event #2 from McCade's sheets: structure, days and money", () => {
     const e = library.events.find((x) => x.number === 2)!;
     expect(e).toBeDefined();
-    expect(e.name).toContain("$5,000 8-Handed");
+    expect(e.name.toUpperCase()).toContain("$5,000 8-HANDED NO-LIMIT HOLD’EM");
     expect(e.tableMax).toBe(8);
     expect(e.levels.length).toBeGreaterThanOrEqual(6);
     expect(e.levels[0]).toEqual({ smallBlind: 10, bigBlind: 20, ante: 20, ms: 60 * 60_000 });

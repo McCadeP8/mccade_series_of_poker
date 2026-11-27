@@ -440,6 +440,31 @@ Work is committed on the `build` branch (`main` has no commits yet); steps 22b a
 - Re-entry: built November 21, 2026, at McCade's request (step 14g).
 - Keep explanations in plain language; McCade checks the maths and will push back on hand-waving.
 
+## Live series (planned November 27, 2026, at McCade's request)
+
+The series becomes a live world: every event runs on one series clock whether you play it or not.
+
+**Asked for**
+1. Events overlap (event #2 runs Days 1–4 from May 26; #3 runs May 27–28). Nobody plays two events at once.
+2. Later years keep the weekday, not the date: Tuesday May 26, 2026 becomes Tuesday May 25, 2027 (the same weekday of the same week of the series).
+3. Every entry, re-entries included, is made from the event screen. Busting takes you back to it; the tile says "1 of 2 buy-ins left" while registration is open.
+4. A series date and time in the corner, ticking second by second.
+5. No "Next day" button: all 100 events on one screen, by date.
+6. Past events: entries, prize pool, the winner (and the hand and stage it was won), your results. Events under way: players left of entries, level, average stack, places paid and the money. Events to come: projected entries, prize pool, start.
+
+**Decisions (mine; easy to change)**
+- Each day starts at 11:00 AM on the series clock unless the sheet gives a `start_time` column. Day N of an event starts on its start date + N − 1 days. Late-night days end when their levels do.
+- The clock ticks 1 second a second while you look at the schedule. Registering for an event that hasn't started (or later in one) moves the clock to the time you sit down; while you play, the series clock is your event's tournament clock. Every other event catches up to the clock in the background worker.
+- You can't register while you're still alive in another event (a stack, or a seat booked for later). Bots: an event's field is drawn from players not in any event whose days overlap it, so no bot plays two at once either.
+- An event's result reaches your career when the whole event is over (it plays on in the background after you bust), as now.
+- The sheet's text is read as Windows-1252 when it isn't valid UTF-8 (event #3's "HOLD’EM" was saved that way).
+
+**Stages (each tested and committed)**
+- A. Dates: weekday-keeping years; event timetable (day start times, spans, overlaps); sheet encoding fix.
+- B. The world (`src/series/`): each event's field (no overlaps), its tournament (you absent until you register), advancing it to a series time across its days, summaries for the tiles (live and finished), saved per event.
+- C. The schedule screen: all events by date with past, live and future tiles; the ticking clock; registering moves the clock; the world catches up in the worker with progress shown.
+- D. Playing: your event comes from the world (same field and state); busting returns you to the schedule; re-entering from the tile; results recorded when the event ends; the old in-game re-entry offer goes.
+
 ## Known gaps
 
 - **Blind structures:** don't tune the current sit-and-go levels further. Once multi-table tournaments are built, McCade will supply real WSOP structures to use instead.

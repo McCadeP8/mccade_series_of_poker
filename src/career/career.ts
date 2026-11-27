@@ -10,6 +10,7 @@
  */
 import { emptyStats, type BotStats, type Rate } from "../bots/skillStats";
 import { addGrids, type HandGrid } from "./analytics";
+import { isoDate, seasonDate } from "../series/timetable";
 import type { HandRow } from "./handRows";
 
 /** One event you played, as it ended for you. */
@@ -102,17 +103,13 @@ export interface Career {
   readonly startedAt: number;
 }
 
-const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 /** The first series' year; season 1 is the next summer, and so on. */
 export const FIRST_SERIES_YEAR = 2026;
 
-/** An event sheet date ("26-May") in a season, as "2026-05-26"; "" if unreadable. */
+/** An event sheet date ("26-May") in a season, as "2026-05-26"; "" if unreadable. Later years keep the weekday (see `seasonDate`). */
 export function seriesDate(dayStart: string, season: number): string {
-  const m = /^(\d{1,2})[-\s/]([a-z]{3})/i.exec(dayStart.trim());
-  if (!m) return "";
-  const month = MONTHS.indexOf(m[2]!.toLowerCase());
-  if (month < 0) return "";
-  return `${FIRST_SERIES_YEAR + season}-${String(month + 1).padStart(2, "0")}-${m[1]!.padStart(2, "0")}`;
+  const t = seasonDate(dayStart, season);
+  return t === null ? "" : isoDate(t);
 }
 
 /** "2026-05-26" as "Tue, May 26, 2026". */
