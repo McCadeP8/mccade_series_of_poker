@@ -8,6 +8,9 @@ import { botView } from "../bots/botInput";
 import { chooseSkilledAction } from "../bots/skilledBot";
 import { thinkTime, tempoFor } from "../bots/thinkTime";
 import type { HandLog } from "../engine/handLog";
+import { createRng } from "../engine/rng";
+import { advanceEvent } from "../series/world";
+import type { EventTimes } from "../series/timetable";
 import type { Player } from "../players/createPlayer";
 import { bankAfter, TIME_BANK_MS, TURN_DELAY_MS } from "./clock";
 import { advanceTables, handLogSink, isTournamentOver, latestEntry, organise, pendingEntryMs, playersLeft, tournamentClock, playerToAct, playOut, readyTable, tableOf, tourInfo, type Decider, type Tournament } from "./tournament";
@@ -26,7 +29,17 @@ export type Job =
   /** You're waiting to take a seat (registering late, or a re-entry booked for later): the event plays on until you're seated. */
   | { readonly kind: "wait"; readonly tour: Tournament; readonly banks: readonly number[] }
   /** You're out (or out of time): everything else is played to the end. */
-  | { readonly kind: "playOut"; readonly tour: Tournament; readonly banks: readonly number[] };
+  | { readonly kind: "playOut"; readonly tour: Tournament; readonly banks: readonly number[] }
+  /** The live series: an event plays on to a series time, day by day (`advanceEvent`). Carries its own field. */
+  | {
+      readonly kind: "series";
+      readonly tour: Tournament;
+      readonly banks: readonly number[];
+      readonly init: FieldInit;
+      readonly times: EventTimes;
+      readonly untilMs: number;
+      readonly seed: number;
+    };
 
 export interface JobResult {
   readonly tour: Tournament;
@@ -81,6 +94,20 @@ export function offscreenDecider(init: FieldInit, banks: number[], rng: () => nu
 /** Runs one job. `onProgress` hears how a play-out is going. */
 export function runJob(init: FieldInit, job: Job, rng: () => number, onProgress?: (p: Progress) => void): JobResult {
   const banks = job.banks.slice();
+  if (job.kind === "series") {
+    const logs: HandLog[] = [];
+    const before = handLogSink.current;
+    handLogSink.current = (log) => logs.push(log);
+    try {
+      const tour = advanceEvent(job.tour, job.times, job.untilMs, job.init, banks, createRng(job.seed), (t) =>
+        onProgress?.({ playersLeft: playersLeft(t), entries: t.players.length, handsDealt: t.handsDealt, clockMs: tournamentClock(t) }),
+      );
+      // Background events keep no hand logs (they'd only fill memory).
+      return { tour, banks, logs: [] };
+    } finally {
+      handLogSink.current = before;
+    }
+  }
   // Late entrants and re-entries may join during the job: each new entry starts with a full bank.
   while (banks.length < job.tour.players.length + job.tour.arrivals.length) banks.push(TIME_BANK_MS);
   const decide = offscreenDecider(init, banks, rng);

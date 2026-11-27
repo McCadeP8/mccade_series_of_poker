@@ -56,6 +56,7 @@ export class TourRunner {
   }
 
   private runHere(job: Job, onProgress?: (p: Progress) => void): JobResult {
+    if (job.kind === "series") return runJob(job.init, job, this.rng, onProgress);
     if (!this.init) throw new Error("No field set");
     return runJob(this.init, job, this.rng, onProgress);
   }

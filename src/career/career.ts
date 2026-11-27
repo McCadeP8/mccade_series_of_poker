@@ -75,7 +75,7 @@ export interface EntryOutcome {
   readonly hands?: readonly HandRow[];
 }
 
-/** The event you're in now: paid for, not yet over. */
+/** An event you've paid into whose result isn't in yet (you may be playing it, or out and waiting for it to end). */
 export interface ActiveEvent {
   readonly eventNumber: number;
   readonly eventName: string;
@@ -93,7 +93,10 @@ export interface Career {
   /** The series day you're on, "2026-05-26"; empty until the calendar sets it. */
   readonly today: string;
   readonly results: readonly EventResult[];
-  readonly active: ActiveEvent | null;
+  /** Events paid into whose results aren't in yet (in the live series you can be out of one and playing another). */
+  readonly pending?: readonly ActiveEvent[];
+  /** Older careers: the one event in progress (read through `pendingOf`). */
+  readonly active?: ActiveEvent | null;
   /** Your stats over every hand you've played in the career. */
   readonly stats: BotStats;
   /** Every starting hand over the career. */
@@ -121,8 +124,13 @@ export function dateText(iso: string, withYear = true): string {
 }
 
 export function newCareer(bankroll: number, today = "", restarts = 0): Career {
-  return { startBankroll: bankroll, bankroll, season: 0, today, results: [], active: null, stats: emptyStats(), restarts, startedAt: Date.now() };
+  return { startBankroll: bankroll, bankroll, season: 0, today, results: [], pending: [], stats: emptyStats(), restarts, startedAt: Date.now() };
 }
+
+/** Events paid into whose results aren't in yet. */
+export const pendingOf = (c: Career): readonly ActiveEvent[] => c.pending ?? (c.active ? [c.active] : []);
+/** The pending event with this number, if any. */
+export const pendingEvent = (c: Career, number: number) => pendingOf(c).find((a) => a.eventNumber === number) ?? null;
 
 /** Why you can't buy in, in plain words, or null if you can. */
 export function cantAfford(career: Career, buyIn: number): string | null {
@@ -134,11 +142,12 @@ export function cantAfford(career: Career, buyIn: number): string | null {
 export function payEntry(career: Career, event: { number: number; name: string; buyIn: number; date: string }, now = Date.now()): Career {
   const reason = cantAfford(career, event.buyIn);
   if (reason) throw new Error(reason);
-  const active =
-    career.active && career.active.eventNumber === event.number
-      ? { ...career.active, entries: career.active.entries + 1 }
-      : { eventNumber: event.number, eventName: event.name, date: event.date, buyIn: event.buyIn, entries: 1, startedAt: now };
-  return { ...career, bankroll: career.bankroll - event.buyIn, active };
+  const list = pendingOf(career);
+  const open = list.find((a) => a.eventNumber === event.number);
+  const pending = open
+    ? list.map((a) => (a === open ? { ...a, entries: a.entries + 1 } : a))
+    : [...list, { eventNumber: event.number, eventName: event.name, date: event.date, buyIn: event.buyIn, entries: 1, startedAt: now }];
+  return { ...career, bankroll: career.bankroll - event.buyIn, pending, active: undefined };
 }
 
 /**
@@ -149,10 +158,11 @@ export function payEntry(career: Career, event: { number: number; name: string; 
  */
 export function finishEvent(
   career: Career,
-  outcome: { place: number | null; fieldSize: number; prize: number; tableMax: number; stats?: BotStats; grid?: HandGrid; hands?: readonly HandRow[]; perEntry?: readonly EntryOutcome[] },
+  outcome: { eventNumber?: number; place: number | null; fieldSize: number; prize: number; tableMax: number; stats?: BotStats; grid?: HandGrid; hands?: readonly HandRow[]; perEntry?: readonly EntryOutcome[] },
   now = Date.now(),
 ): Career {
-  const a = career.active;
+  const list = pendingOf(career);
+  const a = outcome.eventNumber === undefined ? list[0] : list.find((x) => x.eventNumber === outcome.eventNumber);
   if (!a) return career;
   const parts: EntryOutcome[] = outcome.perEntry?.length ? [...outcome.perEntry] : [{ place: outcome.place, prize: outcome.prize, stats: outcome.stats, grid: outcome.grid, hands: outcome.hands }];
   const split = parts.length > 1 || !!outcome.perEntry?.length;
@@ -188,7 +198,7 @@ export function finishEvent(
       ...(p.reEntryChoices?.length ? { reEntryChoices: p.reEntryChoices } : {}),
     };
   });
-  return { ...career, bankroll, active: null, results: [...career.results, ...results], stats, grid };
+  return { ...career, bankroll, pending: list.filter((x) => x !== a), active: undefined, results: [...career.results, ...results], stats, grid };
 }
 
 export interface CareerSummary {
@@ -253,7 +263,7 @@ export function addStats(total: BotStats, more: BotStats): BotStats {
 
 /** Broke: no event left that the bankroll covers (and no event in progress). */
 export function isBusto(career: Career, buyIns: readonly number[]): boolean {
-  if (career.active) return false;
+  if (pendingOf(career).length) return false;
   const cheapest = Math.min(...buyIns);
   return Number.isFinite(cheapest) && career.bankroll < cheapest;
 }
@@ -307,7 +317,7 @@ export function buildSchedule(events: readonly CalendarEvent[], career: Career):
   const today = career.today && career.today.startsWith(String(FIRST_SERIES_YEAR + career.season)) ? career.today : (dated[0]?.date ?? "");
   const played = career.results.filter((r) => r.season === career.season);
   const slot = ({ event, date }: { event: CalendarEvent; date: string }): Slot => {
-    if (career.active?.eventNumber === event.number) return { event, date, status: "playing", reason: "You have a seat in this event" };
+    if (pendingEvent(career, event.number)) return { event, date, status: "playing", reason: "You have a seat in this event" };
     if (played.some((r) => r.eventNumber === event.number)) return { event, date, status: "played", reason: "Already played this series" };
     if (date < today) return { event, date, status: "missed", reason: "Started on an earlier day" };
     if (!event.playable) return { event, date, status: "unplayable", reason: "Coming soon: this game isn't in the library yet" };

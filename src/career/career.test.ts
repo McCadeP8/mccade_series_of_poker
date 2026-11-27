@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { emptyStats } from "../bots/skillStats";
-import { addStats, advanceDay, bankrollHistory, buildSchedule, cantAfford, finishEvent, isBusto, newCareer, payEntry, seriesDate, summarize } from "./career";
+import { pendingOf, addStats, advanceDay, bankrollHistory, buildSchedule, cantAfford, finishEvent, isBusto, newCareer, payEntry, seriesDate, summarize } from "./career";
 
 const ev = (number: number, buyIn: number) => ({ number, name: `#${number}`, buyIn, date: "2026-05-26" });
 const out = (place: number | null, prize: number) => ({ place, prize, fieldSize: 500, tableMax: 9 });
@@ -10,10 +10,10 @@ describe("career money", () => {
     let c = newCareer(25_000);
     c = payEntry(c, ev(2, 5_000), 1);
     expect(c.bankroll).toBe(20_000);
-    expect(c.active?.entries).toBe(1);
+    expect(pendingOf(c)[0]?.entries).toBe(1);
     c = finishEvent(c, out(30, 41_200), 2);
     expect(c.bankroll).toBe(61_200);
-    expect(c.active).toBeNull();
+    expect(pendingOf(c)).toHaveLength(0);
     expect(c.results[0]).toMatchObject({ cost: 5_000, prize: 41_200, place: 30, bankrollAfter: 61_200, finalTable: false, bracelet: false });
   });
 

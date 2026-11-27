@@ -22,9 +22,9 @@ ctx.onmessage = (e: MessageEvent) => {
     return;
   }
   try {
-    if (!init) throw new Error("The worker has no field yet");
+    if (!init && msg.job.kind !== "series") throw new Error("The worker has no field yet");
     let last = 0;
-    const result = runJob(init, msg.job, rng, (progress) => {
+    const result = runJob(init ?? { heroId: 0, field: [] }, msg.job, rng, (progress) => {
       const now = Date.now();
       if (now - last < PROGRESS_EVERY_MS) return;
       last = now;

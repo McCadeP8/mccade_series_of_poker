@@ -8,10 +8,12 @@ import { PLAYABLE_GAMES } from "../events/library";
 import { levelLengthMs, levelStartMs } from "../game/session";
 import type { SavedGame } from "./App";
 import type { Player } from "../players/createPlayer";
-import { finishEvent, isBusto, newCareer, type CalendarEvent, type Career } from "../career/career";
-import { CareerScreen, GameOver, Schedule } from "./Career";
+import { finishEvent, isBusto, pendingOf, newCareer, type CalendarEvent, type Career } from "../career/career";
+import { CareerScreen, GameOver } from "./Career";
+import { SeriesScreen, type WorldStart } from "./Series";
+import { careerNotesKey } from "./notes";
 import { clearProfileHands } from "../career/handStore";
-import { addProfile, BANKROLLS, careerOf, DEFAULT_BANKROLL, deleteProfile, updateCareer, fullName, lastProfileId, loadProfiles, NATIONALITIES, nationalityCode, plateStyle, rememberLast, type Profile } from "./profiles";
+import { addProfile, BANKROLLS, careerOf, DEFAULT_BANKROLL, deleteProfile, profileById, updateCareer, fullName, lastProfileId, loadProfiles, NATIONALITIES, nationalityCode, plateStyle, rememberLast, type Profile } from "./profiles";
 
 type Screen = "title" | "profiles" | "create" | "events" | "entry" | "career";
 
@@ -161,7 +163,10 @@ export function Menu({
   onContinue,
   initialScreen = "title",
   pool,
+  onPlay,
 }: {
+  /** Registering from the live series: sit down at the table the world has ready. */
+  onPlay?: (profile: Profile, start: WorldStart) => void;
   /** The player pool (for your scouting report); null while it loads. */
   pool?: readonly Player[] | null;
   /** Back from an event: open on the schedule (for the last player) rather than the title. */
@@ -190,20 +195,21 @@ export function Menu({
   }, [screen]);
 
   /** Saves a change to the chosen player's career and shows it. */
-  const changeCareer = (change: (c: Career) => Career) => {
-    if (!chosen) return;
+  const changeCareer = (change: (c: Career) => Career): Career | null => {
+    if (!chosen) return null;
     const updated = updateCareer(chosen.id, change);
     if (updated) {
       setChosen(updated);
       setProfiles(loadProfiles());
     }
+    return updated?.career ?? null;
   };
 
   const pick = (picked: Profile) => {
     let p = picked;
-    // An event marked in progress with no saved seat to go back to (the save was replaced) is over: no prize.
-    if (p.career?.active && saved?.profile.id !== p.id) {
-      p = updateCareer(p.id, (c) => finishEvent(c, { place: null, fieldSize: 0, prize: 0, tableMax: 9 })) ?? p;
+    // The career is saved the first time it's used, so its start (which keys the series and notes) stays put.
+    if (!p.career) {
+      p = updateCareer(p.id, (c) => c) ?? p;
       setProfiles(loadProfiles());
     }
     setChosen(p);
@@ -285,7 +291,7 @@ export function Menu({
       )}
 
       {screen === "events" && chosen && (
-        <div className="menu-panel menu-fade">
+        <div className="menu-panel menu-panel-wide menu-fade">
           <Logo small />
           <div className="menu-playing-as">
             Playing as <PlatePreview name={fullName(chosen)} country={chosen.country} primary={chosen.primary} secondary={chosen.secondary} />
@@ -296,7 +302,7 @@ export function Menu({
           {(() => {
             const career = careerOf(chosen);
             const buyIns = calendar.filter((c) => c.playable).map((c) => c.buyIn);
-            if (isBusto(career, buyIns))
+            if (isBusto(career, buyIns) && !(saved && saved.profile.id === chosen.id))
               return (
                 <GameOver
                   career={career}
@@ -308,19 +314,21 @@ export function Menu({
                   onCareer={() => setScreen("career")}
                 />
               );
+            if (!pool) return <div className="sched-loading">Loading the players…</div>;
             return (
-              <Schedule
+              <SeriesScreen
+                careerKey={careerNotesKey(chosen.id, career.startedAt)}
+                careerSeed={career.startedAt >>> 0}
+                heroName={fullName(chosen)}
                 career={career}
+                events={events}
                 calendar={calendar}
+                pool={pool}
+                alive={saved && saved.profile.id === chosen.id ? { eventNumber: saved.eventNumber, eventName: saved.eventName } : null}
+                onPlay={(start) => onPlay?.(profileById(chosen.id) ?? chosen, start)}
+                onContinue={() => saved && onContinue?.(saved)}
                 onCareer={() => setScreen("career")}
-                onResume={saved && onContinue && saved.profile.id === chosen.id ? () => onContinue(saved) : undefined}
-                onNextDay={(next) => changeCareer(() => next)}
-                onEnter={(n) => {
-                  const e = events.find((x) => x.number === n);
-                  if (!e) return;
-                  setEntering(e);
-                  setScreen("entry");
-                }}
+                changeCareer={changeCareer}
               />
             );
           })()}

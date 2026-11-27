@@ -4,8 +4,11 @@ import { recordHand, type HandGrid } from "../career/analytics";
 import { gridOf, handRow, type HandRow } from "../career/handRows";
 import { saveEventHands } from "../career/handStore";
 import { careerNotesKey, notesFor, noteOn, saveNote } from "./notes";
+import type { WorldStart } from "./Series";
+import { loadWorld, saveWorld, settle } from "../series/store";
+import { seriesTimeOf, timesOf } from "../series/world";
 import { createPortal } from "react-dom";
-import { cantAfford, finishEvent, payEntry, resultKey, seriesDate, type CalendarEvent, type ReEntryChoice } from "../career/career";
+import { cantAfford, finishEvent, payEntry, pendingEvent, pendingOf, resultKey, seriesDate, type CalendarEvent, type ReEntryChoice } from "../career/career";
 import type { EventDef } from "../events/library";
 import eventsCsv from "../../data/events/events.csv?raw";
 import structuresCsv from "../../data/events/structures.csv?raw";
@@ -640,6 +643,8 @@ export function App() {
   const [resume, setResume] = useState<SavedGame | null>(null);
   /** The saved event offered on the title screen (read again each time the menu opens). */
   const [saved, setSaved] = useState<SavedGame | null>(null);
+  /** Registering from the live series: the table the world has ready. */
+  const [worldStart, setWorldStart] = useState<WorldStart | null>(null);
   /** Where the menu opens: the title, or the schedule when you come back from an event. */
   const [menuAt, setMenuAt] = useState<"title" | "events">("title");
   useEffect(() => {
@@ -661,17 +666,25 @@ export function App() {
         initialScreen={menuAt}
         pool={pool}
         saved={saved}
+        onPlay={(profile, start) => {
+          chooseHero(profile, start.event, 0);
+          setWorldStart(start);
+          setResume(null);
+          setPlaying(Date.now());
+        }}
         onContinue={(saved) => {
           chooseHero(saved.profile, LIBRARY.events.find((e) => e.number === saved.eventNumber) ?? null, saved.entryMs);
           QUALITY = saved.quality;
+          setWorldStart(null);
           setResume(saved);
           setPlaying(Date.now());
         }}
         onStart={(profile, event, entryMs) => {
           // A new event replaces any saved one: that seat is given up (its buy-in is not refunded).
           const owner = saved ? profileById(saved.profile.id) : null;
-          if (owner?.career?.active) {
-            const left = owner.career.active;
+          const leftOpen = owner?.career ? pendingOf(owner.career)[0] : undefined;
+          if (owner && leftOpen) {
+            const left = leftOpen;
             const what = `${left.eventName.replace(/\s*\(.*\)$/, "")}`;
             if (!window.confirm(`${fullName(owner)} still has a seat in ${what}. Starting a new event gives that seat up, and its buy-in is not refunded. Go ahead?`)) return;
             updateCareer(owner.id, (c) => finishEvent(c, { place: null, fieldSize: 0, prize: 0, tableMax: 9 }));
@@ -692,10 +705,34 @@ export function App() {
     );
   if (error) return <div className="loading">Could not load the players: {error}</div>;
   if (!pool) return <div className="loading">Shuffling up and dealing…</div>;
-  return <Lobby key={playing} pool={pool} resume={resume} onQuit={() => {
-        setMenuAt(CAREER_ID ? "events" : "title");
-        setPlaying(null);
-      }} onRestart={() => setPlaying(Date.now())} />;
+  const back = () => {
+    setMenuAt(CAREER_ID ? "events" : "title");
+    setPlaying(null);
+  };
+  return (
+    <Lobby
+      key={playing}
+      pool={pool}
+      resume={resume}
+      worldStart={worldStart}
+      onQuit={back}
+      onRestart={() => setPlaying(Date.now())}
+      onLeave={
+        CAREER_ID && LIBRARY_EVENT
+          ? (save) => {
+              const event = LIBRARY_EVENT!;
+              const key = careerNotesKey(HERO_PLAYER.id, HERO_PLAYER.career?.startedAt);
+              void handBack(key, event, save).then(() => {
+                clearSave();
+                setWorldStart(null);
+                setResume(null);
+                back();
+              });
+            }
+          : undefined
+      }
+    />
+  );
 }
 
 /** A game about to start: the seed, the field and the tournament, already run on to your arrival if you register late. */
@@ -713,12 +750,66 @@ interface GameStart {
  * Sets up a new event. Registering late, the event plays on without you (in the
  * background worker) until your arrival time, then you're seated.
  */
-function Lobby({ pool, resume, onQuit, onRestart }: { pool: readonly Player[]; resume: SavedGame | null; onQuit: () => void; onRestart: () => void }) {
+/**
+ * Your table hands its event back to the live series: the tournament and banks
+ * (it plays on there), what you did so far (for re-entering and for your result),
+ * and the series clock moves to where your table got to.
+ */
+async function handBack(careerKey: string, event: EventDef, save: SavedGame): Promise<void> {
+  const world = await loadWorld(careerKey);
+  if (!world) return;
+  const times = timesOf(event, world.season);
+  const { tour, banks, ...hero } = save;
+  const tourPlayers = tour.players.filter((p) => p.person === HERO_PERSON).map((p) => ({ id: p.id, entry: p.entry }));
+  const ev = world.events[event.number] ?? { number: event.number, seed: save.seed };
+  const next = settle({ ...ev, tour, banks: banks.slice(), hero: { ...hero, tourPlayers } as Record<string, unknown>, heroAlive: false });
+  await saveWorld(careerKey, { ...world, clock: times ? Math.max(world.clock, seriesTimeOf(tour, times)) : world.clock, events: { ...world.events, [event.number]: next } });
+}
+
+function Lobby({
+  pool,
+  resume,
+  worldStart,
+  onQuit,
+  onRestart,
+  onLeave,
+}: {
+  pool: readonly Player[];
+  resume: SavedGame | null;
+  worldStart: WorldStart | null;
+  onQuit: () => void;
+  onRestart: () => void;
+  onLeave?: (save: SavedGame) => void;
+}) {
   const [start, setStart] = useState<GameStart | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [waitFor] = useState(() => HERO_ENTRY_MS);
   useEffect(() => {
     let cancelled = false;
+    // The live series: the world's tournament (you registered), its field, and your part so far.
+    if (worldStart) {
+      const { tour: t, opponents, banks } = worldStart;
+      const seed = t.options.seed;
+      const restore = worldStart.hero ? ({ ...(worldStart.hero as object), tour: t, banks } as unknown as SavedGame) : undefined;
+      const runner = tourRunner();
+      runner.setField({ heroId: HERO_PERSON, field: [null, ...opponents.map((p) => ({ skills: p.skills, tempoId: p.id }))] }, seed);
+      const seat = (tour: Tournament, after: number[], logs: readonly HandLog[]) => {
+        const hero = latestEntry(tour, HERO_PERSON);
+        const at = hero < 0 ? null : tableOf(tour, hero);
+        setStart({ seed, opponents, tour: at !== null && canDeal(tour, at) ? dealAt(tour, at) : tour, banks: after, logs, restore });
+      };
+      if (pendingEntryMs(t, HERO_PERSON) === null) {
+        seat(t, banks, []);
+        return;
+      }
+      setProgress({ playersLeft: t.players.length, entries: t.players.length, handsDealt: 0 });
+      void runner
+        .run({ kind: "wait", tour: t, banks }, (p) => !cancelled && setProgress(p))
+        .then(({ tour, banks: after, logs }) => !cancelled && seat(tour, after, logs));
+      return () => {
+        cancelled = true;
+      };
+    }
     if (resume) {
       const byId = new Map(pool.map((p) => [p.id, p]));
       const opponents = resume.opponentIds.map((id) => byId.get(id)!);
@@ -750,7 +841,7 @@ function Lobby({ pool, resume, onQuit, onRestart }: { pool: readonly Player[]; r
       cancelled = true;
     };
   }, [pool]);
-  if (start) return <Game pool={pool} start={start} onQuit={onQuit} onRestart={onRestart} />;
+  if (start) return <Game pool={pool} start={start} onQuit={onQuit} onRestart={onRestart} onLeave={onLeave} />;
   return (
     <div className="loading late-wait">
       <div className="player-card moment playing-out" role="status" aria-label="Registering late">
@@ -786,7 +877,22 @@ function WaitBar({ progress, target }: { progress: Progress | null; target: numb
   );
 }
 
-function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; start: GameStart; onQuit: () => void; onRestart: () => void }) {
+function Game({
+  pool,
+  start,
+  onQuit,
+  onRestart,
+  onLeave,
+}: {
+  pool: readonly Player[];
+  start: GameStart;
+  onQuit: () => void;
+  onRestart: () => void;
+  /** The live series: you're done at this table for now (out, out of time, or the event's over); the event goes back to the world. */
+  onLeave?: (save: SavedGame) => void;
+}) {
+  /** Playing an event of the live series: entries are made on the schedule, and the event plays on there after you leave. */
+  const inWorld = !!onLeave;
   const [seed, setSeed] = useState(start.seed);
   const [opponents, setOpponents] = useState(start.opponents);
   const opponentNames = useMemo(() => opponents.map(nameOf), [opponents]);
@@ -1028,7 +1134,7 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
   /** Your bank ran out: you sit out and are blinded down. */
   const heroTimedOut = (banks[HERO] ?? TIME_BANK_MS) <= 0 && !heroOut;
   /** Out while re-entry is open: you're offered another entry before the event plays on without you. */
-  const reEntryOffer = heroOut && !declinedReEntry && canReEnter(tour, HERO_PERSON);
+  const reEntryOffer = !inWorld && heroOut && !declinedReEntry && canReEnter(tour, HERO_PERSON);
   /** A re-entry you booked for later: when it's due. */
   const reEntryAt = heroOut ? pendingEntryMs(tour, HERO_PERSON) : null;
   /** Your event is over: you won, or you're out with no re-entry to come. */
@@ -1191,7 +1297,7 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
   // Out early, your place isn't final until late registration has closed and the rest is played out.
   const recorded = eventDone && isTournamentOver(tour) && !playingOut && yourPlace !== null && !runningOut;
   useEffect(() => {
-    if (!recorded) return;
+    if (!recorded || inWorld) return;
     if (CAREER_ID && LIBRARY_EVENT) {
       const prize = prizeFor(session, yourPlace!);
       const tableMax = tour.options.seatsPerTable;
@@ -1214,7 +1320,7 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
           reEntryChoices: p === mine[mine.length - 1] ? reEntryChoices.current : undefined,
         };
       });
-      const updated = updateCareer(CAREER_ID, (c) => (c.active ? finishEvent(c, { place: yourPlace, fieldSize: tour.players.length, prize, tableMax, stats, grid, hands, perEntry }) : c));
+      const updated = updateCareer(CAREER_ID, (c) => (pendingEvent(c, LIBRARY_EVENT!.number) ? finishEvent(c, { eventNumber: LIBRARY_EVENT!.number, place: yourPlace, fieldSize: tour.players.length, prize, tableMax, stats, grid, hands, perEntry }) : c));
       if (updated?.career) {
         // Each entry's hands are stored under its own result.
         const fresh = updated.career.results.slice(-perEntry.length);
@@ -1229,9 +1335,7 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
 
   // Save and resume (step 18): at the end of every hand, the whole event is saved, so a reload
   // (or Menu, then Continue) sits you back down here. Once your event is over the save is cleared.
-  const saveNow = () => {
-    if (SKIP_MENU || recorded) return Promise.resolve(false);
-    const saved: SavedGame = {
+  const buildSave = (): SavedGame => ({
       version: 1,
       savedAt: Date.now(),
       profile: HERO_PLAYER,
@@ -1254,7 +1358,10 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
       rows: handRows.current,
       reEntryChoices: reEntryChoices.current,
       declinedReEntry,
-    };
+    });
+  const saveNow = () => {
+    if (SKIP_MENU || recorded) return Promise.resolve(false);
+    const saved = buildSave();
     return writeSave(saved).then((ok) => ok || (console.warn("Event not saved (storage full or blocked, or a newer save took its place)."), false));
   };
   // As you sit down, then at the end of every hand.
@@ -1316,7 +1423,7 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
   // finish screen. Out of time, you sit out and fold every hand until the
   // blinds take your chips (or the others finish without you).
   useEffect(() => {
-    if (!(heroOut || heroTimedOut) || reEntryOffer || runningOut || sessionOver) return;
+    if (inWorld || !(heroOut || heroTimedOut) || reEntryOffer || runningOut || sessionOver) return;
     let cancelled = false;
     const gen = generation.current;
     const before = tour.handsDealt;
@@ -2073,7 +2180,29 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
           </div>
         </div>
       )}
-      {(sessionOver || (heroOut && !reEntryOffer)) && !runningOut && !playingOut && !finishClosed && viewing === null && (() => {
+      {inWorld && !sessionOver && (heroOut || heroTimedOut) && !runningOut && viewing === null && (
+        <div className="card-backdrop">
+          <div className="player-card moment moment-money" role="dialog" aria-label="You're out">
+            <div className="moment-title">{heroOut ? "You're Out" : "Out of Time"}</div>
+            <p className="moment-text">
+              {heroOut
+                ? `Your ${ordinal(yourEntries)} entry is out, with ${playersLeft} players left${tour.registrationOpen ? " so far" : ""}. Your place is settled once registration closes.`
+                : "Your time bank ran out: you sit out and fold until the blinds take your chips."}{" "}
+              The event plays on in the series. {tour.registrationOpen ? "While registration is open you can re-enter from the schedule." : ""} Your result goes into
+              your career when the event is over.
+            </p>
+            <div className="moment-buttons">
+              <button className="btn btn-raise" onClick={() => onLeave!(buildSave())}>
+                Back to the schedule
+              </button>
+              <button className="btn btn-call" onClick={() => setViewing(session.handNumber)}>
+                See the hand
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {(sessionOver || (!inWorld && heroOut && !reEntryOffer)) && !runningOut && !playingOut && !finishClosed && viewing === null && (() => {
         const place = placeOf(session, HERO) ?? 1;
         const heroStats = tracker.current.of(HERO_PERSON);
         return (
@@ -2104,7 +2233,7 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
             ordinal={ordinal}
             winningHand={tour.winningHand}
             onViewHand={(n) => setViewing(n)}
-            onNewGame={CAREER_ID ? onQuit : newGame}
+            onNewGame={inWorld ? () => onLeave!(buildSave()) : CAREER_ID ? onQuit : newGame}
             newGameLabel={CAREER_ID ? "Back to the schedule" : undefined}
             bankrollLine={careerLine ? `${careerLine.prize > 0 ? `+${units(careerLine.prize)}` : "No prize"} → bankroll ${units(careerLine.bankroll)}` : undefined}
             onClose={() => setFinishClosed(true)}

@@ -1,0 +1,96 @@
+/**
+ * The live series as it's kept between visits, one per career: the series
+ * clock, every event's field, and each event's state (not started, running,
+ * or over with its summary). Saved gzipped in this browser.
+ *
+ * While you're alive in an event (seated, or booked to sit down), your table's
+ * own save (`game/save.ts`) is that event's state and the world leaves it alone;
+ * when you leave it (bust, time out), it comes back here and plays on.
+ */
+import type { EventDef } from "../events/library";
+import type { Player } from "../players/createPlayer";
+import type { Tournament } from "../game/tournament";
+import { isTournamentOver } from "../game/tournament";
+import { decode, encode, gunzip, gzip } from "../game/save";
+import { finalSummary, planFields, timesOf, type FinalSummary } from "./world";
+
+/** What you did in an event so far (your trackers, hand records, feed): kept when you step away, for re-entering and for the result. */
+export type HeroEventData = Record<string, unknown>;
+
+export interface WorldEvent {
+  readonly number: number;
+  readonly seed: number;
+  /** Running (absent before the start, and once it's over). */
+  readonly tour?: Tournament;
+  readonly banks?: number[];
+  /** Once it's over. */
+  readonly final?: FinalSummary;
+  /** Your part in it, kept while you're away from the table. */
+  readonly hero?: HeroEventData;
+  /** You're seated or booked: your table drives this event. */
+  readonly heroAlive?: boolean;
+  /** Your results are in your career. */
+  readonly recorded?: boolean;
+}
+
+export interface World {
+  readonly version: 1;
+  readonly season: number;
+  /** The series clock (series time: wall-clock ms, kept as UTC). */
+  readonly clock: number;
+  /** Each playable event's field (pool ids, persons 1 and up). */
+  readonly fields: Record<number, number[]>;
+  readonly events: Record<number, WorldEvent>;
+}
+
+const keyOf = (careerKey: string) => `mcsop.world.v1.${careerKey}`;
+
+export async function loadWorld(careerKey: string): Promise<World | null> {
+  try {
+    const raw = localStorage.getItem(keyOf(careerKey));
+    return raw ? decode<World>(await gunzip(raw)) : null;
+  } catch {
+    return null;
+  }
+}
+
+let writing = 0;
+export async function saveWorld(careerKey: string, world: World): Promise<void> {
+  const mine = ++writing;
+  try {
+    const text = typeof CompressionStream === "undefined" ? encode(world) : await gzip(encode(world));
+    if (mine === writing) localStorage.setItem(keyOf(careerKey), text);
+  } catch (e) {
+    console.warn("Couldn't save the series", e);
+  }
+}
+
+export function deleteWorld(careerKey: string): void {
+  try {
+    localStorage.removeItem(keyOf(careerKey));
+  } catch {
+    /* fine */
+  }
+}
+
+/** Events the world plays: playable, with a date. */
+export const worldEvents = (events: readonly EventDef[]) => events.filter((e) => e.levels.length > 0 && e.game === "NLH");
+
+/** A new series year: fields drawn, every event waiting for its start, the clock an hour before the first. */
+export function newWorld(events: readonly EventDef[], pool: readonly Player[], season: number, careerSeed: number, seedOf: (n: number) => number): World {
+  const playable = worldEvents(events);
+  const fields = Object.fromEntries(planFields(playable, pool, season, careerSeed));
+  const starts = playable.map((e) => timesOf(e, season)?.from).filter((t): t is number => t !== undefined);
+  const clock = (starts.length ? Math.min(...starts) : Date.UTC(2026 + season, 4, 26, 11)) - 3_600_000;
+  const evs = Object.fromEntries(playable.map((e) => [e.number, { number: e.number, seed: seedOf(e.number) }]));
+  return { version: 1, season, clock, fields, events: evs };
+}
+
+/** An event whose tournament has just finished: keep its summary, drop the tournament. */
+export function settle(ev: WorldEvent): WorldEvent {
+  if (!ev.tour || !isTournamentOver(ev.tour)) return ev;
+  return { ...ev, final: finalSummary(ev.tour), tour: undefined, banks: undefined };
+}
+
+/** When the whole series is over: every event finished. */
+export const seriesOver = (w: World) => Object.values(w.events).every((e) => !!e.final);

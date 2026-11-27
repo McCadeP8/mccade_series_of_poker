@@ -18,6 +18,7 @@ import {
   dateText,
   FIRST_SERIES_YEAR,
   summarize,
+  pendingOf,
   resultKey,
   type CalendarEvent,
   type Career,
@@ -98,8 +99,8 @@ export function Schedule({
           <button
             className="btn btn-call"
             onClick={next}
-            disabled={!!career.active}
-            title={career.active ? "Finish the event you're in first (Continue from the title screen)" : undefined}
+            disabled={pendingOf(career).length > 0}
+            title={pendingOf(career).length > 0 ? "Finish the event you're in first (Continue from the title screen)" : undefined}
           >
             {s.nextDay ? `Next day: ${dateText(s.nextDay, false)} →` : `Series over: on to ${year + 1} →`}
           </button>
