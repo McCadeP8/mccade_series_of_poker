@@ -15,6 +15,8 @@ export interface Profile {
   readonly secondary: string;
   /** Money to start a career with (career mode); older profiles have none and get `bankrollOf`'s default. */
   readonly bankroll?: number;
+  /** Career mode: bankroll now, results, lifetime stats. Started on first use (`careerOf`). */
+  readonly career?: Career;
   readonly created: number;
 }
 
@@ -30,6 +32,10 @@ export const DEFAULT_BANKROLL = 50_000;
 export const bankrollOf = (p: Pick<Profile, "bankroll">) => p.bankroll ?? DEFAULT_BANKROLL;
 
 export { NATIONALITIES } from "../players/names";
+import { newCareer, type Career } from "../career/career";
+
+/** A profile's career, or a fresh one from its starting bankroll. */
+export const careerOf = (p: Profile): Career => p.career ?? newCareer(bankrollOf(p));
 import { NATIONALITIES } from "../players/names";
 
 export const nationalityCode = (country: string) => NATIONALITIES.find((n) => n.name === country)?.code;
@@ -75,6 +81,22 @@ export function addProfile(p: Omit<Profile, "id" | "created">): Profile {
   const profile: Profile = { ...p, id: `p${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`, created: Date.now() };
   save([profile, ...loadProfiles()]);
   return profile;
+}
+
+/** The saved profile with this id, as it is now (the default profile if it isn't saved). */
+export function profileById(id: string): Profile | null {
+  return loadProfiles().find((p) => p.id === id) ?? (id === DEFAULT_PROFILE.id ? DEFAULT_PROFILE : null);
+}
+
+/** Changes a profile's career and saves it; returns the updated profile. */
+export function updateCareer(id: string, change: (c: Career) => Career): Profile | null {
+  const list = loadProfiles();
+  const at = list.findIndex((p) => p.id === id);
+  if (at < 0) return null;
+  const updated = { ...list[at]!, career: change(careerOf(list[at]!)) };
+  list[at] = updated;
+  save(list);
+  return updated;
 }
 
 export function deleteProfile(id: string): void {
