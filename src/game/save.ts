@@ -97,7 +97,7 @@ const browserStore = (): SaveStore | null => {
  */
 const GZ = "gz:";
 
-async function gzip(text: string): Promise<string> {
+export async function gzip(text: string): Promise<string> {
   const stream = new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"));
   const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
   let binary = "";
@@ -105,7 +105,7 @@ async function gzip(text: string): Promise<string> {
   return GZ + btoa(binary);
 }
 
-async function gunzip(stored: string): Promise<string> {
+export async function gunzip(stored: string): Promise<string> {
   if (!stored.startsWith(GZ)) return stored;
   const binary = atob(stored.slice(GZ.length));
   const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));

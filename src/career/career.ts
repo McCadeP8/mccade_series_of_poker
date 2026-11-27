@@ -9,6 +9,8 @@
  * - Profit is total prizes minus total buy-ins; ROI is profit over buy-ins.
  */
 import { emptyStats, type BotStats, type Rate } from "../bots/skillStats";
+import { addGrids, type HandGrid } from "./analytics";
+import type { HandRow } from "./handRows";
 
 /** One event you played, as it ended for you. */
 export interface EventResult {
@@ -32,7 +34,16 @@ export interface EventResult {
   /** Bankroll once the event was over. */
   readonly bankrollAfter: number;
   readonly finishedAt: number;
+  /** Your stats in this event (every hand you were dealt, all entries). Absent on results from before analytics. */
+  readonly stats?: BotStats;
+  /** How you did with each starting hand in this event. */
+  readonly grid?: HandGrid;
+  /** Hands you were dealt; the hands themselves are stored apart (`handStore.ts`) under `resultKey`. */
+  readonly handCount?: number;
 }
+
+/** Where an event's hands are stored. */
+export const resultKey = (r: Pick<EventResult, "season" | "eventNumber" | "finishedAt">) => `${r.season}-${r.eventNumber}-${r.finishedAt}`;
 
 /** The event you're in now: paid for, not yet over. */
 export interface ActiveEvent {
@@ -55,6 +66,8 @@ export interface Career {
   readonly active: ActiveEvent | null;
   /** Your stats over every hand you've played in the career. */
   readonly stats: BotStats;
+  /** Every starting hand over the career. */
+  readonly grid?: HandGrid;
   /** Careers restarted after going broke. */
   readonly restarts: number;
   readonly startedAt: number;
@@ -108,7 +121,7 @@ export function payEntry(career: Career, event: { number: number; name: string; 
  */
 export function finishEvent(
   career: Career,
-  outcome: { place: number | null; fieldSize: number; prize: number; tableMax: number },
+  outcome: { place: number | null; fieldSize: number; prize: number; tableMax: number; stats?: BotStats; grid?: HandGrid; hands?: readonly HandRow[] },
   now = Date.now(),
 ): Career {
   const a = career.active;
@@ -130,8 +143,18 @@ export function finishEvent(
     bracelet: outcome.place === 1,
     bankrollAfter: bankroll,
     finishedAt: now,
+    ...(outcome.stats ? { stats: outcome.stats } : {}),
+    ...(outcome.grid ? { grid: outcome.grid } : {}),
+    ...(outcome.hands ? { handCount: outcome.hands.length } : {}),
   };
-  return { ...career, bankroll, active: null, results: [...career.results, result] };
+  return {
+    ...career,
+    bankroll,
+    active: null,
+    results: [...career.results, result],
+    stats: outcome.stats ? addStats(career.stats, outcome.stats) : career.stats,
+    grid: outcome.grid ? addGrids(career.grid, outcome.grid) : career.grid,
+  };
 }
 
 export interface CareerSummary {

@@ -33,6 +33,7 @@ export const bankrollOf = (p: Pick<Profile, "bankroll">) => p.bankroll ?? DEFAUL
 
 export { NATIONALITIES } from "../players/names";
 import { newCareer, type Career } from "../career/career";
+import { clearProfileHands } from "../career/handStore";
 
 /** A profile's career, or a fresh one from its starting bankroll. */
 export const careerOf = (p: Profile): Career => p.career ?? newCareer(bankrollOf(p));
@@ -100,6 +101,7 @@ export function updateCareer(id: string, change: (c: Career) => Career): Profile
 }
 
 export function deleteProfile(id: string): void {
+  clearProfileHands(id);
   save(loadProfiles().filter((p) => p.id !== id));
 }
 

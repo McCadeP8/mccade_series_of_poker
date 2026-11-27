@@ -9,6 +9,7 @@ import { levelLengthMs, levelStartMs } from "../game/session";
 import type { SavedGame } from "./App";
 import { finishEvent, isBusto, newCareer, type CalendarEvent, type Career } from "../career/career";
 import { CareerScreen, GameOver, Schedule } from "./Career";
+import { clearProfileHands } from "../career/handStore";
 import { addProfile, BANKROLLS, careerOf, DEFAULT_BANKROLL, deleteProfile, updateCareer, fullName, lastProfileId, loadProfiles, NATIONALITIES, nationalityCode, plateStyle, rememberLast, type Profile } from "./profiles";
 
 type Screen = "title" | "profiles" | "create" | "events" | "entry" | "career";
@@ -296,7 +297,10 @@ export function Menu({
                 <GameOver
                   career={career}
                   cheapest={Math.min(...buyIns)}
-                  onRestart={() => changeCareer((c) => newCareer(c.startBankroll, "", c.restarts + 1))}
+                  onRestart={() => {
+                    clearProfileHands(chosen.id);
+                    changeCareer((c) => newCareer(c.startBankroll, "", c.restarts + 1));
+                  }}
                   onCareer={() => setScreen("career")}
                 />
               );
@@ -325,7 +329,7 @@ export function Menu({
       {screen === "career" && chosen && (
         <div className="menu-panel menu-panel-wide menu-fade">
           <Logo small />
-          <CareerScreen career={careerOf(chosen)} name={fullName(chosen)} plate={plateStyle(chosen) as CSSProperties} onBack={() => setScreen("events")} />
+          <CareerScreen profileId={chosen.id} career={careerOf(chosen)} name={fullName(chosen)} plate={plateStyle(chosen) as CSSProperties} onBack={() => setScreen("events")} />
         </div>
       )}
 

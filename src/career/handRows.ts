@@ -1,0 +1,188 @@
+/**
+ * One small record per hand you're dealt, kept with each event's result. Every
+ * analytics view is built from these: filter them (table size, position,
+ * starting hand, stack depth, stage of the event) and add them up, or plot
+ * them in order for an event's review (your stack against the average,
+ * players left, your ICM value).
+ */
+import type { Hand } from "../engine/hand";
+import type { HandResult } from "../engine/pots";
+import { describeHand, type HandRank } from "../engine/handRank";
+import { positionNames } from "../engine/handLog";
+import { cardToString } from "../engine/cards";
+import { emptyCell, handClass, type HandCell, type HandGrid } from "./analytics";
+
+export interface HandRow {
+  /** The hand's label at the table, "11.4". */
+  readonly label: string;
+  /** Tournament clock when dealt, ms. */
+  readonly clockMs: number;
+  /** Level, from 1. */
+  readonly level: number;
+  /** Day, from 1. */
+  readonly day: number;
+  /** Which of your entries (1, 2 with a re-entry). */
+  readonly entry: number;
+  /** Players dealt in. */
+  readonly players: number;
+  /** Your position: "UTG", "HJ", "CO", "BTN", "SB", "BB", "BTN/SB" heads-up. */
+  readonly position: string;
+  /** Starting hand class, "AKs". */
+  readonly cls: string;
+  /** Your two cards, "Ah Kh". */
+  readonly cards: string;
+  readonly bigBlind: number;
+  /** Your stack as the hand started, chips. */
+  readonly startStack: number;
+  readonly endStack: number;
+  /** Players left in the event once the hand was over. */
+  readonly playersLeft: number;
+  /** Average stack in the event once the hand was over, chips. */
+  readonly averageStack: number;
+  /** Your prize equity by ICM once the hand was over (dollars; projected while registration is open). */
+  readonly icm: number | null;
+  readonly played: boolean;
+  readonly raised: boolean;
+  readonly showdown: boolean;
+  /** Your hand at showdown, "Full house, kings over sevens"; null without one. */
+  readonly made: string | null;
+  /** For ranking showdown hands: category then tiebreaks. */
+  readonly madeRank: readonly number[] | null;
+  /** The pot in all, chips. */
+  readonly pot: number;
+  /** Who won the pot you lost (their name and cards), for bad beats. */
+  readonly beatBy: string | null;
+}
+
+export const netChips = (r: HandRow) => r.endStack - r.startStack;
+export const netBb = (r: HandRow) => (r.endStack - r.startStack) / r.bigBlind;
+export const stackBb = (r: HandRow) => r.startStack / r.bigBlind;
+export const won = (r: HandRow) => r.endStack > r.startStack;
+
+/** Everything a row needs besides the hand itself. */
+export interface RowContext {
+  readonly label: string;
+  readonly clockMs: number;
+  readonly level: number;
+  readonly day: number;
+  readonly entry: number;
+  readonly playersLeft: number;
+  readonly averageStack: number;
+  readonly icm: number | null;
+  /** Names by hand seat, for "beaten by". */
+  readonly names: readonly string[];
+}
+
+/** The record of one finished hand, from your seat. */
+export function handRow(hand: Hand, result: HandResult, seat: number, startStack: number, endStack: number, ctx: RowContext): HandRow {
+  const b = hand.betting;
+  const pre = b.log.filter((x) => x.seat === seat && x.street === "preflop");
+  const showdown = b.status === "showdown" && !b.players[seat]!.folded;
+  const rank: HandRank | null = showdown ? (result.ranks[seat] ?? null) : null;
+  const pot = b.players.reduce((s, p) => s + p.totalCommitted, 0) + b.deadMoney;
+  let beatBy: string | null = null;
+  if (showdown && endStack < startStack) {
+    const winner = result.winnings.map((w, i) => ({ w, i })).filter((x) => x.i !== seat && x.w > 0).sort((a, c) => c.w - a.w)[0];
+    if (winner) {
+      const theirs = result.ranks[winner.i];
+      beatBy = `${ctx.names[winner.i] ?? "Opponent"} (${hand.holeCards[winner.i]!.map(cardToString).join(" ")}${theirs ? `, ${describeHand(theirs)}` : ""})`;
+    }
+  }
+  return {
+    label: ctx.label,
+    clockMs: ctx.clockMs,
+    level: ctx.level,
+    day: ctx.day,
+    entry: ctx.entry,
+    players: b.players.length,
+    position: positionNames(b.players.length, b.button)[seat] ?? "",
+    cls: handClass(hand.holeCards[seat]!),
+    cards: hand.holeCards[seat]!.map(cardToString).join(" "),
+    bigBlind: b.bigBlind,
+    startStack,
+    endStack,
+    playersLeft: ctx.playersLeft,
+    averageStack: Math.round(ctx.averageStack),
+    icm: ctx.icm === null ? null : Math.round(ctx.icm),
+    played: pre.some((x) => x.type === "call" || x.type === "raise" || x.type === "bet"),
+    raised: pre.some((x) => x.type === "raise" || x.type === "bet"),
+    showdown,
+    made: rank ? describeHand(rank) : null,
+    madeRank: rank ? [rank.category, ...rank.tiebreak] : null,
+    pot,
+    beatBy,
+  };
+}
+
+/** Positions in acting order for a table of `players`, e.g. 6: UTG, HJ, CO, BTN, SB, BB. */
+export function positionsFor(players: number): string[] {
+  const names = positionNames(players, 0);
+  // Seat 0 is the button: acting order runs from the seat after the big blind round to the blinds.
+  return [...names.slice(3), ...names.slice(0, 3)].filter(Boolean);
+}
+
+export interface RowFilter {
+  /** Players dealt in, or null for any. */
+  readonly players: number | null;
+  readonly position: string | null;
+  /** Starting hand classes; empty for any. */
+  readonly classes: readonly string[];
+  /** Stack in big blinds, inclusive. */
+  readonly minBb: number;
+  readonly maxBb: number;
+  /** Only hands you played (put money in voluntarily). */
+  readonly playedOnly: boolean;
+}
+
+export const anyFilter = (maxBb = Infinity): RowFilter => ({ players: null, position: null, classes: [], minBb: 0, maxBb, playedOnly: false });
+
+export function filterRows(rows: readonly HandRow[], f: RowFilter): HandRow[] {
+  return rows.filter(
+    (r) =>
+      (f.players === null || r.players === f.players) &&
+      (f.position === null || r.position === f.position) &&
+      (f.classes.length === 0 || f.classes.includes(r.cls)) &&
+      stackBb(r) >= f.minBb &&
+      stackBb(r) <= f.maxBb &&
+      (!f.playedOnly || r.played),
+  );
+}
+
+/** Rows added up by starting hand, for the 13 × 13 grid. */
+export function gridOf(rows: readonly HandRow[]): HandGrid {
+  const g: HandGrid = {};
+  for (const r of rows) {
+    const c: HandCell = (g[r.cls] ??= emptyCell());
+    c.dealt++;
+    if (r.played) c.played++;
+    if (r.raised) c.raised++;
+    if (won(r)) c.won++;
+    if (r.showdown) {
+      c.showdowns++;
+      if (won(r)) c.showdownsWon++;
+    }
+    c.netBb += netBb(r);
+  }
+  return g;
+}
+
+/** The best hand you made at showdown. */
+export function bestHand(rows: readonly HandRow[]): HandRow | null {
+  return rows.reduce<HandRow | null>((best, r) => (r.madeRank && (!best || compareRank(r.madeRank, best.madeRank!) > 0) ? r : best), null);
+}
+
+/** Worst beat: the strongest hand you lost a showdown with. */
+export function worstBeat(rows: readonly HandRow[]): HandRow | null {
+  return bestHand(rows.filter((r) => r.showdown && r.endStack < r.startStack));
+}
+
+export const biggestWin = (rows: readonly HandRow[]) => rows.reduce<HandRow | null>((b, r) => (netChips(r) > 0 && (!b || netBb(r) > netBb(b)) ? r : b), null);
+export const biggestLoss = (rows: readonly HandRow[]) => rows.reduce<HandRow | null>((b, r) => (netChips(r) < 0 && (!b || netBb(r) < netBb(b)) ? r : b), null);
+
+function compareRank(a: readonly number[], b: readonly number[]): number {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const d = (a[i] ?? 0) - (b[i] ?? 0);
+    if (d) return d;
+  }
+  return 0;
+}

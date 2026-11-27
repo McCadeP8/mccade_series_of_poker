@@ -3,19 +3,25 @@
  * what you've played), the career summary (bankroll graph, results, lifetime
  * stats, bracelet case) and game over when the bankroll can't cover an event.
  */
-import type { CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
+import { EventReview, Situations } from "./Situations";
+import { loadEventHands } from "../career/handStore";
+import type { HandRow } from "../career/handRows";
 import {
+  addStats,
   bankrollHistory,
   buildSchedule,
   dateText,
   FIRST_SERIES_YEAR,
   summarize,
+  resultKey,
   type CalendarEvent,
   type Career,
   type EventResult,
   type Slot,
 } from "../career/career";
-import { ratio } from "../bots/skillStats";
+import { emptyStats, type BotStats } from "../bots/skillStats";
+import { addGrids, classAt, combos, emptyCell, GRID_RANKS, gridTotal, type HandCell, type HandGrid } from "../career/analytics";
 import { STATS } from "./PlayerCard";
 
 const money = (n: number) => `${n < 0 ? "−" : ""}$${Math.round(Math.abs(n)).toLocaleString("en-US")}`;
@@ -226,19 +232,231 @@ function Bracelet({ result }: { result: EventResult }) {
   );
 }
 
-export function CareerScreen({ career, name, plate, onBack }: { career: Career; name: string; plate: CSSProperties; onBack: () => void }) {
-  const s = summarize(career);
-  const bracelets = career.results.filter((r) => r.bracelet);
-  const stats = career.stats;
+/** What the analytics page looks at: the whole career, one series (season), or one event. */
+type Scope = { kind: "career" } | { kind: "season"; season: number } | { kind: "event"; index: number };
+
+const pct = (taken: number, of: number, digits = 1) => (of ? `${((100 * taken) / of).toFixed(digits)}%` : "–");
+const count = (n: number) => n.toLocaleString("en-US");
+const bb = (n: number) => `${n >= 0 ? "+" : "−"}${Math.abs(n).toLocaleString("en-US", { maximumFractionDigits: 1 })} BB`;
+
+/** A figure with what it's out of: "23.5%" over "290 of 1,234". */
+function Figure({ label, value, detail, title, tone }: { label: string; value: string; detail?: string; title?: string; tone?: "up" | "down" }) {
+  return (
+    <div className="career-tile" title={title}>
+      <span className={tone === "up" ? "finish-up" : tone === "down" ? "finish-down" : undefined}>{value}</span>
+      <small>{label}</small>
+      {detail && <em className="career-detail">{detail}</em>}
+    </div>
+  );
+}
+
+type GridMetric = "net" | "perHand" | "played" | "won" | "dealt";
+const METRICS: { id: GridMetric; label: string; note: string }[] = [
+  { id: "net", label: "BB won", note: "Big blinds won or lost with the hand, in all (each hand's result ÷ that hand's big blind)." },
+  { id: "perHand", label: "BB per hand", note: "Average big blinds won or lost each time you were dealt it." },
+  { id: "played", label: "Played %", note: "How often you put money in before the flop voluntarily (VPIP for that hand)." },
+  { id: "won", label: "Won %", note: "How often you finished the hand with more chips than you started it." },
+  { id: "dealt", label: "Times dealt", note: "How often you were dealt it. Pairs come 6 ways in 1,326, suited 4, offsuit 12." },
+];
+
+/** The 13 × 13 starting-hand grid: A at the top left, pairs on the diagonal, suited above it, offsuit below. */
+function HandGridView({ grid, onFilterHand }: { grid: HandGrid; onFilterHand?: (cls: string) => void }) {
+  const [metric, setMetric] = useState<GridMetric>("net");
+  const [picked, setPicked] = useState<string | null>(null);
+  const total = gridTotal(grid);
+  const valueOf = (c: HandCell | undefined): number | null => {
+    if (!c || !c.dealt) return null;
+    switch (metric) {
+      case "net":
+        return c.netBb;
+      case "perHand":
+        return c.netBb / c.dealt;
+      case "played":
+        return c.played / c.dealt;
+      case "won":
+        return c.won / c.dealt;
+      case "dealt":
+        return c.dealt;
+    }
+  };
+  const values = Object.values(grid).map(valueOf).filter((v): v is number => v !== null);
+  const diverging = metric === "net" || metric === "perHand";
+  const scale = Math.max(1e-9, ...values.map((v) => Math.abs(v)));
+  const colour = (v: number | null): CSSProperties => {
+    if (v === null) return {};
+    // Results: green for won, red for lost, stronger with size. Rates and counts: gold, stronger with size.
+    const s = Math.min(1, Math.abs(v) / scale);
+    if (diverging) return { background: v >= 0 ? `rgba(47, 158, 91, ${0.15 + 0.75 * s})` : `rgba(214, 69, 69, ${0.15 + 0.75 * s})` };
+    return { background: `rgba(217, 165, 33, ${0.12 + 0.78 * s})` };
+  };
+  const show = (v: number | null) => {
+    if (v === null) return "";
+    if (metric === "net") return `${v >= 0 ? "+" : "−"}${Math.abs(v) >= 100 ? Math.round(Math.abs(v)) : Math.abs(v).toFixed(1)}`;
+    if (metric === "perHand") return `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)}`;
+    if (metric === "dealt") return String(v);
+    return `${Math.round(v * 100)}%`;
+  };
+  const cell = picked ? (grid[picked] ?? emptyCell()) : null;
+  const expected = picked ? (total.dealt * combos(picked)) / 1326 : 0;
+  return (
+    <div className="hand-grid-wrap">
+      <div className="hand-grid-metrics" role="radiogroup" aria-label="What the grid shows">
+        {METRICS.map((m) => (
+          <button key={m.id} role="radio" aria-checked={metric === m.id} className={metric === m.id ? "on" : ""} onClick={() => setMetric(m.id)} title={m.note}>
+            {m.label}
+          </button>
+        ))}
+      </div>
+      <p className="career-note">{METRICS.find((m) => m.id === metric)!.note} Click a hand for its numbers.</p>
+      <div className="hand-grid-body">
+        <div className="hand-grid" role="grid" aria-label="Starting hands">
+          {GRID_RANKS.map((_, row) =>
+            GRID_RANKS.map((__, col) => {
+              const cls = classAt(row, col);
+              const c = grid[cls];
+              const v = valueOf(c);
+              return (
+                <button
+                  key={cls}
+                  role="gridcell"
+                  className={`hand-cell${row === col ? " pair" : row < col ? " suited" : " offsuit"}${picked === cls ? " picked" : ""}${v === null ? " none" : ""}`}
+                  style={colour(v)}
+                  onClick={() => setPicked(picked === cls ? null : cls)}
+                  title={c ? `${cls}: dealt ${c.dealt}, played ${c.played}, won ${c.won}, ${bb(c.netBb)}` : `${cls}: never dealt`}
+                >
+                  <span className="hand-cell-name">{cls}</span>
+                  <span className="hand-cell-value">{show(v)}</span>
+                </button>
+              );
+            }),
+          )}
+        </div>
+        <div className="hand-detail">
+          {cell && picked ? (
+            <>
+              <div className="hand-detail-name">{picked}</div>
+              <div className="hand-detail-sub">
+                {picked.length === 2 ? "Pair" : picked.endsWith("s") ? "Suited" : "Offsuit"} · {combos(picked)} of 1,326 deals
+              </div>
+              <dl>
+                <dt>Dealt</dt>
+                <dd>
+                  {count(cell.dealt)} <small>(expected about {expected.toFixed(1)} in {count(total.dealt)} hands)</small>
+                </dd>
+                <dt>Played</dt>
+                <dd>
+                  {pct(cell.played, cell.dealt)} <small>{cell.played} of {cell.dealt}</small>
+                </dd>
+                <dt>Raised preflop</dt>
+                <dd>
+                  {pct(cell.raised, cell.dealt)} <small>{cell.raised} of {cell.dealt}</small>
+                </dd>
+                <dt>Won the hand</dt>
+                <dd>
+                  {pct(cell.won, cell.dealt)} <small>{cell.won} of {cell.dealt}</small>
+                </dd>
+                <dt>Showdowns won</dt>
+                <dd>
+                  {pct(cell.showdownsWon, cell.showdowns)} <small>{cell.showdownsWon} of {cell.showdowns}</small>
+                </dd>
+                <dt>Result</dt>
+                <dd className={cell.netBb >= 0 ? "finish-up" : "finish-down"}>
+                  {bb(cell.netBb)} <small>{cell.dealt ? `${bb(cell.netBb / cell.dealt)} a hand` : ""}</small>
+                </dd>
+              </dl>
+              {onFilterHand && (
+                <button className="menu-back hand-detail-filter" onClick={() => onFilterHand(picked)}>
+                  Show only {picked} →
+                </button>
+              )}
+            </>
+          ) : (
+            <div className="hand-detail-empty">
+              <b>{count(total.dealt)}</b> hands dealt, <b>{Object.keys(grid).length}</b> of 169 starting hands seen.
+              <br />
+              Pairs run down the diagonal, suited hands sit above it and offsuit hands below.
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** How you played: counts and every stat with what it's out of. */
+function PlayStats({ stats, grid }: { stats: BotStats; grid: HandGrid }) {
+  const g = gridTotal(grid);
+  const hasGrid = g.dealt > 0;
+  return (
+    <>
+      <div className="career-tiles">
+        <Figure label="Hands dealt" value={count(stats.hands)} title="Every hand you were dealt cards in" />
+        <Figure label="Hands played" value={count(stats.vpip.taken)} detail={`${pct(stats.vpip.taken, stats.vpip.chances)} of ${count(stats.vpip.chances)}`} title="Put money in before the flop voluntarily" />
+        <Figure label="Hands won" value={count(stats.handsWon)} detail={`${pct(stats.handsWon, stats.hands)} of ${count(stats.hands)}`} title="Finished the hand with more chips than you started it" />
+        <Figure label="Saw the flop" value={count(stats.wtsd.chances)} detail={`${pct(stats.wtsd.chances, stats.hands)} of ${count(stats.hands)}`} />
+        <Figure label="Showdowns" value={count(stats.wtsd.taken)} detail={`${pct(stats.wtsd.taken, stats.wtsd.chances)} of ${count(stats.wtsd.chances)} flops`} />
+        <Figure label="Showdowns won" value={count(stats.wonAtShowdown.taken)} detail={`${pct(stats.wonAtShowdown.taken, stats.wonAtShowdown.chances)} of ${count(stats.wonAtShowdown.chances)}`} />
+        {hasGrid && (
+          <>
+            <Figure label="Result" value={bb(g.netBb)} tone={g.netBb >= 0 ? "up" : "down"} detail={`over ${count(g.dealt)} hands`} title="Chips won or lost, each hand in its own big blinds" />
+            <Figure label="BB per 100 hands" value={((g.netBb / g.dealt) * 100).toFixed(1)} tone={g.netBb >= 0 ? "up" : "down"} title="The usual win rate: big blinds won per 100 hands dealt" />
+          </>
+        )}
+      </div>
+      <div className="career-stats">
+        {STATS.map((st) => {
+          const r = st.rate(stats);
+          const taken = st.invert ? r.chances - r.taken : r.taken;
+          return (
+            <div key={st.label} className="career-stat" title={`${st.name}\n\n${st.full}`}>
+              <span className="career-stat-label">{st.label}</span>
+              <span className="career-stat-value">{pct(taken, r.chances)}</span>
+              <span className="career-stat-count">{r.chances ? `${count(taken)} of ${count(r.chances)}` : "no chances yet"}</span>
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+const sumStats = (list: readonly (BotStats | undefined)[]) => list.reduce<BotStats>((t, s) => (s ? addStats(t, s) : t), emptyStats());
+
+export function CareerScreen({ profileId, career, name, plate, onBack }: { profileId: string; career: Career; name: string; plate: CSSProperties; onBack: () => void }) {
+  const [scope, setScope] = useState<Scope>({ kind: "career" });
+  // Every stored hand of the events in view (kept apart from the profile, compressed), loaded as the scope changes.
+  const [rows, setRows] = useState<{ key: string; rows: HandRow[] } | null>(null);
+  const seasons = [...new Set(career.results.map((r) => r.season))].sort((a, b) => a - b);
+  const event = scope.kind === "event" ? career.results[scope.index] : undefined;
+  const results = scope.kind === "career" ? career.results : scope.kind === "season" ? career.results.filter((r) => r.season === scope.season) : event ? [event] : [];
+  const scopeKey = `${scope.kind}:${scope.kind === "season" ? scope.season : scope.kind === "event" ? scope.index : ""}:${career.results.length}`;
+  useEffect(() => {
+    let live = true;
+    void Promise.all(results.map((r) => loadEventHands(profileId, resultKey(r)))).then((lists) => live && setRows({ key: scopeKey, rows: lists.flat() }));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeKey, profileId]);
+  const handRows = rows?.key === scopeKey ? rows.rows : null;
+  const stats = scope.kind === "career" ? career.stats : scope.kind === "season" ? sumStats(results.map((r) => r.stats)) : (event?.stats ?? emptyStats());
+  const grid = scope.kind === "career" ? (career.grid ?? addGrids(...results.map((r) => r.grid))) : addGrids(...results.map((r) => r.grid));
+  // A series on its own: its bankroll graph starts where the bankroll stood before its first event.
+  const before = results[0] ? career.results[career.results.indexOf(results[0]) - 1] : undefined;
+  const sub: Career = scope.kind === "season" ? { ...career, results, startBankroll: before?.bankrollAfter ?? career.startBankroll } : career;
+  const s = summarize(sub);
+  const bracelets = results.filter((r) => r.bracelet);
+  const title = scope.kind === "career" ? "Career" : scope.kind === "season" ? `${FIRST_SERIES_YEAR + scope.season} series` : event ? `#${event.eventNumber} ${shortName(event.eventName)}` : "";
   const tiles: [string, string, string?][] = [
-    ["Bankroll", money(career.bankroll), `Started at ${money(career.startBankroll)}`],
+    ...(scope.kind === "career" ? ([["Bankroll", money(career.bankroll), `Started at ${money(career.startBankroll)}`]] as [string, string, string?][]) : []),
     ["Profit", `${s.profit >= 0 ? "+" : ""}${money(s.profit)}`, "Prizes won minus buy-ins paid"],
-    ["ROI", s.roi === null ? "–" : `${s.roi >= 0 ? "+" : ""}${(s.roi * 100).toFixed(1)}%`, "Profit divided by buy-ins paid"],
-    ["Events", String(s.events), `${s.entries} entries, re-entries included`],
-    ["Cashes", s.events ? `${s.cashes} (${Math.round((100 * s.cashes) / s.events)}%)` : "0", "Events that paid you"],
+    ["ROI", s.roi === null ? "–" : `${s.roi >= 0 ? "+" : ""}${(s.roi * 100).toFixed(1)}%`, `${money(s.profit)} ÷ ${money(s.spent)} paid`],
+    ["Events", String(s.events), `${s.entries} entries in all`],
+    ["Cashes", s.events ? `${s.cashes} of ${s.events}` : "0", s.events ? `${pct(s.cashes, s.events, 0)} of events` : undefined],
     ["Winnings", money(s.winnings), "All prizes won"],
+    ["Buy-ins paid", money(s.spent), `${s.entries} entries`],
     ["Biggest score", s.biggest ? money(s.biggest.prize) : "–", s.biggest ? `${ordinal(s.biggest.place!)} in #${s.biggest.eventNumber}` : undefined],
-    ["Final tables", String(s.finalTables)],
+    ["Final tables", s.events ? `${s.finalTables} of ${s.events}` : "0"],
     ["Bracelets", String(s.bracelets)],
   ];
   return (
@@ -256,97 +474,154 @@ export function CareerScreen({ career, name, plate, onBack }: { career: Career; 
         </span>
       </div>
 
-      <div className="career-tiles">
-        {tiles.map(([label, value, note]) => (
-          <div key={label} className="career-tile" title={note}>
-            <span>{value}</span>
-            <small>{label}</small>
-          </div>
+      <div className="career-scope">
+        <button className={scope.kind === "career" ? "on" : ""} onClick={() => setScope({ kind: "career" })}>
+          Career
+        </button>
+        {seasons.map((season) => (
+          <button key={season} className={scope.kind === "season" && scope.season === season ? "on" : ""} onClick={() => setScope({ kind: "season", season })}>
+            {FIRST_SERIES_YEAR + season} series
+          </button>
         ))}
+        <select
+          className={scope.kind === "event" ? "on" : ""}
+          value={scope.kind === "event" ? scope.index : ""}
+          onChange={(e) => e.target.value !== "" && setScope({ kind: "event", index: Number(e.target.value) })}
+          aria-label="One event"
+        >
+          <option value="">One event…</option>
+          {career.results.map((r, i) => (
+            <option key={i} value={i}>
+              {r.date.slice(0, 4)} #{r.eventNumber} {shortName(r.eventName)} ({r.place === null ? "unfinished" : ordinal(r.place)})
+            </option>
+          ))}
+        </select>
       </div>
+      <h2 className="career-scope-title">{title}</h2>
 
-      <section className="career-section">
-        <h3>Bankroll</h3>
-        <BankrollGraph career={career} />
-        <p className="career-note">The bankroll after each event (dashed line: where you started). Buy-ins come off it when you pay them; prizes go in when the event ends.</p>
-      </section>
+      {event ? (
+        <div className="career-tiles">
+          <Figure label="Finish" value={event.place === null ? "Unfinished" : ordinal(event.place)} detail={`of ${count(event.fieldSize)} entries`} />
+          <Figure label="Prize" value={event.prize ? money(event.prize) : "–"} tone={event.prize ? "up" : undefined} />
+          <Figure label="Paid" value={money(event.cost)} detail={`${event.entries} ${event.entries === 1 ? "entry" : "entries"} × ${money(event.buyIn)}`} />
+          <Figure label="Profit" value={`${event.prize - event.cost >= 0 ? "+" : ""}${money(event.prize - event.cost)}`} tone={event.prize > event.cost ? "up" : "down"} />
+          <Figure label="Date" value={dateText(event.date, false)} detail={event.date.slice(0, 4)} />
+          <Figure label="Bankroll after" value={money(event.bankrollAfter)} />
+        </div>
+      ) : (
+        <div className="career-tiles">
+          {tiles.map(([label, value, note]) => (
+            <Figure key={label} label={label} value={value} detail={note} />
+          ))}
+        </div>
+      )}
 
-      <section className="career-section">
-        <h3>Bracelet case</h3>
-        {bracelets.length ? (
-          <div className="bracelet-case">
-            {bracelets.map((r) => (
-              <Bracelet key={`${r.season}-${r.eventNumber}`} result={r} />
-            ))}
-          </div>
-        ) : (
-          <div className="bracelet-case empty">Empty, for now. Win an event to put a bracelet here.</div>
-        )}
-      </section>
+      {!event && (
+        <section className="career-section">
+          <h3>Bankroll</h3>
+          <BankrollGraph career={sub} />
+          <p className="career-note">
+            The bankroll after each event (dashed line: where {scope.kind === "season" ? "the series" : "you"} started). Buy-ins come off it when you pay them; prizes go in when the event ends.
+          </p>
+        </section>
+      )}
 
-      <section className="career-section">
-        <h3>Results</h3>
-        {career.results.length ? (
-          <table className="lb-table career-results">
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Event</th>
-                <th>Finish</th>
-                <th className="lb-num">Paid</th>
-                <th className="lb-num">Won</th>
-                <th className="lb-num">Bankroll</th>
-              </tr>
-            </thead>
-            <tbody>
-              {[...career.results].reverse().map((r) => (
-                <tr key={`${r.season}-${r.eventNumber}-${r.finishedAt}`} className={r.bracelet ? "lb-hero" : ""}>
-                  <td>{dateText(r.date)}</td>
-                  <td>
-                    #{r.eventNumber} {shortName(r.eventName)}
-                  </td>
-                  <td>
-                    {r.place === null ? "Left unfinished" : `${ordinal(r.place)} of ${r.fieldSize.toLocaleString("en-US")}`}
-                    {r.bracelet ? " · Bracelet" : r.finalTable ? " · Final table" : ""}
-                  </td>
-                  <td className="lb-num">
-                    {money(r.cost)}
-                    {r.entries > 1 ? ` (${r.entries} entries)` : ""}
-                  </td>
-                  <td className={`lb-num${r.prize > 0 ? " finish-up" : ""}`}>{r.prize > 0 ? money(r.prize) : "–"}</td>
-                  <td className="lb-num">{money(r.bankrollAfter)}</td>
-                </tr>
+      {!event && (
+        <section className="career-section">
+          <h3>Bracelet case</h3>
+          {bracelets.length ? (
+            <div className="bracelet-case">
+              {bracelets.map((r) => (
+                <Bracelet key={`${r.season}-${r.eventNumber}`} result={r} />
               ))}
-            </tbody>
-          </table>
+            </div>
+          ) : (
+            <div className="bracelet-case empty">Empty, for now. Win an event to put a bracelet here.</div>
+          )}
+        </section>
+      )}
+
+      <section className="career-section">
+        <h3>How you played</h3>
+        {stats.hands ? (
+          <PlayStats stats={stats} grid={grid} />
         ) : (
-          <p className="career-note">No events played yet.</p>
+          <p className="career-note">No hands yet{event && !event.stats ? " (this event was played before analytics were recorded)" : ""}.</p>
         )}
       </section>
 
+      {event && handRows && handRows.length > 0 && (
+        <section className="career-section">
+          <h3>Tournament review</h3>
+          <EventReview rows={handRows} />
+        </section>
+      )}
+
       <section className="career-section">
-        <h3>Lifetime stats</h3>
-        {stats.hands ? (
+        <h3>Situations and starting hands</h3>
+        {handRows && handRows.length > 0 ? (
           <>
-            <p className="career-note">
-              Over {stats.hands.toLocaleString("en-US")} hands you were dealt, every event added up. Hover a stat for what it means.
-            </p>
-            <div className="finish-grid">
-              {STATS.map((st) => {
-                const r = st.rate(stats);
-                return (
-                  <div key={st.label} title={`${st.name}: ${st.full}`}>
-                    <span>{r.chances ? `${(ratio(r) * 100).toFixed(1)}%` : "–"}</span>
-                    <small>{st.label}</small>
-                  </div>
-                );
-              })}
-            </div>
+            <p className="career-note">Filter down to a situation: table size, your position, your cards, your stack in big blinds. The numbers and the grid show only the hands that match.</p>
+            <Situations key={scopeKey} rows={handRows} renderGrid={(g, onFilterHand) => <HandGridView grid={g} onFilterHand={onFilterHand} />} />
+          </>
+        ) : Object.keys(grid).length ? (
+          <>
+            <p className="career-note">Filters need hand-by-hand records, kept for events played from now on. These events only have totals:</p>
+            <HandGridView grid={grid} />
           </>
         ) : (
-          <p className="career-note">Your stats start with your first hand.</p>
+          <p className="career-note">{handRows === null ? "Loading…" : "Nothing recorded yet: this fills in as you play."}</p>
         )}
       </section>
+
+      {!event && (
+        <section className="career-section">
+          <h3>Results</h3>
+          {results.length ? (
+            <table className="lb-table career-results">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Event</th>
+                  <th>Finish</th>
+                  <th className="lb-num">Hands</th>
+                  <th className="lb-num">Paid</th>
+                  <th className="lb-num">Won</th>
+                  <th className="lb-num">Bankroll</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...results].reverse().map((r) => (
+                  <tr
+                    key={`${r.season}-${r.eventNumber}-${r.finishedAt}`}
+                    className={`lb-open${r.bracelet ? " lb-hero" : ""}`}
+                    onClick={() => setScope({ kind: "event", index: career.results.indexOf(r) })}
+                    title="Open this event's analytics"
+                  >
+                    <td>{dateText(r.date)}</td>
+                    <td>
+                      #{r.eventNumber} {shortName(r.eventName)}
+                    </td>
+                    <td>
+                      {r.place === null ? "Left unfinished" : `${ordinal(r.place)} of ${r.fieldSize.toLocaleString("en-US")}`}
+                      {r.bracelet ? " · Bracelet" : r.finalTable ? " · Final table" : ""}
+                    </td>
+                    <td className="lb-num">{r.stats ? count(r.stats.hands) : "–"}</td>
+                    <td className="lb-num">
+                      {money(r.cost)}
+                      {r.entries > 1 ? ` (${r.entries} entries)` : ""}
+                    </td>
+                    <td className={`lb-num${r.prize > 0 ? " finish-up" : ""}`}>{r.prize > 0 ? money(r.prize) : "–"}</td>
+                    <td className="lb-num">{money(r.bankrollAfter)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <p className="career-note">No events played yet.</p>
+          )}
+        </section>
+      )}
 
       <button className="menu-back" onClick={onBack}>
         ← Back to the schedule

@@ -1,6 +1,9 @@
 import { Menu } from "./Menu";
 import { careerOf, DEFAULT_PROFILE, fullName, plateStyle, profileById, updateCareer, type Profile } from "./profiles";
-import { addStats, cantAfford, finishEvent, payEntry, seriesDate, type CalendarEvent } from "../career/career";
+import { recordHand, type HandGrid } from "../career/analytics";
+import { handRow, type HandRow } from "../career/handRows";
+import { saveEventHands } from "../career/handStore";
+import { cantAfford, finishEvent, payEntry, resultKey, seriesDate, type CalendarEvent } from "../career/career";
 import type { EventDef } from "../events/library";
 import eventsCsv from "../../data/events/events.csv?raw";
 import structuresCsv from "../../data/events/structures.csv?raw";
@@ -366,6 +369,9 @@ export interface SavedGame {
   readonly met: Set<number>;
   readonly feed: readonly { hand: number; lines: LogLine[] }[];
   readonly declinedReEntry: boolean;
+  /** Your starting hands so far (absent in saves from before analytics). */
+  readonly grid?: HandGrid;
+  readonly rows?: readonly HandRow[];
 }
 
 /** The saved event, if there is one this build can resume. */
@@ -901,6 +907,10 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
   const tracked = useRef({ started: resumedHand, ended: resumedHand });
   /** Finished hands' log lines, oldest first. */
   const pastLog = useRef<{ hand: number; lines: LogLine[] }[]>(restore ? restore.feed.slice() : []);
+  /** Your starting hands this event (all entries), for the analytics grid. */
+  const handGrid = useRef<HandGrid>(restore?.grid ?? {});
+  /** Every hand you were dealt this event, in order (all entries). */
+  const handRows = useRef<HandRow[]>(restore?.rows ? restore.rows.slice() : []);
   useEffect(() => {
     if (session.hand && tracked.current.started !== session.handNumber) {
       tracked.current.started = session.handNumber;
@@ -913,6 +923,38 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
     if (session.result && session.hand && tracked.current.ended !== session.handNumber) {
       tracked.current.ended = session.handNumber;
       pastLog.current = [...pastLog.current, { hand: session.handNumber, lines: handLogLines(session) }];
+      // Your starting hand and how it went, for the 169-hand grid.
+      const heroSeat = session.seats.findIndex((id) => personOf(id) === HERO_PERSON);
+      if (heroSeat >= 0) {
+        const id = session.seats[heroSeat]!;
+        const start = session.startStacks[id]!;
+        const end = session.players[id]!.stack;
+        recordHand(handGrid.current, session.hand, heroSeat, start, end);
+        // One record per hand for the analytics filters and the event review. The field numbers
+        // (players left, average stack, your ICM value) are as this hand ended.
+        const { stacks } = icmStacks(tour);
+        const live = stacks.filter((s) => s > 0);
+        const average = live.length ? live.reduce((a, b) => a + b, 0) / live.length : 0;
+        let icm: number | null = null;
+        if (end > 0 && tour.payouts.length) {
+          const { ids, stacks: all } = icmStacks(tour);
+          const at = ids.indexOf(id);
+          if (at >= 0) icm = icmEquities(all, tour.payouts)[at] ?? null;
+        }
+        handRows.current.push(
+          handRow(session.hand, session.result, heroSeat, start, end, {
+            label: String(session.handLabel ?? session.handNumber),
+            clockMs: tour.tables[tableId]?.handStartMs ?? 0,
+            level: session.levelIndex + 1,
+            day: tour.day,
+            entry: tour.players[id]?.entry ?? 1,
+            playersLeft: live.length,
+            averageStack: average,
+            icm,
+            names: session.seats.map((t) => session.players[t]!.name),
+          }),
+        );
+      }
       for (const stats of [tracker.current, fullTracker.current]) {
         stats.endHand(
           session.hand,
@@ -1125,11 +1167,13 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
     if (CAREER_ID && LIBRARY_EVENT) {
       const prize = prizeFor(session, yourPlace!);
       const tableMax = tour.options.seatsPerTable;
-      const mine = tracker.current.of(HERO_PERSON);
-      const updated = updateCareer(CAREER_ID, (c) =>
-        c.active ? { ...finishEvent(c, { place: yourPlace, fieldSize: tour.players.length, prize, tableMax }), stats: addStats(c.stats, mine) } : c,
-      );
+      const stats = tracker.current.of(HERO_PERSON);
+      const grid = handGrid.current;
+      const hands = handRows.current;
+      const updated = updateCareer(CAREER_ID, (c) => (c.active ? finishEvent(c, { place: yourPlace, fieldSize: tour.players.length, prize, tableMax, stats, grid, hands }) : c));
       if (updated?.career) {
+        const last = updated.career.results[updated.career.results.length - 1];
+        if (last) void saveEventHands(updated.id, resultKey(last), hands);
         HERO_PLAYER = updated;
         setCareerLine({ prize, bankroll: updated.career.bankroll });
       }
@@ -1160,6 +1204,8 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
       liveCounted: liveCounted.current,
       met: met.current,
       feed: pastLog.current,
+      grid: handGrid.current,
+      rows: handRows.current,
       declinedReEntry,
     };
     return writeSave(saved).then((ok) => ok || (console.warn("Event not saved (storage full or blocked, or a newer save took its place)."), false));
