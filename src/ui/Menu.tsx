@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { EventDef } from "../events/library";
 import { PLAYABLE_GAMES } from "../events/library";
 import { levelLengthMs, levelStartMs } from "../game/session";
+import type { SavedGame } from "./App";
 import { addProfile, BANKROLLS, bankrollOf, DEFAULT_BANKROLL, deleteProfile, fullName, lastProfileId, loadProfiles, NATIONALITIES, nationalityCode, plateStyle, rememberLast, type Profile } from "./profiles";
 
 type Screen = "title" | "profiles" | "create" | "events" | "entry";
@@ -70,6 +71,15 @@ const blinds = (e: EventDef, i: number) => {
   const l = e.levels[i]!;
   return `${l.smallBlind.toLocaleString("en-US")}/${l.bigBlind.toLocaleString("en-US")}${l.ante ? ` (${l.ante.toLocaleString("en-US")})` : ""}`;
 };
+
+/** Where a saved event stands: "Day 1 · Level 4 · 312 left". */
+function savedWhere(saved: SavedGame): string {
+  const t = saved.tour;
+  const left = t.players.filter((p) => p.stack > 0).length;
+  const level = Math.max(0, ...t.tables.filter((x) => !x.broken).map((x) => x.levelIndex)) + 1;
+  const days = (t.options.days?.length ?? t.options.dayLevels?.length ?? 0) > 0;
+  return `${days ? `Day ${t.day} · ` : ""}Level ${level} · ${left.toLocaleString("en-US")} left`;
+}
 
 const money = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
 const flag = (country: string) => nationalityCode(country) ?? "un";
@@ -139,7 +149,18 @@ function Logo({ small }: { small?: boolean }) {
   );
 }
 
-export function Menu({ events, onStart }: { events: readonly EventDef[]; onStart: (profile: Profile, event: EventDef, entryMs: number) => void }) {
+export function Menu({
+  events,
+  onStart,
+  saved,
+  onContinue,
+}: {
+  events: readonly EventDef[];
+  onStart: (profile: Profile, event: EventDef, entryMs: number) => void;
+  /** An event in progress (saved at the end of your last hand). */
+  saved?: SavedGame | null;
+  onContinue?: (saved: SavedGame) => void;
+}) {
   const [entering, setEntering] = useState<EventDef | null>(null);
   const [screen, setScreen] = useState<Screen>("title");
   const [profiles, setProfiles] = useState<Profile[]>(loadProfiles);
@@ -169,8 +190,16 @@ export function Menu({ events, onStart }: { events: readonly EventDef[]; onStart
         <div className="menu-title menu-fade">
           <Logo />
           <div className="menu-tagline">Every event. Every table. Your shot at a bracelet.</div>
-          <button className="menu-big-button" onClick={() => setScreen("profiles")} autoFocus>
-            Play
+          {saved && onContinue && (
+            <button className="menu-big-button menu-continue" onClick={() => onContinue(saved)} autoFocus>
+              Continue
+              <span className="menu-continue-detail">
+                {fullName(saved.profile)} · {saved.eventName.replace(/\s*\(.*\)$/, "")} · {savedWhere(saved)}
+              </span>
+            </button>
+          )}
+          <button className={`menu-big-button${saved ? " small" : ""}`} onClick={() => setScreen("profiles")} autoFocus={!saved}>
+            {saved ? "New game" : "Play"}
           </button>
           <div className="menu-hint">Press Enter</div>
         </div>

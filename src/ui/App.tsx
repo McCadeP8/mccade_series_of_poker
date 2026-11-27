@@ -79,6 +79,8 @@ import {
 import { trackFromLog } from "../bots/skillStats";
 import { rushed, type FieldInit, type Progress } from "../game/offscreen";
 import { tourRunner } from "../game/tourRunner";
+import { clearSave, readSave, writeSave } from "../game/save";
+import type { BotStats } from "../bots/skillStats";
 import type { HandLog } from "../engine/handLog";
 
 /** You, as a person: every entry of yours has this `person` (your first entry is player 0). */
@@ -303,10 +305,45 @@ function chooseHero(profile: Profile, event: EventDef | null, entryMs = 0): void
 }
 
 /**
+ * A saved event (build step 18): everything needed to sit back down exactly
+ * where you were. Written at the end of every hand you play.
+ */
+export interface SavedGame {
+  readonly version: 1;
+  readonly savedAt: number;
+  readonly profile: Profile;
+  /** The library event, or null for the built-in test events. */
+  readonly eventNumber: number | null;
+  readonly eventName: string;
+  readonly entryMs: number;
+  readonly quality: Quality;
+  readonly seed: number;
+  /** Opponents by pool id (the pool is the same file every visit). */
+  readonly opponentIds: readonly number[];
+  readonly tour: Tournament;
+  readonly banks: readonly number[];
+  readonly seen: Map<string | number, BotStats>;
+  readonly whole: Map<string | number, BotStats>;
+  readonly counted: Set<number>;
+  readonly liveCounted: Set<number>;
+  readonly met: Set<number>;
+  readonly feed: readonly { hand: number; lines: LogLine[] }[];
+  readonly declinedReEntry: boolean;
+}
+
+/** The saved event, if there is one this build can resume. */
+export async function loadSavedGame(): Promise<SavedGame | null> {
+  const saved = await readSave<SavedGame>();
+  if (!saved || saved.version !== 1 || !saved.tour) return null;
+  if (saved.eventNumber !== null && !LIBRARY.events.some((e) => e.number === saved.eventNumber)) return null;
+  return saved;
+}
+
+/**
  * Test options in the address (?event=, ?field=, ?autopilot ...) skip the menu
  * and go straight to a table, so test links keep working.
  */
-const SKIP_MENU = (() => {
+export const SKIP_MENU = (() => {
   const params = new URLSearchParams(window.location.search);
   return ["event", "field", "autopilot", "seed", "days", "flights", "max", "table", "quality", "bank", "sounds"].some((k) => params.has(k));
 })();
@@ -369,7 +406,7 @@ const fieldSize = (seed: number) => totalEntries(eventOptions(seed));
  * Opponent quality: ?quality=very-soft, soft, standard (the default), tough or
  * very-tough shifts the event's own field character (step 12b).
  */
-const QUALITY: Quality = (() => {
+let QUALITY: Quality = (() => {
   const q = new URLSearchParams(window.location.search).get("quality")?.replace(/-/g, " ") ?? "";
   return (QUALITIES as readonly string[]).includes(q) ? (q as Quality) : "standard";
 })();
@@ -546,6 +583,18 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   /** On the menu, or at the table (each start gets a fresh table). */
   const [playing, setPlaying] = useState<number | null>(SKIP_MENU ? 1 : null);
+  /** Continuing a saved event: its save, until the table has it. */
+  const [resume, setResume] = useState<SavedGame | null>(null);
+  /** The saved event offered on the title screen (read again each time the menu opens). */
+  const [saved, setSaved] = useState<SavedGame | null>(null);
+  useEffect(() => {
+    if (playing !== null) return;
+    let live = true;
+    void loadSavedGame().then((s) => live && setSaved(s));
+    return () => {
+      live = false;
+    };
+  }, [playing]);
   useEffect(() => {
     loadPlayerPool().then(setPool, (e: unknown) => setError(String(e)));
   }, []);
@@ -553,15 +602,25 @@ export function App() {
     return (
       <Menu
         events={LIBRARY.events}
+        saved={saved}
+        onContinue={(saved) => {
+          chooseHero(saved.profile, LIBRARY.events.find((e) => e.number === saved.eventNumber) ?? null, saved.entryMs);
+          QUALITY = saved.quality;
+          setResume(saved);
+          setPlaying(Date.now());
+        }}
         onStart={(profile, event, entryMs) => {
+          // A new event replaces any saved one.
+          clearSave();
           chooseHero(profile, event, entryMs);
+          setResume(null);
           setPlaying(Date.now());
         }}
       />
     );
   if (error) return <div className="loading">Could not load the players: {error}</div>;
   if (!pool) return <div className="loading">Shuffling up and dealing…</div>;
-  return <Lobby key={playing} pool={pool} onQuit={() => setPlaying(null)} onRestart={() => setPlaying(Date.now())} />;
+  return <Lobby key={playing} pool={pool} resume={resume} onQuit={() => setPlaying(null)} onRestart={() => setPlaying(Date.now())} />;
 }
 
 /** A game about to start: the seed, the field and the tournament, already run on to your arrival if you register late. */
@@ -571,18 +630,28 @@ interface GameStart {
   readonly tour: Tournament;
   readonly banks: number[];
   readonly logs: readonly HandLog[];
+  /** Continuing a saved event: the trackers, feed and the rest, as they were. */
+  readonly restore?: SavedGame;
 }
 
 /**
  * Sets up a new event. Registering late, the event plays on without you (in the
  * background worker) until your arrival time, then you're seated.
  */
-function Lobby({ pool, onQuit, onRestart }: { pool: readonly Player[]; onQuit: () => void; onRestart: () => void }) {
+function Lobby({ pool, resume, onQuit, onRestart }: { pool: readonly Player[]; resume: SavedGame | null; onQuit: () => void; onRestart: () => void }) {
   const [start, setStart] = useState<GameStart | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [waitFor] = useState(() => HERO_ENTRY_MS);
   useEffect(() => {
     let cancelled = false;
+    if (resume) {
+      const byId = new Map(pool.map((p) => [p.id, p]));
+      const opponents = resume.opponentIds.map((id) => byId.get(id)!);
+      if (opponents.every(Boolean)) {
+        setStart({ seed: resume.seed, opponents, tour: resume.tour, banks: resume.banks.slice(), logs: [], restore: resume });
+        return;
+      }
+    }
     const seed = initialSeed();
     const opponents = pickOpponents(pool, seed, fieldSize(seed) - 1);
     const t = startTournament(seed, opponents);
@@ -649,12 +718,13 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
   // Time banks by player id (backgammon style: 10 s free each turn, then the bank runs).
   // A ref, because the other table's bots spend theirs while the tournament runs on.
   const banksRef = useRef<number[]>(start.banks.slice());
+  const restore = start.restore;
   const botRng = useRef(createRng(seed ^ 0x9e3779b9));
   // Stats: what you've seen (hands at your table) and everyone's whole tournament.
-  const tracker = useRef(new StatTracker());
-  const fullTracker = useRef(new StatTracker());
+  const tracker = useRef(new StatTracker(restore?.seen));
+  const fullTracker = useRef(new StatTracker(restore?.whole));
   /** Other tables' hands already counted into the whole-tournament stats, by hand number. */
-  const counted = useRef(new Set<number>());
+  const counted = useRef(restore?.counted ?? new Set<number>());
 
   // The tables you aren't watching run in a background worker (`src/game/tourWorker.ts`):
   // between your hands they catch up to your table's clock; once you're out they play to the end.
@@ -721,9 +791,9 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   /** Hands at your table counted live (into both trackers). */
-  const liveCounted = useRef(new Set<number>());
+  const liveCounted = useRef(restore?.liveCounted ?? new Set<number>());
   /** Everyone you've been dealt a hand with, for the leaderboard. */
-  const met = useRef(new Set<number>());
+  const met = useRef(restore?.met ?? new Set<number>());
 
   const viewRef = useRef<Session | null>(null);
   const freshView = useMemo(() => tableView(tour, tableId, opponentNames), [tour, tableId, opponentNames]);
@@ -766,9 +836,11 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
   const [now, setNow] = useState(() => Date.now());
 
   // Live stats for the hands at your table, by player id (you are 0).
-  const tracked = useRef({ started: 0, ended: 0 });
+  // A resumed hand was already counted before it was saved.
+  const resumedHand = restore ? (restore.tour.tables[tableOf(restore.tour, latestEntry(restore.tour, HERO_PERSON)) ?? 0]?.handNumber ?? 0) : 0;
+  const tracked = useRef({ started: resumedHand, ended: resumedHand });
   /** Finished hands' log lines, oldest first. */
-  const pastLog = useRef<{ hand: number; lines: LogLine[] }[]>([]);
+  const pastLog = useRef<{ hand: number; lines: LogLine[] }[]>(restore ? restore.feed.slice() : []);
   useEffect(() => {
     if (session.hand && tracked.current.started !== session.handNumber) {
       tracked.current.started = session.handNumber;
@@ -822,7 +894,7 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
   const legal = useMemo(() => legalActions(betting), [betting]);
   const sessionOver = isSessionOver(session);
   const heroOut = session.players[HERO]!.stack === 0 && result !== null;
-  const [declinedReEntry, setDeclinedReEntry] = useState(false);
+  const [declinedReEntry, setDeclinedReEntry] = useState(restore?.declinedReEntry ?? false);
   /** Your bank ran out: you sit out and are blinded down. */
   const heroTimedOut = (banks[HERO] ?? TIME_BANK_MS) <= 0 && !heroOut;
   /** Out while re-entry is open: you're offered another entry before the event plays on without you. */
@@ -976,6 +1048,41 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
       window.clearTimeout(timer);
     };
   }, [session, result, runningOut, sessionOver, heroOut, moment, tour]);
+
+  // Save and resume (step 18): at the end of every hand, the whole event is saved, so a reload
+  // (or Menu, then Continue) sits you back down here. Once your event is over the save is cleared.
+  const eventDone = sessionOver || (heroOut && !reEntryOffer && reEntryAt === null);
+  useEffect(() => {
+    if (SKIP_MENU || runningOut || playingOut) return;
+    if (eventDone && result) {
+      clearSave();
+      return;
+    }
+    const live = tour.tables[tableId];
+    if (live?.hand && !live.result) return;
+    const saved: SavedGame = {
+      version: 1,
+      savedAt: Date.now(),
+      profile: HERO_PLAYER,
+      eventNumber: LIBRARY_EVENT?.number ?? null,
+      eventName: LIBRARY_EVENT?.name ?? "Practice event",
+      entryMs: HERO_ENTRY_MS,
+      quality: QUALITY,
+      seed,
+      opponentIds: opponents.map((p) => p.id),
+      tour,
+      banks: banksRef.current,
+      seen: tracker.current.stats,
+      whole: fullTracker.current.stats,
+      counted: counted.current,
+      liveCounted: liveCounted.current,
+      met: met.current,
+      feed: pastLog.current,
+      declinedReEntry,
+    };
+    void writeSave(saved).then((ok) => ok || console.warn("Event not saved (storage full or blocked, or a newer save took its place)."));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tour, runningOut, playingOut, declinedReEntry, eventDone]);
 
   // A new turn starts its clock.
   const turnKey = toAct === null ? "" : `${session.handNumber}:${betting.log.length}`;
@@ -1378,9 +1485,9 @@ function Game({ pool, start, onQuit, onRestart }: { pool: readonly Player[]; sta
           <button
             className="test-toggle leaderboard-button menu-return"
             onClick={() => {
-              if (window.confirm("Leave this event and go back to the menu? The event will be lost.")) onQuit();
+              if (SKIP_MENU ? window.confirm("Leave this event and go back to the menu? The event will be lost.") : true) onQuit();
             }}
-            title="Back to the menu"
+            title={SKIP_MENU ? "Back to the menu" : "Back to the menu: your seat is saved, press Continue to come back"}
           >
             Menu
           </button>
