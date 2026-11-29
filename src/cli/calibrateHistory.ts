@@ -21,7 +21,7 @@ import { MEASURES, measureHands, measureValue, moneyPressure, type MeasureName, 
 
 const TABLES = Number(process.argv[2] ?? 100);
 const DEEP = Number(process.argv[3] ?? 1500);
-const BUBBLE: TournamentInfo = { playersLeft: 46, placesPaid: 45, averageStack: 300, myRank: 20, nextPayJump: 0, chipsInPlay: 46 * 300, level: 8 };
+const BUBBLE: TournamentInfo = { playersLeft: 46, placesPaid: 45, averageStack: 300, nextPayJump: 0, chipsInPlay: 46 * 300, level: 8 };
 
 const SKILL_OF: Record<MeasureName, SkillName> = {
   equity: "accuracy",

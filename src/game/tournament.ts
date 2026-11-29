@@ -589,27 +589,6 @@ function seatIndex(t: Tournament): Int32Array {
   return index;
 }
 
-/**
- * Everyone's stack between hands, biggest first. Small fields rebuild it every
- * hand; big ones about once per round of hands across the tables (a bot's idea
- * of its rank may be a few hands stale).
- */
-let rankCache: { players: readonly TourPlayer[]; dealt: number; sorted: Float64Array } | null = null;
-function stacksBiggestFirst(t: Tournament): Float64Array {
-  const c = rankCache;
-  const stale =
-    !c ||
-    c.players.length !== t.players.length ||
-    t.handsDealt < c.dealt ||
-    (c.players !== t.players && (t.players.length < 200 || t.handsDealt - c.dealt >= activeCount(t)));
-  if (stale) {
-    const sorted = Float64Array.from(t.players, (p) => p.stack).sort().reverse();
-    rankCache = { players: t.players, dealt: t.handsDealt, sorted };
-  }
-  return rankCache!.sorted;
-}
-const activeCount = (t: Tournament) => activeTables(t).length;
-
 /** Finishing place (1 = winner), or null while still playing. */
 export function placeIn(t: Tournament, player: number): number | null {
   const i = t.bustOrder.indexOf(player);
@@ -647,23 +626,13 @@ export function playerToAct(t: Tournament, tableId: number): number | null {
 export function tourInfo(t: Tournament, player: number): TournamentInfo {
   // Chips are never created or lost, so the chips in play are every entry's starting stack.
   const chipsInPlay = t.players.length * t.options.startingStack;
-  const mine = liveStack(t, player);
   const left = playersLeft(t);
-  const sorted = stacksBiggestFirst(t);
-  let lo = 0;
-  let hi = sorted.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (sorted[mid]! > mine) lo = mid + 1;
-    else hi = mid;
-  }
   const payouts = t.payouts;
   const table = tableOf(t, player);
   return {
     playersLeft: left,
     placesPaid: payouts.length,
     averageStack: Math.round(chipsInPlay / Math.max(1, left)),
-    myRank: Math.max(1, Math.min(left, 1 + lo)),
     nextPayJump: (payouts[left - 2] ?? 0) - (payouts[left - 1] ?? 0),
     chipsInPlay,
     level: (table === null ? 0 : t.tables[table]!.levelIndex) + 1,

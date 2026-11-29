@@ -112,7 +112,7 @@ describe("tournament skills", () => {
   });
 
   it("tightens up on the bubble by Bubble tightness", () => {
-    const bubble: TournamentInfo = { playersLeft: 46, placesPaid: 45, averageStack: 1000, myRank: 20, nextPayJump: 0, chipsInPlay: 46000, level: 5 };
+    const bubble: TournamentInfo = { playersLeft: 46, placesPaid: 45, averageStack: 1000, nextPayJump: 0, chipsInPlay: 46000, level: 5 };
     const far: TournamentInfo = { ...bubble, playersLeft: 400 };
     const tight = withSkills({ bubbleTightness: 95, icmAwareness: 50, handsPlayed: 70 });
     const loose = withSkills({ bubbleTightness: 5, icmAwareness: 5, handsPlayed: 70 });
@@ -208,7 +208,7 @@ describe("ICM with real payouts", () => {
       hand = actInHand(hand, { type: "raise", to: shove.maxRaiseTo });
       const legal = legalActions(hand.betting)!;
       expect(legal.seat).toBe(0);
-      const tournament: TournamentInfo = { playersLeft: 4, placesPaid: 3, averageStack: 2250, myRank: 3, nextPayJump: 1, chipsInPlay: 9000, level: 6, payouts };
+      const tournament: TournamentInfo = { playersLeft: 4, placesPaid: 3, averageStack: 2250, nextPayJump: 1, chipsInPlay: 9000, level: 6, payouts };
       const action = chooseSkilledAction(botView(hand, legal.seat), legal, withSkills({ icmAwareness, bubbleTightness: 50 }), rng, { tournament });
       if (action.type !== "fold") calls++;
     }
@@ -247,7 +247,7 @@ describe("re-entry decisions", () => {
 });
 
 describe("gambling as re-entry closes", () => {
-  const info = (reEntryLeftMs: number | undefined, reEntryChance = 0.9) => ({ playersLeft: 20, placesPaid: 4, averageStack: 1000, myRank: 5, nextPayJump: 0, chipsInPlay: 20000, level: 2, reEntryLeftMs, reEntryChance });
+  const info = (reEntryLeftMs: number | undefined, reEntryChance = 0.9) => ({ playersLeft: 20, placesPaid: 4, averageStack: 1000, nextPayJump: 0, chipsInPlay: 20000, level: 2, reEntryLeftMs, reEntryChance });
   it("only in the last 20 minutes, growing to the close, in proportion to how likely the player is to buy in again", () => {
     const skills = withSkills({});
     expect(gambleFactor(skills, info(undefined))).toBe(0);

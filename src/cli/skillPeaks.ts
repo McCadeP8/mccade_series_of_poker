@@ -20,7 +20,7 @@ const ONLY = process.argv[4]?.split(",") as SkillName[] | undefined;
 const SEATS = 6;
 const BB = 10;
 
-const BUBBLE: TournamentInfo = { playersLeft: 46, placesPaid: 45, averageStack: 1000, myRank: 20, nextPayJump: 0, chipsInPlay: 46000, level: 8 };
+const BUBBLE: TournamentInfo = { playersLeft: 46, placesPaid: 45, averageStack: 1000, nextPayJump: 0, chipsInPlay: 46000, level: 8 };
 const SETUP: Partial<Record<SkillName, { stackBb?: number; tournament?: TournamentInfo; tilt?: boolean }>> = {
   shovePoint: { stackBb: 20 },
   bubbleTightness: { tournament: BUBBLE },

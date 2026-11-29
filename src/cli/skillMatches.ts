@@ -18,7 +18,7 @@ const MODE = (process.argv[4] ?? "hu") as "hu" | "six";
 const BB = 10;
 
 /** Sitting on the bubble of a 500-player event: 46 left, 45 paid. */
-const BUBBLE: TournamentInfo = { playersLeft: 46, placesPaid: 45, averageStack: 1000, myRank: 20, nextPayJump: 0, chipsInPlay: 46000, level: 8 };
+const BUBBLE: TournamentInfo = { playersLeft: 46, placesPaid: 45, averageStack: 1000, nextPayJump: 0, chipsInPlay: 46000, level: 8 };
 
 /** Some skills only act in particular situations; their matches are set up for them. */
 const SETUP: Partial<Record<SkillName, { stackBb?: number; tournament?: TournamentInfo; tilt?: boolean; note: string }>> = {

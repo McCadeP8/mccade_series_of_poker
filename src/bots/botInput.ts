@@ -48,8 +48,6 @@ export interface TournamentInfo {
   readonly playersLeft: number;
   readonly placesPaid: number;
   readonly averageStack: number;
-  /** Chip rank of this player among everyone left, 1 = chip leader. */
-  readonly myRank: number;
   /** Prize for the next place up the ladder minus this player's current minimum prize. */
   readonly nextPayJump: number;
   readonly chipsInPlay: number;
@@ -261,7 +259,6 @@ export function buildBotInput(view: BotView, context: BotInputContext = {}): Bot
   put("bubbleDistance", t ? Math.max(0, t.playersLeft - t.placesPaid) : 0);
   put("nextPayJump", t?.nextPayJump ?? 0);
   put("averageStack", t?.averageStack ?? Math.round(chipsOnTable / count));
-  put("myRank", t?.myRank ?? 0);
   put("chipsOnTable", chipsOnTable);
   put("chipsInPlay", t?.chipsInPlay ?? chipsOnTable);
 

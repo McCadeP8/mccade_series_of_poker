@@ -319,8 +319,6 @@ describe("big fields", () => {
     for (const p of t.players.filter((x) => x.stack > 0).slice(0, 20)) {
       const info = tourInfo(t, p.id);
       expect(info.chipsInPlay).toBe(200 * EIGHTEEN_PLAYER.startingStack);
-      expect(info.myRank).toBeGreaterThanOrEqual(1);
-      expect(info.myRank).toBeLessThanOrEqual(info.playersLeft);
     }
   });
 });

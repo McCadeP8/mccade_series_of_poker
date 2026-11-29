@@ -412,7 +412,6 @@ export function tournamentInfo(session: Session, tableSeat: number): TournamentI
     playersLeft: left,
     placesPaid: payouts.length,
     averageStack: Math.round(chipsInPlay / Math.max(1, left)),
-    myRank: 1 + stacks.filter((s) => s > mine).length,
     nextPayJump: nextUp - bustNow,
     chipsInPlay,
     level: session.levelIndex + 1,
