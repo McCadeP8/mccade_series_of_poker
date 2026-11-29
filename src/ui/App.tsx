@@ -5,7 +5,8 @@ import { gridOf, handRow, type HandRow } from "../career/handRows";
 import { saveEventHands } from "../career/handStore";
 import { careerNotesKey, notesFor, noteOn, saveNote } from "./notes";
 import type { WorldStart } from "./Series";
-import { loadWorld, saveWorld, settle } from "../series/store";
+import { loadWorld, settle, worldEvents } from "../series/store";
+import { currentWorld, flushWorld, kick, openWorld, patchWorld, setHeroClock, startCatcher } from "../series/catcher";
 import { seriesTimeOf, timesOf } from "../series/world";
 import { createPortal } from "react-dom";
 import { cantAfford, finishEvent, payEntry, pendingEvent, pendingOf, resultKey, seriesDate, type CalendarEvent, type ReEntryChoice } from "../career/career";
@@ -756,14 +757,29 @@ interface GameStart {
  * and the series clock moves to where your table got to.
  */
 async function handBack(careerKey: string, event: EventDef, save: SavedGame): Promise<void> {
-  const world = await loadWorld(careerKey);
-  if (!world) return;
-  const times = timesOf(event, world.season);
+  // Through the world in memory, where the catcher is working on the other events: only this event (and the clock) change.
+  if (!(await worldLoaded(careerKey))) return;
   const { tour, banks, ...hero } = save;
   const tourPlayers = tour.players.filter((p) => p.person === HERO_PERSON).map((p) => ({ id: p.id, entry: p.entry }));
-  const ev = world.events[event.number] ?? { number: event.number, seed: save.seed };
-  const next = settle({ ...ev, tour, banks: banks.slice(), hero: { ...hero, tourPlayers } as Record<string, unknown>, heroAlive: false });
-  await saveWorld(careerKey, { ...world, clock: times ? Math.max(world.clock, seriesTimeOf(tour, times)) : world.clock, events: { ...world.events, [event.number]: next } });
+  patchWorld(careerKey, (world) => {
+    const times = timesOf(event, world.season);
+    const ev = world.events[event.number] ?? { number: event.number, seed: save.seed };
+    const next = settle({ ...ev, tour, banks: banks.slice(), hero: { ...hero, tourPlayers } as Record<string, unknown>, heroAlive: false });
+    return { ...world, clock: times ? Math.max(world.clock, seriesTimeOf(tour, times)) : world.clock, events: { ...world.events, [event.number]: next } };
+  });
+  await flushWorld();
+  kick();
+}
+
+/** This career's series in memory (loading it if need be), with the catcher playing its other events on. */
+async function worldLoaded(careerKey: string, pool?: readonly Player[]): Promise<boolean> {
+  if (!currentWorld(careerKey)) {
+    const w = await loadWorld(careerKey);
+    if (!w) return false;
+    if (!currentWorld(careerKey)) openWorld(careerKey, w);
+  }
+  if (pool) startCatcher({ careerKey, playable: worldEvents(LIBRARY.events), byId: new Map(pool.map((p) => [p.id, p])) });
+  return true;
 }
 
 function Lobby({
@@ -893,6 +909,12 @@ function Game({
 }) {
   /** Playing an event of the live series: entries are made on the schedule, and the event plays on there after you leave. */
   const inWorld = !!onLeave;
+  // In the live series, the other events catch up in the background while you play, chasing your table's clock.
+  const worldKey = inWorld && CAREER_ID ? careerNotesKey(HERO_PLAYER.id, HERO_PLAYER.career?.startedAt) : null;
+  useEffect(() => {
+    if (worldKey) void worldLoaded(worldKey, pool);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [worldKey]);
   const [seed, setSeed] = useState(start.seed);
   const [opponents, setOpponents] = useState(start.opponents);
   const opponentNames = useMemo(() => opponents.map(nameOf), [opponents]);
@@ -924,6 +946,13 @@ function Game({
   const [playingOut, setPlayingOut] = useState<Progress | null>(null);
 
   const [tour, setTourState] = useState(start.tour);
+  // The series time at your table: the background catcher brings the other events up to it.
+  useEffect(() => {
+    const w = worldKey ? currentWorld(worldKey) : null;
+    const times = w && LIBRARY_EVENT ? timesOf(LIBRARY_EVENT, w.season) : null;
+    if (times) setHeroClock(seriesTimeOf(tour, times));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tour.handsDealt, worldKey]);
   /** You: your latest entry's player id (a re-entry is a new player id). */
   const HERO = latestEntry(tour, HERO_PERSON);
   /** The person playing an entry: re-entries share their first entry's profile and stats. */

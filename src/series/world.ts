@@ -39,7 +39,7 @@ export const eventSeed = (careerSeed: number, season: number, number: number) =>
 
 /** The tournament options for an event in the world (you not registered). */
 export function worldOptions(e: EventDef, seed: number) {
-  return { ...eventOptions(e), seed, heroId: HERO, heroAbsent: true };
+  return { ...eventOptions(e), seed, heroId: HERO, heroAbsent: true, outHandsHeroOnly: true };
 }
 
 /**

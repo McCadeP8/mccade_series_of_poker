@@ -75,6 +75,12 @@ export interface TournamentOptions {
   /** Keep only each table's last this-many hand logs (big fields: memory stays flat). Default: all. */
   readonly historyPerTable?: number;
   /**
+   * Keep the hand each player went out on only for you (big fields: thousands of
+   * busts, each a full hand log, make the tournament slow to save and copy).
+   * Others' last hands are still in their table's recent history.
+   */
+  readonly outHandsHeroOnly?: boolean;
+  /**
    * The event's field character: how tough its players are, before the opponent
    * quality setting shifts it (`src/players/field.ts`; 0 is an ordinary field,
    * +1 about one standard deviation of overall better). Event data only: the
@@ -943,7 +949,8 @@ function settleTable(t: Tournament, table: TableState): Tournament {
     const atMs = Math.min(close, Math.round(clockMs + re.delayMs[0] + rng() * (re.delayMs[1] - re.delayMs[0])));
     arrivals = withArrival(arrivals, { person: who.person, entry: entriesOf({ players, arrivals }, who.person) + 1, flight: who.flight, atMs });
   }
-  const outHands = busted.length > 0 ? { ...t.outHands, ...Object.fromEntries(busted.map((b) => [b.player, log])) } : t.outHands;
+  const kept = t.options.outHandsHeroOnly ? busted.filter((b) => players[b.player]!.isHero) : busted;
+  const outHands = kept.length > 0 ? { ...t.outHands, ...Object.fromEntries(kept.map((b) => [b.player, log])) } : t.outHands;
   const done: TableState = {
     ...table,
     chairs,

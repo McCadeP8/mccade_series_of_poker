@@ -5,21 +5,22 @@
  * prize pool, the winner and the winning hand, your results). Every entry,
  * re-entries included, is made here.
  *
- * The world plays on in the background worker: each running event is caught up
- * to the clock (a minute of series time at a time while you watch, all at once
- * when the clock jumps because you registered for something later).
+ * The world plays on in the background (series/catcher.ts): the events you're
+ * not in are caught up to the clock on a worker of their own, while you watch
+ * and while you play. Registering brings only your event to the moment you sit
+ * down; a skip brings every event, with a progress popup.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { EventDef } from "../events/library";
 import { levelLengthMs, levelStartMs } from "../game/session";
 import type { Player } from "../players/createPlayer";
 import { canReEnter, canRegister, entriesOf, latestEntry, pendingEntryMs, reEnter, registerLate, tournamentClock, type Tournament } from "../game/tournament";
-import { tourRunner } from "../game/tourRunner";
 import { cantAfford, finishEvent, isBusto, pendingEvent, pendingOf, resultKey, type CalendarEvent, type Career, type EntryOutcome, type ReEntryChoice } from "../career/career";
 import { gridOf, type HandRow } from "../career/handRows";
 import { saveEventHands } from "../career/handStore";
 import { clockAt, fieldInit, HERO, liveSummary, seriesTimeOf, startEvent, timesOf, type FinalSummary, type LiveSummary } from "../series/world";
-import { loadWorld, newWorld, saveWorld, seriesOver, settle, worldEvents, type World, type WorldEvent } from "../series/store";
+import { loadWorld, newWorld, seriesOver, worldEvents, type World, type WorldEvent } from "../series/store";
+import { catchUpNow, currentWorld, flushWorld, kick, openWorld, patchEvent, patchWorld, setHeroClock, startCatcher, subscribeCatcher, subscribeWorld, type CatcherStatus } from "../series/catcher";
 import { clockParts, type EventTimes } from "../series/timetable";
 import type { BotStats } from "../bots/skillStats";
 
@@ -78,132 +79,90 @@ export function SeriesScreen({
   const byId = useMemo(() => new Map(pool.map((p) => [p.id, p])), [pool]);
   const playable = useMemo(() => worldEvents(events), [events]);
   const defOf = (n: number) => events.find((e) => e.number === n);
-  const [world, setWorld] = useState<World | null>(null);
-  const worldRef = useRef<World | null>(null);
-  const update = (w: World) => {
-    worldRef.current = w;
-    setWorld(w);
-  };
+  const [world, setWorld] = useState<World | null>(() => currentWorld(careerKey));
+  const worldRef = useRef<World | null>(world);
+  useEffect(
+    () =>
+      subscribeWorld((w) => {
+        worldRef.current = w;
+        setWorld(w);
+      }),
+    [],
+  );
   const [busy, setBusy] = useState<Busy | null>(null);
   const [picking, setPicking] = useState<number | null>(null);
+  const [catching, setCatching] = useState<CatcherStatus | null>(null);
+  useEffect(() => subscribeCatcher(setCatching), []);
   const season = career.season;
 
-  // Load (or start) this career's series.
+  // Load (or start) this career's series; the catcher plays its events on from then on.
   useEffect(() => {
     let live = true;
-    void loadWorld(careerKey).then((w) => {
-      if (!live) return;
-      const fresh = !w || w.season !== season ? newWorld(events, pool, season, careerSeed, (n) => eventSeedFor(careerSeed, season, n)) : w;
-      update(fresh);
-      if (fresh !== w) void saveWorld(careerKey, fresh);
-    });
+    const begin = (w: World) => {
+      openWorld(careerKey, w);
+      startCatcher({ careerKey, playable, byId });
+    };
+    const inMemory = currentWorld(careerKey);
+    if (inMemory && inMemory.season === season) begin(inMemory);
+    else
+      void loadWorld(careerKey).then((w) => {
+        if (!live) return;
+        const fresh = !w || w.season !== season ? newWorld(events, pool, season, careerSeed, (n) => eventSeedFor(careerSeed, season, n)) : w;
+        begin(fresh);
+        if (fresh !== w) void flushWorld();
+      });
     return () => {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [careerKey, season]);
 
-  // The clock ticks a second a second, unless you're alive in an event or the world is catching up.
+  // The clock ticks a second a second, unless you're alive in an event or a catch-up you asked for is running.
   useEffect(() => {
     if (!world || alive || busy) return;
     const timer = window.setInterval(() => {
-      const w = worldRef.current;
-      if (w) update({ ...w, clock: w.clock + 1000 });
+      patchWorld(careerKey, (w) => ({ ...w, clock: w.clock + 1000 }));
+      kick();
     }, 1000);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [!!world, alive, busy]);
 
-  // Save the clock now and then (each catch-up saves everything).
+  // Leaving the schedule: save where things stand (the catcher carries on).
+  useEffect(() => () => void flushWorld(), []);
+
+  // Events you played that the catcher has finished: their results go into your career.
   useEffect(() => {
     if (!world) return;
-    const timer = window.setInterval(() => worldRef.current && void saveWorld(careerKey, worldRef.current), 15_000);
-    return () => window.clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [!!world, careerKey]);
-
-  /** Plays every event on to `until` (one at a time in the worker); records your results as events end. */
-  const running = useRef(false);
-  const queue = useRef<Promise<void>>(Promise.resolve());
-  /** The label of a run you asked for that is waiting: the run going on ahead of it shows its progress under it. */
-  const waiting = useRef<string | null>(null);
-  /**
-   * The background top-up (no label) is skipped while a run is going; a run you
-   * asked for (a skip or a registration) waits its turn behind it, with the popup up meanwhile.
-   */
-  const catchUp = (until: number, label?: string): Promise<void> => {
-    if (!label && running.current) return Promise.resolve();
-    if (label) {
-      waiting.current = label;
-      setBusy({ label, step: 0, steps: 1, frac: 0 });
-    }
-    const next = queue.current.then(() => runCatchUp(until, label));
-    queue.current = next.catch(() => undefined);
-    return next;
-  };
-  const runCatchUp = async (until: number, asked?: string) => {
-    running.current = true;
-    if (asked) waiting.current = null;
-    // A background top-up borrows the label of a run waiting behind it, so the popup keeps moving.
-    const shown = () => asked ?? waiting.current ?? undefined;
-    try {
-      let w = worldRef.current!;
-      // The events that have play to catch up on, for the progress bar.
-      const todo = playable.filter((e) => {
-        const t = timesOf(e, w.season);
-        const ev = w.events[e.number];
-        return t && ev && !ev.final && !ev.heroAlive && t.from <= until && (!ev.tour || seriesTimeOf(ev.tour, t) < until - 1000);
-      });
-      let step = 0;
-      if (shown() && todo.length > 0) setBusy({ label: shown()!, step: 0, steps: todo.length, frac: 0 });
-      for (const e of playable) {
-        const times = timesOf(e, w.season);
-        let ev: WorldEvent | undefined = w.events[e.number];
-        if (!times || !ev || ev.final || ev.heroAlive || times.from > until) continue;
-        if (!ev.tour) {
-          const opponents = (w.fields[e.number] ?? []).map((id) => byId.get(id)!).filter(Boolean);
-          ev = { ...ev, tour: startEvent(e, ev.seed, "You", opponents), banks: [] };
-        }
-        if (seriesTimeOf(ev.tour!, times) < until - 1000) {
-          const at = step++;
-          const from = tournamentClock(ev.tour!);
-          const to = Math.max(from + 1, clockAt(ev.tour!, times, until));
-          const show = (detail: string, clockMs: number) =>
-            shown() && setBusy({ label: shown()!, step: at, steps: Math.max(todo.length, at + 1), event: `#${e.number} ${title(e.name)}`, detail, frac: Math.min(1, Math.max(0, (clockMs - from) / (to - from))) });
-          show("Shuffling up and dealing", from);
-          const init = fieldInit(w.fields[e.number] ?? [], byId);
-          const { tour, banks } = await tourRunner().run(
-            { kind: "series", tour: ev.tour!, banks: ev.banks ?? [], init, times, untilMs: until, seed: (ev.seed + Math.floor(until / 60_000)) >>> 0 },
-            (p) => show(`${count(p.playersLeft)} players left of ${count(p.entries)} entries · ${count(p.handsDealt)} hands dealt`, p.clockMs ?? from),
-          );
-          ev = { ...ev, tour, banks };
-        }
-        ev = settle(ev);
-        w = { ...worldRef.current!, events: { ...worldRef.current!.events, [e.number]: ev } };
-        update(w);
-        if (ev.final && ev.hero && !ev.recorded) {
-          recordResults(e, ev);
-          w = { ...worldRef.current!, events: { ...worldRef.current!.events, [e.number]: { ...ev, recorded: true } } };
-          update(w);
-        }
+    for (const e of playable) {
+      const ev = world.events[e.number];
+      if (ev?.final && ev.hero && !ev.recorded) {
+        recordResults(e, ev);
+        patchEvent(careerKey, { ...ev, recorded: true }, true);
       }
-      void saveWorld(careerKey, worldRef.current!);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [world]);
+
+  /** A catch-up you asked for, with the popup. */
+  const runWithPopup = async (until: number, label: string, only?: number[]) => {
+    setBusy({ label, step: 0, steps: 1, frac: 0 });
+    try {
+      await catchUpNow(until, only, (p) => {
+        const def = defOf(p.eventNumber);
+        setBusy({
+          label,
+          step: p.step,
+          steps: p.steps,
+          event: def ? `#${def.number} ${title(def.name)}` : undefined,
+          detail: p.progress ? `${count(p.progress.playersLeft)} players left of ${count(p.progress.entries)} entries · ${count(p.progress.handsDealt)} hands dealt` : "Shuffling up and dealing",
+          frac: p.frac,
+        });
+      });
     } finally {
-      running.current = false;
-      // A background top-up leaves alone the popup of a run waiting behind it.
-      if (asked) setBusy(null);
+      setBusy(null);
     }
   };
-
-  // While you watch, the world keeps up with the clock: every minute of series time.
-  const lastRun = useRef(0);
-  useEffect(() => {
-    if (!world || busy || running.current) return;
-    if (world.clock - lastRun.current < 60_000) return;
-    lastRun.current = world.clock;
-    void catchUp(world.clock);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [world?.clock]);
 
   /** An event is over and you played it: each entry's result goes into your career. */
   const recordResults = (e: EventDef, ev: WorldEvent) => {
@@ -230,18 +189,23 @@ export function SeriesScreen({
     }
   };
 
-  /** Register (or re-enter): moves the clock to when you sit down, catches the world up, pays, and seats you. */
+  /**
+   * Register (or re-enter): moves the clock to when you sit down, brings your
+   * event (only) to that moment, pays, and seats you. The other events catch up
+   * in the background, while you play.
+   */
   const register = async (e: EventDef, entryMs: number | null) => {
     const w = worldRef.current!;
     const times = timesOf(e, w.season)!;
     const why = cantAfford(career, e.buyIn);
     if (why) return window.alert(why);
     const target = entryMs === null ? w.clock : Math.max(w.clock, times.dayStarts[0]! + entryMs);
-    if (target > w.clock) update({ ...w, clock: target });
-    await catchUp(target, `Getting you to #${e.number} ${title(e.name)}: ${dateOnly(target)}, ${clockOnly(target)}`);
-    let ev = worldRef.current!.events[e.number]!;
+    if (target > w.clock) patchWorld(careerKey, (x) => ({ ...x, clock: Math.max(x.clock, target) }));
+    await runWithPopup(target, `Getting you to #${e.number} ${title(e.name)}: ${dateOnly(target)}, ${clockOnly(target)}`, [e.number]);
+    const now = worldRef.current!;
+    let ev = now.events[e.number]!;
     if (!ev.tour) {
-      const opponents = (w.fields[e.number] ?? []).map((id) => byId.get(id)!);
+      const opponents = (now.fields[e.number] ?? []).map((id) => byId.get(id)!);
       ev = { ...ev, tour: startEvent(e, ev.seed, "You", opponents), banks: [] };
     }
     const tour = ev.tour!;
@@ -261,17 +225,18 @@ export function SeriesScreen({
       return { ...c, bankroll: owe, pending, active: undefined };
     });
     const next: WorldEvent = { ...ev, tour: seated, heroAlive: true };
-    update({ ...worldRef.current!, events: { ...worldRef.current!.events, [e.number]: next } });
-    await saveWorld(careerKey, worldRef.current!);
-    onPlay({ event: e, tour: seated, banks: (ev.banks ?? []).slice(), opponents: (w.fields[e.number] ?? []).map((id) => byId.get(id)!), hero: ev.hero });
+    patchEvent(careerKey, next);
+    await flushWorld();
+    setHeroClock(target);
+    onPlay({ event: e, tour: seated, banks: (ev.banks ?? []).slice(), opponents: (now.fields[e.number] ?? []).map((id) => byId.get(id)!), hero: ev.hero });
   };
 
   /** Moves the clock on (when you choose to let time pass) and catches every event up. */
   const skipTo = async (to: number) => {
     const w = worldRef.current;
     if (!w || to <= w.clock) return;
-    update({ ...w, clock: to });
-    await catchUp(to, `Running the series to ${dateOnly(to)}, ${clockOnly(to)}`);
+    patchWorld(careerKey, (x) => ({ ...x, clock: Math.max(x.clock, to) }));
+    await runWithPopup(to, `Running the series to ${dateOnly(to)}, ${clockOnly(to)}`);
   };
 
   if (!world) return <div className="sched-loading">Setting up the {2026 + season} series…</div>;
@@ -346,6 +311,7 @@ export function SeriesScreen({
               alive={alive}
               picking={picking === c.number}
               disabled={!!busy}
+              simulating={catching?.eventNumber === c.number}
               onPick={() => setPicking(picking === c.number ? null : c.number)}
               onRegister={(ms) => {
                 setPicking(null);
@@ -372,7 +338,25 @@ function eventSeedFor(careerSeed: number, season: number, n: number) {
   return ((careerSeed ^ Math.imul(season + 1, 0x9e3779b9) ^ Math.imul(n, 0x85ebca6b)) >>> 0) || 1;
 }
 
-function EventTile({
+/**
+ * A tile is drawn again only when something it shows can have changed: its own
+ * event, your career, the flags passed in, or (while the event is under way,
+ * for the registration countdown) the clock. Forty-odd tiles redrawn every
+ * second of the clock was most of the schedule's work.
+ */
+const EventTile = memo(EventTileView, (a, b) => {
+  if (a.e !== b.e || a.career !== b.career || a.alive?.eventNumber !== b.alive?.eventNumber || (a.alive === null) !== (b.alive === null)) return false;
+  if (a.times.from !== b.times.from) return false;
+  if (a.picking !== b.picking || a.disabled !== b.disabled || a.simulating !== b.simulating) return false;
+  const n = a.e.number;
+  const ev = b.world.events[n];
+  if (a.world.events[n] !== ev || a.world.season !== b.world.season) return false;
+  if (ev?.tour && !ev.final) return a.world.clock === b.world.clock;
+  // Not started or over: only crossing the start matters.
+  return a.world.clock >= a.times.from === b.world.clock >= b.times.from;
+});
+
+function EventTileView({
   e,
   times,
   world,
@@ -380,6 +364,7 @@ function EventTile({
   alive,
   picking,
   disabled,
+  simulating,
   onPick,
   onRegister,
 }: {
@@ -390,6 +375,8 @@ function EventTile({
   alive: { eventNumber: number | null } | null;
   picking: boolean;
   disabled: boolean;
+  /** The background catcher is playing this event right now. */
+  simulating: boolean;
   onPick: () => void;
   onRegister: (entryMs: number | null) => void;
 }) {
@@ -398,6 +385,8 @@ function EventTile({
   const started = world.clock >= times.from && !!tour;
   const live: LiveSummary | null = tour && started ? liveSummary(tour, world.clock, times) : null;
   const final: FinalSummary | null = ev?.final ?? null;
+  // Behind the series clock: the catcher is bringing it up (it shows where it has got to).
+  const catchingUp = !!live && !live.bagged && !alive && world.clock - seriesTimeOf(tour!, times) > 120_000;
   const mine = tour ? entriesOf(tour, HERO) : (ev?.final?.yours.length ?? 0);
   const maxEntries = (e.reEntries === Infinity ? Infinity : e.reEntries + 1);
   const left = maxEntries === Infinity ? Infinity : Math.max(0, maxEntries - mine);
@@ -470,6 +459,7 @@ function EventTile({
           <span>
             Level <b>{live.level}</b>
             {live.bagged ? " (bagged for the night)" : ""}
+            {catchingUp && <span className="series-catching">{simulating ? " · simulating…" : " · catching up"}</span>}
           </span>
           <span>
             Average <b>{count(live.averageStack)}</b> ({live.bigBlind ? Math.round(live.averageStack / live.bigBlind) : 0} BB)
