@@ -1001,7 +1001,8 @@ export function organise(t: Tournament): Tournament {
 
   // End of the day: once every table has stopped, bag and redraw for the next day.
   // Late registration can run on into the next day (entries close at the start of a level, whatever the day).
-  if (playersLeft(next) >= 2 && next.arrivals.every((a) => a.atMs > tournamentClock(next))) {
+  const now = tournamentClock(next);
+  if (playersLeft(next) >= 2 && next.arrivals.every((a) => a.atMs > now)) {
     const end = dayEndMs(next);
     const allIdle = tables().every(idle) && next.pendingBusts.length === 0;
     const byLevels = end < Infinity && tables().every((x) => x.clockMs >= end || occupied(x) < 2);
@@ -1133,10 +1134,40 @@ function registration(t: Tournament): Tournament {
 
 /** How many entries a person has, played or still to come. */
 export function entriesOf(t: Pick<Tournament, "players" | "arrivals">, person: number): number {
-  let n = 0;
-  for (const p of t.players) if (p.person === person) n++;
-  for (const a of t.arrivals) if (a.person === person) n++;
-  return n;
+  const { seated, arriving } = entryCounts(t);
+  return (seated.get(person) ?? 0) + (arriving.get(person) ?? 0);
+}
+
+/**
+ * Entries by person: bots ask on every decision, and a big field has thousands
+ * of entries to count. Entries are only ever added to the end of `players`
+ * (stacks change, ids never do), so the seated count is kept per event and
+ * topped up as the list grows; arrivals are counted once per arrivals array.
+ */
+const seatedCounts = new WeakMap<object, { length: number; lastPerson: number; lastEntry: number; counts: Map<number, number> }>();
+const arrivalCounts = new WeakMap<readonly Arrival[], Map<number, number>>();
+function entryCounts(t: Pick<Tournament, "players" | "arrivals">): { seated: Map<number, number>; arriving: Map<number, number> } {
+  // Kept per event (its options object), checked against the last entry counted in case two events share options.
+  const key: object = (t as Partial<Tournament>).options ?? t.players;
+  let s = seatedCounts.get(key);
+  const lastCounted = s && s.length > 0 ? t.players[s.length - 1] : undefined;
+  const same = s && s.length <= t.players.length && (s.length === 0 || (lastCounted?.person === s.lastPerson && lastCounted?.entry === s.lastEntry));
+  if (!s || !same) seatedCounts.set(key, (s = { length: 0, lastPerson: -1, lastEntry: -1, counts: new Map() }));
+  for (let i = s.length; i < t.players.length; i++) {
+    const p = t.players[i]!.person;
+    s.counts.set(p, (s.counts.get(p) ?? 0) + 1);
+  }
+  s.length = t.players.length;
+  const last = t.players[s.length - 1];
+  s.lastPerson = last?.person ?? -1;
+  s.lastEntry = last?.entry ?? -1;
+  let arriving = arrivalCounts.get(t.arrivals);
+  if (!arriving) {
+    arriving = new Map();
+    for (const x of t.arrivals) arriving.set(x.person, (arriving.get(x.person) ?? 0) + 1);
+    arrivalCounts.set(t.arrivals, arriving);
+  }
+  return { seated: s.counts, arriving };
 }
 
 /** A person's latest entry (their player id), or -1 if they haven't been seated yet. */
