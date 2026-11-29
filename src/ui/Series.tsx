@@ -84,7 +84,7 @@ export function SeriesScreen({
     worldRef.current = w;
     setWorld(w);
   };
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useState<Busy | null>(null);
   const [picking, setPicking] = useState<number | null>(null);
   const season = career.season;
 
@@ -124,11 +124,38 @@ export function SeriesScreen({
 
   /** Plays every event on to `until` (one at a time in the worker); records your results as events end. */
   const running = useRef(false);
-  const catchUp = async (until: number, label?: string) => {
-    if (running.current) return;
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  /** The label of a run you asked for that is waiting: the run going on ahead of it shows its progress under it. */
+  const waiting = useRef<string | null>(null);
+  /**
+   * The background top-up (no label) is skipped while a run is going; a run you
+   * asked for (a skip or a registration) waits its turn behind it, with the popup up meanwhile.
+   */
+  const catchUp = (until: number, label?: string): Promise<void> => {
+    if (!label && running.current) return Promise.resolve();
+    if (label) {
+      waiting.current = label;
+      setBusy({ label, step: 0, steps: 1, frac: 0 });
+    }
+    const next = queue.current.then(() => runCatchUp(until, label));
+    queue.current = next.catch(() => undefined);
+    return next;
+  };
+  const runCatchUp = async (until: number, asked?: string) => {
     running.current = true;
+    if (asked) waiting.current = null;
+    // A background top-up borrows the label of a run waiting behind it, so the popup keeps moving.
+    const shown = () => asked ?? waiting.current ?? undefined;
     try {
       let w = worldRef.current!;
+      // The events that have play to catch up on, for the progress bar.
+      const todo = playable.filter((e) => {
+        const t = timesOf(e, w.season);
+        const ev = w.events[e.number];
+        return t && ev && !ev.final && !ev.heroAlive && t.from <= until && (!ev.tour || seriesTimeOf(ev.tour, t) < until - 1000);
+      });
+      let step = 0;
+      if (shown() && todo.length > 0) setBusy({ label: shown()!, step: 0, steps: todo.length, frac: 0 });
       for (const e of playable) {
         const times = timesOf(e, w.season);
         let ev: WorldEvent | undefined = w.events[e.number];
@@ -138,11 +165,16 @@ export function SeriesScreen({
           ev = { ...ev, tour: startEvent(e, ev.seed, "You", opponents), banks: [] };
         }
         if (seriesTimeOf(ev.tour!, times) < until - 1000) {
-          if (label) setBusy(`${label} · #${e.number} ${title(e.name)}`);
+          const at = step++;
+          const from = tournamentClock(ev.tour!);
+          const to = Math.max(from + 1, clockAt(ev.tour!, times, until));
+          const show = (detail: string, clockMs: number) =>
+            shown() && setBusy({ label: shown()!, step: at, steps: Math.max(todo.length, at + 1), event: `#${e.number} ${title(e.name)}`, detail, frac: Math.min(1, Math.max(0, (clockMs - from) / (to - from))) });
+          show("Shuffling up and dealing", from);
           const init = fieldInit(w.fields[e.number] ?? [], byId);
           const { tour, banks } = await tourRunner().run(
             { kind: "series", tour: ev.tour!, banks: ev.banks ?? [], init, times, untilMs: until, seed: (ev.seed + Math.floor(until / 60_000)) >>> 0 },
-            (p) => label && setBusy(`${label} · #${e.number} ${title(e.name)}: ${count(p.playersLeft)} left of ${count(p.entries)}`),
+            (p) => show(`${count(p.playersLeft)} players left of ${count(p.entries)} entries · ${count(p.handsDealt)} hands dealt`, p.clockMs ?? from),
           );
           ev = { ...ev, tour, banks };
         }
@@ -158,7 +190,8 @@ export function SeriesScreen({
       void saveWorld(careerKey, worldRef.current!);
     } finally {
       running.current = false;
-      setBusy(null);
+      // A background top-up leaves alone the popup of a run waiting behind it.
+      if (asked) setBusy(null);
     }
   };
 
@@ -205,7 +238,7 @@ export function SeriesScreen({
     if (why) return window.alert(why);
     const target = entryMs === null ? w.clock : Math.max(w.clock, times.dayStarts[0]! + entryMs);
     if (target > w.clock) update({ ...w, clock: target });
-    await catchUp(target, `Running the series to ${dateOnly(target)}, ${clockOnly(target)}`);
+    await catchUp(target, `Getting you to #${e.number} ${title(e.name)}: ${dateOnly(target)}, ${clockOnly(target)}`);
     let ev = worldRef.current!.events[e.number]!;
     if (!ev.tour) {
       const opponents = (w.fields[e.number] ?? []).map((id) => byId.get(id)!);
@@ -299,7 +332,7 @@ export function SeriesScreen({
         </button>
       )}
       {broke && <p className="sched-empty finish-down">Your bankroll doesn't cover any event: see your career for a fresh start.</p>}
-      {busy && <div className="series-busy" role="status">{busy}…</div>}
+      {busy && <BusyPopup busy={busy} />}
 
       <div className="series-list">
         {dated.map(({ c, def, times }) =>
@@ -564,4 +597,33 @@ function levelNumber(e: EventDef, clockMs: number): number {
   let lv = 1;
   while (lv < e.levels.length && levelStartMs({ levels: e.levels }, lv) <= clockMs) lv++;
   return lv;
+}
+
+/** What the series is busy simulating, for the progress popup. */
+interface Busy {
+  readonly label: string;
+  /** The event being run (0-based) out of `steps`. */
+  readonly step: number;
+  readonly steps: number;
+  readonly event?: string;
+  readonly detail?: string;
+  /** How far through this event's catch-up, 0 to 1. */
+  readonly frac: number;
+}
+
+/** A popup over the schedule while the series runs on: which event, how far, and the whole job's bar. */
+function BusyPopup({ busy }: { busy: Busy }) {
+  const overall = Math.min(1, (busy.step + busy.frac) / Math.max(1, busy.steps));
+  return (
+    <div className="series-busy-back" role="status" aria-live="polite">
+      <div className="series-busy-pop">
+        <div className="series-busy-label">{busy.label}</div>
+        <div className="series-busy-event">{busy.event ? <>Simulating <b>{busy.event}</b></> : "Getting the tables ready"}</div>
+        <div className="series-busy-bar"><span style={{ width: `${Math.round(busy.frac * 100)}%` }} /></div>
+        <div className="series-busy-detail">{busy.detail ?? " "}</div>
+        <div className="series-busy-bar series-busy-total"><span style={{ width: `${Math.round(overall * 100)}%` }} /></div>
+        <div className="series-busy-detail">Event {Math.min(busy.step + 1, busy.steps)} of {busy.steps} to catch up · {Math.round(overall * 100)}% overall</div>
+      </div>
+    </div>
+  );
 }

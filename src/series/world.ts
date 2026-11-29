@@ -105,8 +105,8 @@ export function advanceEvent(t: Tournament, times: EventTimes, seriesMs: number,
     if (seriesMs < dayStart) break; // overnight, or not started yet
     const target = clockAt(tour, times, seriesMs);
     const before = tournamentClock(tour);
-    // A chunk at a time (an hour of clock), so progress can be shown.
-    tour = organise(advanceTables(tour, decide, Math.min(target, before + 3_600_000), null, true));
+    // A chunk at a time (two minutes of clock), so progress can be shown.
+    tour = organise(advanceTables(tour, decide, Math.min(target, before + 120_000), null, true));
     while (banks.length < tour.players.length + tour.arrivals.length) banks.push(TIME_BANK_MS);
     onProgress?.(tour);
     if (tour.day !== day) continue; // the day ended: the next starts on its own date
@@ -170,7 +170,8 @@ export function liveSummary(t: Tournament, seriesMs: number, times: EventTimes):
     minCash: t.payouts[t.payouts.length - 1] ?? 0,
     firstPrize: t.payouts[0] ?? 0,
     registrationOpen: t.registrationOpen,
-    bagged: seriesTimeOf(t, times) < seriesMs - 60_000 && seriesMs >= dayStart,
+    // Overnight: today is done and the next day has not started yet (not merely behind the clock while it catches up).
+    bagged: seriesMs < dayStart,
   };
 }
 
