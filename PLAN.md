@@ -432,6 +432,8 @@ Work is committed on the `build` branch (`main` has no commits yet); steps 22b a
 - `src/game/session.ts`: the single-table view the game screen draws (`tableView` turns the tournament into one).
 - `src/bots/`: bot decisions (`skilledBot.ts`), think time, stats tracking.
 - `src/career/career.ts`: career money, results, summary, the series calendar (pure, tested). `src/ui/Career.tsx`: schedule, career screen, busto. `src/game/save.ts`: save and resume.
+- `src/series/`: the live series: `timetable.ts` (dates), `world.ts` (fields, advancing an event, summaries), `store.ts` (saved world), `catcher.ts` (the world in memory and the background catch-up). `src/ui/Series.tsx`: the schedule screen.
+- `data/events/events.csv`, `structures.csv`: the event sheets (read by `src/events/library.ts`).
 - `src/ui/App.tsx`: the game screen (large). `Leaderboard.tsx`, `Structure.tsx`, `FinishScreen.tsx`: the popups.
 
 ### Working with McCade
@@ -472,6 +474,18 @@ The series becomes a live world: every event runs on one series clock whether yo
 
 **Built (November 27, 2026): stages A to D.** `src/series/timetable.ts` (dates, day starts, overlaps), `src/series/world.ts` (fields, `startEvent`, `advanceEvent`, summaries), `src/series/store.ts` (saved per career, gzipped), worker job `series`, `src/ui/Series.tsx` (the screen). The career now keeps `pending`: every event paid into whose result isn't in yet. Skip-ahead buttons by the clock (+1 hour, next event, next day's play, end of the series) let time pass when you choose; otherwise it ticks a second a second. Checked in the browser: registered for #3 at its start (the world ran #2's Day 1 first, about 30 s), Menu showed the paused clock and #2 live on Day 2 with "You're still in another event", busted, back to the schedule with "Re-enter now (1 of 2 buy-ins left)", then "End of series": both events ran to winners in the background, #3's result reached the career (783rd of 788, its 25 hands and stats) and its tile. The engine gained `heroAbsent` and `registerLate`/`canRegister`. Not yet: the series clock in the table's header; the Career page's "season" now means a series year of the live world.
 
+## State of play (November 29, 2026)
+
+**Event sheets.** 49 events: #2 and #3 entered by McCade, plus 47 No-Limit Hold'em events pulled from the 2026 WSOP structure sheets PDF (#1, 10, 11, 13, 16, 18, 19, 24, 25, 26, 29, 31, 32, 34, 36, 39, 41, 43, 44, 46, 50, 51, 56, 59, 61–63, 65, 68, 72, 73, 78, 79, 81, 82, 84–86, 88–90, 93–95, 98–100). Chips and blinds at McCade's 10:1 scale (ante = big blind). From the PDF: buy-in, table size, re-entries, flights, first day, start time, late registration, each day's plan, level lengths by day. **Estimated (the PDF doesn't say): expected entries, prize pool (entries × buy-in less the PDF's house cut) and places paid (15%).** Left out: Limit Hold'em (#30, #38), Heads-Up (#7), Tag Team (#66) and every non-Hold'em event. Simplified: bounty and mystery-bounty events play without bounties; events with a Day 2 per flight merge at Day 2; "down to 15% of the field" became a player count. `events.csv` is now UTF-8 with a `start_time` column.
+
+**Speed (real field sizes, McCade's choice over a fast approximate model).** Fixed two costs that grew with the field: the end-of-day check read the clock once per late arrival, and re-entry counts were recounted on every bot decision. Bots no longer see their chip rank across the field (it fed no decision): they know the average stack and the distance to the money. Measured in Node: a 900-entry event start to finish about 17 s; the Colossus's first hour about 79 s. The browser is about 3× slower. With the background catcher (above) this matters only for the skip buttons on big days.
+
+**Next steps**
+1. McCade plays a full event (#10, $600 Deepstack, about 4,500 entries) and sends notes: pacing, bot play, the bubble and final table, the schedule's results for skipped events.
+2. McCade checks the estimated entries, prize pools and places paid in `events.csv`, and spot-checks a few structures against the PDF.
+3. Then, by priority from the playtest: bounties (six events) and mystery bounties; an event-sheet checker command; the series clock in the table header; a "full results" view for finished events.
+4. Later: other games (Omaha, Stud, mixed), mobile layout, renaming before anything is public.
+
 ## Known gaps
 
 - **Blind structures:** don't tune the current sit-and-go levels further. Once multi-table tournaments are built, McCade will supply real WSOP structures to use instead.
@@ -480,10 +494,9 @@ The series becomes a live world: every event runs on one series clock whether yo
 - A dead small blind can make the hand log's position labels off by one for that hand (positions are named from the button).
 - Short big blind with a big blind ante: the blind is posted first, then whatever is left goes to the ante. This is the TDA rule and the WSOP's practice; the engine's default (`anteFirst` false) already did this.
 
-- Where the 100 events' structure data comes from, and which year's schedule.
 - Big fields: a 1,000-player event is playable (`?event=1000`) and was checked in the browser through its first hands and timed in Node at full size (catch-up between hands 0.1–0.3 s). Not yet played start to finish in the browser. Still rough: the leaderboard's tables grid lists every table (about 110 at the peak). The "out on" hands and the history rebuild were fixed in step 14e.
-- Next steps (November 26, 2026): career mode is built (steps 18 and 27 to 31). It needs more events in the sheet (dates, buy-ins, structures) to make a real series; only event #2 is dated, so today a "series" is one event a summer. Possible next: several events on one day (the WSOP runs them side by side), multi-day events overlapping later days, a cap on how far back a bust can be continued.
-- Career mode known limits: the series day doesn't move by itself (you press "Next day"); a seat left with no save to return to (for example a new event started on the same browser by another player) is closed as "Left unfinished"; lifetime stats count only hands you were dealt; a resumed hand that was saved mid-hand starts its stat flags over (it may miss one or two of that hand's stat chances).
+- Career mode known limits: a seat left with no save to return to (for example a new event started on the same browser by another player) is closed as "Left unfinished"; lifetime stats count only hands you were dealt; a resumed hand that was saved mid-hand starts its stat flags over (it may miss one or two of that hand's stat chances).
 - Blind levels run out at big fields: the last level repeats until the end (a 3,000-player event runs about 86 hours). WSOP structures from McCade will fix this.
-- Special formats each change how a tournament runs, not only its numbers.
+- Special formats each change how a tournament runs, not only its numbers. Not built: bounties, mystery bounties, heads-up brackets, tag team, shootouts, and a person playing a second flight after busting one.
+- Big skips: skipping a whole day while a 10,000+ field is on Day 1 takes many minutes in the browser (the popup shows progress).
 - "WSOP" is a trademark: fine for a personal project, matters if this goes public.
