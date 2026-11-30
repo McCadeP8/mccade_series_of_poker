@@ -339,14 +339,14 @@ export function HandList({ rows, onOpen }: { rows: readonly HandRow[]; onOpen: (
 
 // ---------------------------------------------------------------- event review
 
-interface Series {
+export interface Series {
   readonly name: string;
   readonly className: string;
   readonly values: readonly (number | null)[];
 }
 
 /** A line chart over the hands of an event, with a crosshair and tooltip. One y-axis only. */
-function LineChart({ labels, series, format, ariaLabel }: { labels: readonly string[]; series: readonly Series[]; format: (v: number) => string; ariaLabel: string }) {
+export function LineChart({ labels, series, format, ariaLabel }: { labels: readonly string[]; series: readonly Series[]; format: (v: number) => string; ariaLabel: string }) {
   const [hover, setHover] = useState<number | null>(null);
   const ref = useRef<SVGSVGElement>(null);
   const w = 720;

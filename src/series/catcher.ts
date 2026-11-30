@@ -19,6 +19,7 @@ import { TourRunner } from "../game/tourRunner";
 import type { Progress } from "../game/offscreen";
 import { clockAt, fieldInit, seriesTimeOf, startEvent, timesOf } from "./world";
 import { saveWorld, settle, type World, type WorldEvent } from "./store";
+import { mergeHighlights } from "./review";
 import { tournamentClock, type Tournament } from "../game/tournament";
 
 // ---------------------------------------------------------------- the world in memory
@@ -161,6 +162,12 @@ export function catchUpNow(until: number, only?: readonly number[], onProgress?:
   });
 }
 
+/** Whether any event you're not in is behind `until` (and could be brought up to it). */
+export function anyBehind(careerKey: string, until: number): boolean {
+  const w = currentWorld(careerKey);
+  return !!ctx && !!w && ctx.careerKey === careerKey && behind(ctx, w, until).length > 0;
+}
+
 export function subscribeCatcher(listener: (s: CatcherStatus | null) => void): () => void {
   statusListeners.add(listener);
   listener(status);
@@ -209,7 +216,7 @@ async function step(c: Ctx, e: EventDef, until: number, chunk: number, onProgres
   onProgress?.(0, null);
   setStatus({ eventNumber: e.number, progress: null });
   const init = fieldInit(w.fields[e.number] ?? [], c.byId);
-  const { tour, banks } = await runner!.run(
+  const { tour, banks, highlights } = await runner!.run(
     { kind: "series", tour: ev.tour!, banks: ev.banks ?? [], init, times, untilMs: goal, seed: (ev.seed + Math.floor(goal / 60_000)) >>> 0 },
     (p) => {
       setStatus({ eventNumber: e.number, progress: p });
@@ -219,7 +226,7 @@ async function step(c: Ctx, e: EventDef, until: number, chunk: number, onProgres
   // You may have registered for this event meanwhile: then your table has it, and this result is dropped.
   const now = currentWorld(c.careerKey)?.events[e.number];
   if (!now || now.heroAlive || now.final) return;
-  patchEvent(c.careerKey, settle({ ...now, tour: lighten(tour), banks }));
+  patchEvent(c.careerKey, settle({ ...now, tour: lighten(tour), banks, highlights: mergeHighlights(now.highlights, highlights) }));
 }
 
 async function loop(): Promise<void> {

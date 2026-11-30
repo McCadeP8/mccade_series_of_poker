@@ -13,6 +13,7 @@ import type { Tournament } from "../game/tournament";
 import { isTournamentOver } from "../game/tournament";
 import { decode, encode, gunzip, gzip } from "../game/save";
 import { finalSummary, planFields, timesOf, type FinalSummary } from "./world";
+import { timelineOf, type Highlights, type Timeline } from "./review";
 
 /** What you did in an event so far (your trackers, hand records, feed): kept when you step away, for re-entering and for the result. */
 export type HeroEventData = Record<string, unknown>;
@@ -31,6 +32,10 @@ export interface WorldEvent {
   readonly heroAlive?: boolean;
   /** Your results are in your career. */
   readonly recorded?: boolean;
+  /** The hands worth remembering, picked as it plays (for the review once it's over). */
+  readonly highlights?: Highlights;
+  /** Once it's over: entries by level, players left and the average stack, the money and the days. */
+  readonly timeline?: Timeline;
 }
 
 export interface World {
@@ -89,7 +94,7 @@ export function newWorld(events: readonly EventDef[], pool: readonly Player[], s
 /** An event whose tournament has just finished: keep its summary, drop the tournament. */
 export function settle(ev: WorldEvent): WorldEvent {
   if (!ev.tour || !isTournamentOver(ev.tour)) return ev;
-  return { ...ev, final: finalSummary(ev.tour), tour: undefined, banks: undefined };
+  return { ...ev, final: finalSummary(ev.tour), timeline: timelineOf(ev.tour), tour: undefined, banks: undefined };
 }
 
 /** When the whole series is over: every event finished. */

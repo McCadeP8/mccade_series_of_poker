@@ -20,9 +20,10 @@ import { gridOf, type HandRow } from "../career/handRows";
 import { saveEventHands } from "../career/handStore";
 import { clockAt, fieldInit, HERO, liveSummary, seriesTimeOf, startEvent, timesOf, type FinalSummary, type LiveSummary } from "../series/world";
 import { loadWorld, newWorld, seriesOver, worldEvents, type World, type WorldEvent } from "../series/store";
-import { catchUpNow, currentWorld, flushWorld, kick, openWorld, patchEvent, patchWorld, setHeroClock, startCatcher, subscribeCatcher, subscribeWorld, type CatcherStatus } from "../series/catcher";
+import { anyBehind, catchUpNow, currentWorld, flushWorld, kick, openWorld, patchEvent, patchWorld, setHeroClock, startCatcher, subscribeCatcher, subscribeWorld, type CatcherStatus } from "../series/catcher";
 import { clockParts, type EventTimes } from "../series/timetable";
 import type { BotStats } from "../bots/skillStats";
+import { EventDashboard } from "./EventDashboard";
 
 const money = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
 const count = (n: number) => Math.round(n).toLocaleString("en-US");
@@ -90,7 +91,11 @@ export function SeriesScreen({
     [],
   );
   const [busy, setBusy] = useState<Busy | null>(null);
+  /** The popup put away: the catch-up carries on, the schedule is usable meanwhile. */
+  const [hidden, setHidden] = useState(false);
   const [picking, setPicking] = useState<number | null>(null);
+  /** The finished event whose dashboard is open. */
+  const [reviewing, setReviewing] = useState<number | null>(null);
   const [catching, setCatching] = useState<CatcherStatus | null>(null);
   useEffect(() => subscribeCatcher(setCatching), []);
   const season = career.season;
@@ -101,6 +106,8 @@ export function SeriesScreen({
     const begin = (w: World) => {
       openWorld(careerKey, w);
       startCatcher({ careerKey, playable, byId });
+      // Back from a table (or just opened): everything is brought up to now before you carry on.
+      if (!alive && anyBehind(careerKey, w.clock)) void runWithPopup(w.clock, `Catching the series up to ${dateOnly(w.clock)}, ${clockOnly(w.clock)}`);
     };
     const inMemory = currentWorld(careerKey);
     if (inMemory && inMemory.season === season) begin(inMemory);
@@ -147,6 +154,7 @@ export function SeriesScreen({
   /** A catch-up you asked for, with the popup. */
   const runWithPopup = async (until: number, label: string, only?: number[]) => {
     setBusy({ label, step: 0, steps: 1, frac: 0 });
+    setHidden(false);
     try {
       await catchUpNow(until, only, (p) => {
         const def = defOf(p.eventNumber);
@@ -297,7 +305,15 @@ export function SeriesScreen({
         </button>
       )}
       {broke && <p className="sched-empty finish-down">Your bankroll doesn't cover any event: see your career for a fresh start.</p>}
-      {busy && <BusyPopup busy={busy} />}
+      {reviewing !== null && world.events[reviewing]?.final && defOf(reviewing) && timesOf(defOf(reviewing)!, world.season) && (
+        <EventDashboard e={defOf(reviewing)!} ev={world.events[reviewing]!} times={timesOf(defOf(reviewing)!, world.season)!} career={career} onClose={() => setReviewing(null)} />
+      )}
+      {busy && !hidden && <BusyPopup busy={busy} onHide={() => setHidden(true)} />}
+      {busy && hidden && (
+        <button className="series-busy-mini" onClick={() => setHidden(false)}>
+          {busy.event ? `Simulating ${busy.event}` : busy.label}… {Math.round(((busy.step + busy.frac) / Math.max(1, busy.steps)) * 100)}%
+        </button>
+      )}
 
       <div className="series-list">
         {dated.map(({ c, def, times }) =>
@@ -312,6 +328,7 @@ export function SeriesScreen({
               picking={picking === c.number}
               disabled={!!busy}
               simulating={catching?.eventNumber === c.number}
+              onReview={() => setReviewing(c.number)}
               onPick={() => setPicking(picking === c.number ? null : c.number)}
               onRegister={(ms) => {
                 setPicking(null);
@@ -367,6 +384,7 @@ function EventTileView({
   simulating,
   onPick,
   onRegister,
+  onReview,
 }: {
   e: EventDef;
   times: EventTimes;
@@ -378,6 +396,8 @@ function EventTileView({
   /** The background catcher is playing this event right now. */
   simulating: boolean;
   onPick: () => void;
+  /** Open the finished event's dashboard. */
+  onReview: () => void;
   onRegister: (entryMs: number | null) => void;
 }) {
   const ev = world.events[e.number];
@@ -501,6 +521,9 @@ function EventTileView({
               {final.winningHand.beat.length ? `, beating ${final.winningHand.beat.join(" and ")}` : ""}
             </span>
           )}
+          <button className="sit-chip series-review" onClick={onReview}>
+            Event review →
+          </button>
         </div>
       )}
 
@@ -602,7 +625,7 @@ interface Busy {
 }
 
 /** A popup over the schedule while the series runs on: which event, how far, and the whole job's bar. */
-function BusyPopup({ busy }: { busy: Busy }) {
+function BusyPopup({ busy, onHide }: { busy: Busy; onHide: () => void }) {
   const overall = Math.min(1, (busy.step + busy.frac) / Math.max(1, busy.steps));
   return (
     <div className="series-busy-back" role="status" aria-live="polite">
@@ -613,6 +636,7 @@ function BusyPopup({ busy }: { busy: Busy }) {
         <div className="series-busy-detail">{busy.detail ?? " "}</div>
         <div className="series-busy-bar series-busy-total"><span style={{ width: `${Math.round(overall * 100)}%` }} /></div>
         <div className="series-busy-detail">Event {Math.min(busy.step + 1, busy.steps)} of {busy.steps} to catch up · {Math.round(overall * 100)}% overall</div>
+        <button className="sit-chip series-busy-hide" onClick={onHide}>Keep going in the background</button>
       </div>
     </div>
   );

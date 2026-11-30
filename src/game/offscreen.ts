@@ -14,6 +14,7 @@ import type { EventTimes } from "../series/timetable";
 import type { Player } from "../players/createPlayer";
 import { bankAfter, finalTableBanks, refillBanks, TIME_BANK_MS, TURN_DELAY_MS } from "./clock";
 import { advanceTables, handLogSink, isTournamentOver, latestEntry, organise, pendingEntryMs, playersLeft, tournamentClock, playerToAct, playOut, readyTable, tableOf, tourInfo, type Decider, type Tournament } from "./tournament";
+import { highlightsFrom, type Highlights } from "../series/review";
 
 type Skills = Player["skills"];
 
@@ -49,6 +50,8 @@ export interface JobResult {
   readonly banks: number[];
   /** Every hand finished during the job, for the whole-tournament stats. */
   readonly logs: HandLog[];
+  /** Background series play: the hands worth remembering (its logs aren't kept). */
+  readonly highlights?: Highlights;
 }
 
 export interface Progress {
@@ -122,8 +125,8 @@ function runJobInner(init: FieldInit, job: Job, rng: () => number, onProgress?: 
       const tour = advanceEvent(job.tour, job.times, job.untilMs, job.init, banks, createRng(job.seed), (t) =>
         onProgress?.({ playersLeft: playersLeft(t), entries: t.players.length, handsDealt: t.handsDealt, clockMs: tournamentClock(t) }),
       );
-      // Background events keep no hand logs (they'd only fill memory).
-      return { tour, banks, logs: [] };
+      // Background events keep no hand logs (they'd only fill memory): only the highlights, for the event's review.
+      return { tour, banks, logs: [], highlights: highlightsFrom(logs, undefined, createRng((job.seed ^ 0x6a09e667) >>> 0)) };
     } finally {
       handLogSink.current = before;
     }

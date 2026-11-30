@@ -6,6 +6,7 @@ import { saveEventHands } from "../career/handStore";
 import { careerNotesKey, notesFor, noteOn, saveNote } from "./notes";
 import type { WorldStart } from "./Series";
 import { loadWorld, settle, worldEvents } from "../series/store";
+import { highlightsFrom, mergeHighlights, type Highlights } from "../series/review";
 import { currentWorld, flushWorld, kick, openWorld, patchWorld, setHeroClock, startCatcher } from "../series/catcher";
 import { seriesTimeOf, timesOf } from "../series/world";
 import { createPortal } from "react-dom";
@@ -28,7 +29,10 @@ import { setSoundOn, sound, unlockOnGesture } from "./sound";
 import { thinkTime, tempoFor } from "../bots/thinkTime";
 import { bankAfter, formatBank, TIME_BANK_MS, TURN_DELAY_MS, turnClock } from "../game/clock";
 import { HandViewer } from "./HandViewer";
-import { Leaderboard, type LeaderRow } from "./Leaderboard";
+import { Leaderboard, type LeaderBase, type LeaderDetail } from "./Leaderboard";
+
+/** The leaderboard's ICM column is worked out from every stack: only for fields this small. */
+const ICM_LEADERBOARD_UP_TO = 60;
 import { summarize } from "../bots/skillStats";
 import { StatTracker } from "../bots/skillStats";
 import { legalActions, potTotal, type Action, type ActionRecord, type LegalActions } from "../engine/betting";
@@ -386,6 +390,8 @@ export interface SavedGame {
   readonly grid?: HandGrid;
   readonly rows?: readonly HandRow[];
   readonly reEntryChoices?: readonly ReEntryChoice[];
+  /** The other tables' hands worth remembering while you played (for the event's review). */
+  readonly highlights?: Highlights;
 }
 
 /** The saved event, if there is one this build can resume. */
@@ -759,12 +765,15 @@ interface GameStart {
 async function handBack(careerKey: string, event: EventDef, save: SavedGame): Promise<void> {
   // Through the world in memory, where the catcher is working on the other events: only this event (and the clock) change.
   if (!(await worldLoaded(careerKey))) return;
-  const { tour, banks, ...hero } = save;
+  const { tour, banks, highlights: _picked, ...hero } = save;
   const tourPlayers = tour.players.filter((p) => p.person === HERO_PERSON).map((p) => ({ id: p.id, entry: p.entry }));
   patchWorld(careerKey, (world) => {
     const times = timesOf(event, world.season);
     const ev = world.events[event.number] ?? { number: event.number, seed: save.seed };
-    const next = settle({ ...ev, tour, banks: banks.slice(), hero: { ...hero, tourPlayers } as Record<string, unknown>, heroAlive: false });
+    // The review's highlights: the background's, the other tables' while you played, and your own hands.
+    const yourHands = tour.tables.flatMap((x) => x.history).filter((h) => h.players.some((p) => p.isHero));
+    const highlights = mergeHighlights(ev.highlights, highlightsFrom(yourHands, save.highlights));
+    const next = settle({ ...ev, tour, banks: banks.slice(), hero: { ...hero, tourPlayers } as Record<string, unknown>, heroAlive: false, highlights });
     return { ...world, clock: times ? Math.max(world.clock, seriesTimeOf(tour, times)) : world.clock, events: { ...world.events, [event.number]: next } };
   });
   await flushWorld();
@@ -989,7 +998,9 @@ function Game({
   const tableId = lastTable.current;
 
   /** Hands finished in the background go into the whole-tournament stats (hands you watched were counted live). */
+  const highlightsRef = useRef<Highlights | undefined>(start.restore?.highlights);
   const countLogs = (logs: readonly HandLog[], t: Tournament) => {
+    if (inWorld && logs.length) highlightsRef.current = highlightsFrom(logs, highlightsRef.current);
     for (const log of logs) {
       const n = log.hand.handNumber;
       if (counted.current.has(n)) continue;
@@ -1256,17 +1267,10 @@ function Game({
           }`,
         });
       } else if (e.type === "move") {
-        const who = tour.players[e.player]!.name;
+        // Other tables' moves and breaks happen quietly in the background: only your own move is news.
         if (e.player === HERO) say.push(`You move to Table ${e.to + 1}, seat ${e.chair + 1}.`);
-        else if (e.to === mine) say.push(`${who} joins your table from Table ${e.from + 1}.`);
-        else if (e.from === lastTable.current) say.push(`${who} moves to Table ${e.to + 1}.`);
-      } else if (e.type === "break" && tour.tables.filter((x) => !x.broken).length > 1 && inYourFlight(e.table)) {
-        say.push(`Table ${e.table + 1} breaks.`);
       } else if (e.type === "register") {
         if (isYou(e.player)) say.push(`You re-enter: Table ${e.table + 1}, seat ${e.chair + 1}.`);
-        else if (e.table === mine) say.push(`${tour.players[e.player]?.name ?? "A new player"} ${e.entry > 1 ? "re-enters" : "registers"} and takes seat ${e.chair + 1}.`);
-      } else if (e.type === "newTable" && inYourFlight(e.table)) {
-        say.push(`Table ${e.table + 1} opens for late registration.`);
       } else if (e.type === "registrationClosed") {
         const pool = tour.payouts.reduce((a, b) => a + b, 0);
         say.push(`Registration closed: ${e.entries} entries, ${units(Number(pool.toFixed(1)))} prize pool, ${tour.payouts.length} paid.`);
@@ -1387,6 +1391,7 @@ function Game({
       grid: handGrid.current,
       rows: handRows.current,
       reEntryChoices: reEntryChoices.current,
+      highlights: highlightsRef.current,
       declinedReEntry,
     });
   const saveNow = () => {
@@ -1562,7 +1567,7 @@ function Game({
 
   // Each remaining player's prize equity by ICM, from the stacks as currently shown.
   const icmNow = useMemo(() => {
-    if (!showLeaderboard) return new Map<number, number>();
+    if (!showLeaderboard || playersLeftIn(tour) > ICM_LEADERBOARD_UP_TO) return new Map<number, number>();
     const payouts = options.payouts ?? [];
     // Everyone still in, at every table. At your table, stacks as shown, so a runout gives nothing away.
     const { ids, stacks: live } = icmStacks(tour);
@@ -2377,55 +2382,75 @@ function Game({
           entries={tour.players.length}
           projected={tour.registrationOpen}
           buyIn={options.buyIn ?? 1}
-          winners={(options.payouts ?? []).map((_, i) => {
-            const seat = session.players.findIndex((_, t) => !runningOut && placeOf(session, t) === i + 1);
-            return seat >= 0 ? session.players[seat]!.name : null;
-          })}
+          winners={(() => {
+            // Each paid place's finisher, from the bust order once (not every player searched for every place).
+            const names: (string | null)[] = (options.payouts ?? []).map(() => null);
+            if (runningOut) return names;
+            session.bustOrder.forEach((t, i) => {
+              const place = session.players.length - i;
+              if (place <= names.length) names[place - 1] = session.players[t]!.name;
+            });
+            if (isSessionOver(session) && session.result) {
+              const winner = session.players.findIndex((p) => p.stack > 0);
+              if (winner >= 0 && names.length) names[0] = session.players[winner]!.name;
+            }
+            return names;
+          })()}
           blinds={(amount) => plain(amount)}
           units={units}
           ordinal={ordinal}
           onClose={() => setShowStructure(false)}
         />
       )}
-      {showLeaderboard && (
-        <Leaderboard
-          units={units}
-          rows={session.players.map((player, tableSeat): LeaderRow => {
-            const handSeat = session.seats.indexOf(tableSeat);
-            const state = handSeat >= 0 ? betting.players[handSeat]! : null;
-            // During an all-in runout nothing gives the result away: stacks are as they stand.
-            const stack = shownResult || !state ? player.stack : state.stack;
-            const place = runningOut && handSeat >= 0 ? null : placeOf(session, tableSeat);
-            const eliminated = place !== null && place > 1;
-            const stats = tracker.current.of(personOf(tableSeat));
-            const summary = stats.hands ? summarize(stats) : null;
-            const bustLog = eliminated ? outHandOf(session, tableSeat) : undefined;
-            const profile = profileOf(tableSeat);
-            return {
-              tableSeat,
-              name: player.name,
-              country: profile?.country ?? HERO_PROFILE.country,
-              stack: eliminated ? null : stack,
-              place: eliminated ? place : null,
-              bustHand: bustLog ? `${bustLog.hand.label ?? bustLog.hand.handNumber}${bustLog.hand.endClockMs !== undefined ? ` · ${clockText(bustLog.hand.endClockMs)}` : ""}` : null,
-              prize: eliminated ? prizeFor(session, place!) : null,
-              icm: eliminated ? null : (icmNow.get(tableSeat) ?? null),
-              vpip: summary ? summary.vpip : null,
-              pfr: summary ? summary.pfr : null,
-              hands: stats.hands,
-              isHero: isYou(tableSeat),
-              table: tableOf(tour, tableSeat),
-            };
-          })}
-          tables={activeTables(tour).map((x) => ({ id: x.id, players: x.chairs.filter((c) => c !== null).length, chips: x.chairs.reduce<number>((s, c) => s + (c === null ? 0 : tour.players[c]!.stack), 0) }))}
-          yourTable={tableOf(tour, HERO)}
-          met={met.current}
-          amount={plain}
-          canOpen={(row) => display.seeStats || (display.seeSkill && !row.isHero)}
-          onOpen={(tableSeat) => setInspected(tableSeat)}
-          onClose={() => setShowLeaderboard(false)}
-        />
-      )}
+      {showLeaderboard && (() => {
+        // Finishing places looked up once (not searched for each of thousands of players).
+        const placeBySeat = new Map(session.bustOrder.map((t, i) => [t, session.players.length - i]));
+        const over = isSessionOver(session) && !!session.result;
+        const placeAt = (t: number) => placeBySeat.get(t) ?? (over ? 1 : null);
+        const players = session.players.map((player, tableSeat): LeaderBase => {
+          const handSeat = session.seats.indexOf(tableSeat);
+          const state = handSeat >= 0 ? betting.players[handSeat]! : null;
+          // During an all-in runout nothing gives the result away: stacks are as they stand.
+          const stack = shownResult || !state ? player.stack : state.stack;
+          const place = runningOut && handSeat >= 0 ? null : placeAt(tableSeat);
+          const eliminated = place !== null && place > 1;
+          return { tableSeat, name: player.name, stack: eliminated ? null : stack, place: eliminated ? place : null, isHero: isYou(tableSeat) };
+        });
+        return (
+          <Leaderboard
+            units={units}
+            players={players}
+            detail={(tableSeat): LeaderDetail => {
+              const place = placeAt(tableSeat);
+              const eliminated = place !== null && place > 1;
+              const stats = tracker.current.of(personOf(tableSeat));
+              const summary = stats.hands ? summarize(stats) : null;
+              const bustLog = eliminated ? outHandOf(session, tableSeat) : undefined;
+              const profile = profileOf(tableSeat);
+              return {
+                country: profile?.country ?? HERO_PROFILE.country,
+                bustHand: bustLog ? `${bustLog.hand.label ?? bustLog.hand.handNumber}${bustLog.hand.endClockMs !== undefined ? ` · ${clockText(bustLog.hand.endClockMs)}` : ""}` : null,
+                prize: eliminated ? prizeFor(session, place!) : null,
+                icm: eliminated ? null : (icmNow.get(tableSeat) ?? null),
+                vpip: summary ? summary.vpip : null,
+                pfr: summary ? summary.pfr : null,
+                hands: stats.hands,
+                table: tableOf(tour, tableSeat),
+              };
+            }}
+            entries={tour.players.length}
+            reEntries={tour.players.length - new Set(tour.players.map((p) => p.person)).size}
+            tableCount={activeTables(tour).length}
+            yourTable={tableOf(tour, HERO)}
+            met={met.current}
+            showIcm={playersLeftIn(tour) <= ICM_LEADERBOARD_UP_TO}
+            amount={plain}
+            canOpen={(row) => display.seeStats || (display.seeSkill && !row.isHero)}
+            onOpen={(tableSeat) => setInspected(tableSeat)}
+            onClose={() => setShowLeaderboard(false)}
+          />
+        );
+      })()}
 
       {inspected !== null && (display.seeStats || (display.seeSkill && !isYou(inspected))) && (
         <PlayerCard
