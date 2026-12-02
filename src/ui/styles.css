@@ -1489,3 +1489,11 @@ body {
 .dash-card.red { color: #c0262d; }
 .dash-muted { color: var(--muted); }
 .series-review { margin-left: auto; }
+.player-card.dash { color: var(--text); }
+.dash .career-axis { fill: #93a3c2; font-size: 11px; }
+.dash .career-grid { stroke: rgba(255, 255, 255, 0.08); }
+.dash-bar-first.on { fill: #9cc2f5; }
+.dash-hand-open { cursor: pointer; }
+.dash-hand-open:hover { border-color: #6fa6ee; }
+.dash-hand-more { float: right; color: #6fa6ee; font-size: 12px; }
+.dash .lb-search { margin: 6px 0; }

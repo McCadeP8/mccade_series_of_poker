@@ -5,7 +5,10 @@
  * the money and the final table came, each day's end, the hands worth
  * remembering (biggest pots, bad beats, best hands), and how you did.
  */
+import { useState } from "react";
 import { createPortal } from "react-dom";
+import type { HandLog } from "../engine/handLog";
+import { HandViewer } from "./HandViewer";
 import type { EventDef } from "../events/library";
 import type { Career } from "../career/career";
 import type { WorldEvent } from "../series/store";
@@ -38,10 +41,11 @@ function Cards({ text }: { text: string }) {
   );
 }
 
-function HandCard({ h, kind }: { h: HandHighlight; kind: "pot" | "beat" | "best" }) {
+function HandCard({ h, kind, onOpen }: { h: HandHighlight; kind: "pot" | "beat" | "best" | "cooler"; onOpen: (log: HandLog) => void }) {
   const loser = kind === "beat" ? h.players.find((p) => !p.won && (p.equity ?? 0) >= 0.7) : undefined;
+  const open = h.log ? () => onOpen(h.log!) : undefined;
   return (
-    <div className="dash-hand">
+    <div className={`dash-hand${open ? " dash-hand-open" : ""}`} onClick={open} title={open ? "See every action in this hand" : undefined}>
       <div className="dash-hand-top">
         <span>Hand {h.label}</span>
         <span>
@@ -69,49 +73,73 @@ function HandCard({ h, kind }: { h: HandHighlight; kind: "pot" | "beat" | "best"
       ))}
       <div className="dash-hand-board">
         Board <Cards text={h.board} />
+        {open && <span className="dash-hand-more">See the whole hand →</span>}
       </div>
     </div>
   );
 }
 
-/** Entries in each level, first entries and re-entries stacked. */
+/** Entries in each level, first entries and re-entries stacked, on a readable scale, with a readout on hover. */
 function EntryBars({ data }: { data: readonly { level: number; first: number; reEntries: number }[] }) {
+  const [hover, setHover] = useState<number | null>(null);
   const w = 720;
-  const h = 180;
-  const pad = { l: 46, r: 8, t: 10, b: 22 };
+  const h = 200;
+  const pad = { l: 56, r: 10, t: 12, b: 26 };
   const top = Math.max(1, ...data.map((d) => d.first + d.reEntries));
+  // Round gridlines: 1, 2 or 5 times a power of ten, four or so of them.
+  const raw = top / 4;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = ([1, 2, 5, 10].find((m) => m * mag >= raw) ?? 10) * mag;
+  const max = Math.ceil(top / step) * step;
+  const ticks = Array.from({ length: Math.round(max / step) + 1 }, (_, i) => i * step);
   const bw = (w - pad.l - pad.r) / Math.max(1, data.length);
-  const y = (v: number) => pad.t + (1 - v / top) * (h - pad.t - pad.b);
+  const y = (v: number) => pad.t + (1 - v / max) * (h - pad.t - pad.b);
+  const every = Math.max(1, Math.ceil(data.length / 16));
+  let running = 0;
+  const totals = data.map((d) => (running += d.first + d.reEntries));
+  const d = hover !== null ? data[hover] : null;
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="dash-bars" role="img" aria-label="Entries in each level">
-      {[0, 0.5, 1].map((f) => (
-        <g key={f}>
-          <line x1={pad.l} x2={w - pad.r} y1={y(top * f)} y2={y(top * f)} className="chart-grid" />
-          <text x={pad.l - 6} y={y(top * f) + 4} textAnchor="end" className="chart-axis">
-            {count(top * f)}
-          </text>
-        </g>
-      ))}
-      {data.map((d, i) => {
-        const x = pad.l + i * bw + 1;
-        return (
-          <g key={d.level}>
-            <title>{`Level ${d.level}: ${count(d.first)} first entries, ${count(d.reEntries)} re-entries`}</title>
-            <rect x={x} width={Math.max(1, bw - 2)} y={y(d.first)} height={h - pad.b - y(d.first)} className="dash-bar-first" />
-            <rect x={x} width={Math.max(1, bw - 2)} y={y(d.first + d.reEntries)} height={y(d.first) - y(d.first + d.reEntries)} className="dash-bar-re" />
-            {(data.length <= 16 || i % 2 === 0) && (
-              <text x={x + bw / 2} y={h - 6} textAnchor="middle" className="chart-axis">
-                {d.level}
-              </text>
-            )}
+    <div className="line-chart">
+      <svg viewBox={`0 0 ${w} ${h}`} role="img" aria-label="Entries in each level" onMouseLeave={() => setHover(null)}>
+        {ticks.map((v) => (
+          <g key={v}>
+            <line x1={pad.l} x2={w - pad.r} y1={y(v)} y2={y(v)} className="career-grid" />
+            <text x={pad.l - 8} y={y(v) + 4} textAnchor="end" className="career-axis">
+              {count(v)}
+            </text>
           </g>
-        );
-      })}
-    </svg>
+        ))}
+        {data.map((x, i) => {
+          const left = pad.l + i * bw;
+          return (
+            <g key={x.level} onMouseEnter={() => setHover(i)}>
+              <rect x={left} width={bw} y={pad.t} height={h - pad.t - pad.b} fill="transparent" />
+              <rect x={left + 1} width={Math.max(1, bw - 2)} y={y(x.first)} height={h - pad.b - y(x.first)} className={`dash-bar-first${hover === i ? " on" : ""}`} />
+              <rect x={left + 1} width={Math.max(1, bw - 2)} y={y(x.first + x.reEntries)} height={y(x.first) - y(x.first + x.reEntries)} className="dash-bar-re" />
+              {i % every === 0 && (
+                <text x={left + bw / 2} y={h - 8} textAnchor="middle" className="career-axis">
+                  {x.level}
+                </text>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+      {d && hover !== null && (
+        <div className="chart-tip" style={{ left: `${((pad.l + (hover + 0.5) * bw) / w) * 100}%` }}>
+          <b>Level {d.level}</b>
+          <span>{count(d.first)} first entries</span>
+          <span>{count(d.reEntries)} re-entries</span>
+          <span>{count(totals[hover]!)} entries so far</span>
+        </div>
+      )}
+    </div>
   );
 }
 
 export function EventDashboard({ e, ev, times, career, onClose }: { e: EventDef; ev: WorldEvent; times: EventTimes; career: Career; onClose: () => void }) {
+  const [viewing, setViewing] = useState<HandLog | null>(null);
+  const [query, setQuery] = useState("");
   const f = ev.final!;
   const tl = ev.timeline;
   const hl = ev.highlights;
@@ -166,6 +194,11 @@ export function EventDashboard({ e, ev, times, career, onClose }: { e: EventDef;
                 </>
               )}
             </p>
+            {tl?.finalHand && (
+              <button className="sit-chip" onClick={() => setViewing(tl.finalHand!)}>
+                See every action in the final hand →
+              </button>
+            )}
           </section>
 
           {mine.length > 0 && (
@@ -183,6 +216,38 @@ export function EventDashboard({ e, ev, times, career, onClose }: { e: EventDef;
               </div>
             </section>
           )}
+
+          {tl?.standings && tl.standings.length > 0 && (() => {
+            const q = query.trim().toLowerCase();
+            const rows = q ? tl.standings.filter((r) => r.name.toLowerCase().includes(q)).slice(0, 100) : tl.standings.filter((r, i) => i < 20 || r.isHero);
+            return (
+              <section>
+                <h3>
+                  Final standings
+                  <small> · {q ? `${rows.length} found` : `top 20 of ${count(f.entries)}`}: search every paid place{tl.standings.some((r) => r.isHero) ? " (and yours)" : ""}</small>
+                </h3>
+                <input className="lb-search" type="search" placeholder="Search finishers" value={query} onChange={(x) => setQuery(x.target.value)} aria-label="Search finishers" />
+                <table className="lb-table">
+                  <thead>
+                    <tr>
+                      <th>Place</th>
+                      <th>Player</th>
+                      <th className="lb-num">Prize</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((r) => (
+                      <tr key={`${r.place}-${r.name}`} className={r.isHero ? "lb-hero" : ""}>
+                        <td className="lb-rank">{ordinal(r.place)}</td>
+                        <td className="lb-name">{r.name}</td>
+                        <td className="lb-num lb-prize">{r.prize ? money(r.prize) : "–"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </section>
+            );
+          })()}
 
           {!tl ? (
             <p className="career-note">This event finished before reviews were recorded, so only its summary is here. Events that finish from now on get the full review.</p>
@@ -219,12 +284,12 @@ export function EventDashboard({ e, ev, times, career, onClose }: { e: EventDef;
                 <>
                   <section>
                     <h3>Players left</h3>
-                    <LineChart ariaLabel="Players left at the end of each level" labels={levels} format={count} series={[{ name: "Players left", className: "s-field", values: tl.points.map((p) => p.playersLeft) }]} />
+                    <LineChart ariaLabel="Players left at the end of each level" labels={levels} format={count} tipTitle={(l) => l} series={[{ name: "Players left", className: "s-field", values: tl.points.map((p) => p.playersLeft) }]} />
                   </section>
                   <section>
                     <h3>Average stack</h3>
-                    <LineChart ariaLabel="Average stack at the end of each level" labels={levels} format={count} series={[{ name: "Average stack", className: "s-avg", values: tl.points.map((p) => p.averageStack) }]} />
-                    <LineChart ariaLabel="Average stack in big blinds" labels={levels} format={(v) => `${Math.round(v)} BB`} series={[{ name: "Average stack in big blinds", className: "s-you", values: tl.points.map((p) => p.averageStack / Math.max(1, p.bigBlind)) }]} />
+                    <LineChart ariaLabel="Average stack at the end of each level" labels={levels} format={count} tipTitle={(l) => l} series={[{ name: "Average stack", className: "s-avg", values: tl.points.map((p) => p.averageStack) }]} />
+                    <LineChart ariaLabel="Average stack in big blinds" labels={levels} format={(v) => `${Math.round(v)} BB`} tipTitle={(l) => l} series={[{ name: "Average stack in big blinds", className: "s-you", values: tl.points.map((p) => p.averageStack / Math.max(1, p.bigBlind)) }]} />
                   </section>
                 </>
               )}
@@ -233,28 +298,45 @@ export function EventDashboard({ e, ev, times, career, onClose }: { e: EventDef;
 
           {hl && (hl.biggestPots.length > 0 || hl.badBeats.length > 0 || hl.bestHands.length > 0) && (
             <>
-              {hl.badBeats.length > 0 && (
+              {(hl.badBeats.length > 0 || (hl.coolers?.length ?? 0) > 0) && (
                 <section>
                   <h3>Bad beats</h3>
-                  <div className="dash-hands">{hl.badBeats.map((h, i) => <HandCard key={i} h={h} kind="beat" />)}</div>
+                  {hl.badBeats.length > 0 && (
+                    <>
+                      <h4 className="review-h">Suck-outs: all in as a big favourite, and lost</h4>
+                      <div className="dash-hands">{hl.badBeats.map((h, i) => <HandCard key={i} h={h} kind="beat" onOpen={setViewing} />)}</div>
+                    </>
+                  )}
+                  {(hl.coolers?.length ?? 0) > 0 && (
+                    <>
+                      <h4 className="review-h">Coolers: the best hands that came second at showdown</h4>
+                      <div className="dash-hands">{hl.coolers!.map((h, i) => <HandCard key={i} h={h} kind="cooler" onOpen={setViewing} />)}</div>
+                    </>
+                  )}
                 </section>
               )}
-              {hl.biggestPots.length > 0 && (
+{hl.biggestPots.length > 0 && (
                 <section>
                   <h3>Biggest pots</h3>
-                  <div className="dash-hands">{hl.biggestPots.map((h, i) => <HandCard key={i} h={h} kind="pot" />)}</div>
+                  <div className="dash-hands">{hl.biggestPots.map((h, i) => <HandCard key={i} h={h} kind="pot" onOpen={setViewing} />)}</div>
                 </section>
               )}
               {hl.bestHands.length > 0 && (
                 <section>
                   <h3>Best hands shown down</h3>
-                  <div className="dash-hands">{hl.bestHands.map((h, i) => <HandCard key={i} h={h} kind="best" />)}</div>
+                  <div className="dash-hands">{hl.bestHands.map((h, i) => <HandCard key={i} h={h} kind="best" onOpen={setViewing} />)}</div>
                 </section>
               )}
             </>
           )}
         </div>
       </div>
+      {viewing && (
+        // Clicks in the hand viewer stay there (they would close the review behind it).
+        <div onClick={(x) => x.stopPropagation()}>
+          <HandViewer log={viewing} money={(n) => count(n)} onClose={() => setViewing(null)} />
+        </div>
+      )}
     </div>,
     document.body,
   );

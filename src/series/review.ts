@@ -38,15 +38,20 @@ export interface HandHighlight {
   readonly players: readonly HighlightPlayer[];
   /** For ordering: pot size, hand strength, or the loser's equity. */
   readonly score: number;
+  /** The whole hand, to replay its action. */
+  readonly log?: HandLog;
 }
 
 export interface Highlights {
   readonly biggestPots: readonly HandHighlight[];
   readonly bestHands: readonly HandHighlight[];
+  /** Suck-outs: all in, the loser a big favourite when the money went in. */
   readonly badBeats: readonly HandHighlight[];
+  /** Coolers: the strongest hands that lost at showdown. */
+  readonly coolers?: readonly HandHighlight[];
 }
 
-export const NO_HIGHLIGHTS: Highlights = { biggestPots: [], bestHands: [], badBeats: [] };
+export const NO_HIGHLIGHTS: Highlights = { biggestPots: [], bestHands: [], badBeats: [], coolers: [] };
 const KEEP = 5;
 /** A bad beat: the loser was at least this likely to win when the money went in. */
 const BAD_BEAT_EQUITY = 0.7;
@@ -84,6 +89,7 @@ export function highlightsFrom(logs: readonly HandLog[], prior: Highlights = NO_
   const pots: HandHighlight[] = [];
   const best: HandHighlight[] = [];
   const beats: HandHighlight[] = [];
+  const coolers: HandHighlight[] = [];
   for (const log of logs) {
     const h = log.hand;
     const pot = log.players.reduce((s, p) => s + p.committed, 0) + (h.ante ?? 0);
@@ -99,6 +105,7 @@ export function highlightsFrom(logs: readonly HandLog[], prior: Highlights = NO_
       bigBlind: h.bigBlind,
       players,
       score,
+      log,
     });
     const asPlayers = (eq?: number[]) =>
       log.players
@@ -113,6 +120,12 @@ export function highlightsFrom(logs: readonly HandLog[], prior: Highlights = NO_
     // Best hands shown down.
     const top = shown.map((p) => made(p)!).reduce((a, b) => (b.score > a.score ? b : a));
     if (top.category >= 6) best.push(base(top.score, asPlayers()));
+    // Coolers: the best hand that lost (a full house or better, beaten).
+    const losing = shown.filter((p) => !p.wonAPot).map((p) => made(p)!);
+    if (losing.length) {
+      const second = losing.reduce((a, b) => (b.score > a.score ? b : a));
+      if (second.category >= 6) coolers.push(base(second.score, asPlayers()));
+    }
     // Bad beats: all in, and the loser was a big favourite when the last chips went in.
     const lastAllIn = [...log.actions].reverse().find((a) => a.allIn);
     if (!lastAllIn) continue;
@@ -127,11 +140,16 @@ export function highlightsFrom(logs: readonly HandLog[], prior: Highlights = NO_
     beats.push(base(eq[loser]! * 1e9 + pot / h.bigBlind, players));
   }
   const merge = (a: readonly HandHighlight[], b: readonly HandHighlight[]) => [...a, ...b].sort((x, y) => y.score - x.score).slice(0, KEEP);
-  return { biggestPots: merge(prior.biggestPots, pots), bestHands: merge(prior.bestHands, best), badBeats: merge(prior.badBeats, beats) };
+  return { biggestPots: merge(prior.biggestPots, pots), bestHands: merge(prior.bestHands, best), badBeats: merge(prior.badBeats, beats), coolers: merge(prior.coolers ?? [], coolers) };
 }
 
 export function mergeHighlights(a: Highlights | undefined, b: Highlights | undefined): Highlights {
-  return highlightsFrom([], { biggestPots: [...(a?.biggestPots ?? []), ...(b?.biggestPots ?? [])], bestHands: [...(a?.bestHands ?? []), ...(b?.bestHands ?? [])], badBeats: [...(a?.badBeats ?? []), ...(b?.badBeats ?? [])] });
+  return highlightsFrom([], {
+    biggestPots: [...(a?.biggestPots ?? []), ...(b?.biggestPots ?? [])],
+    bestHands: [...(a?.bestHands ?? []), ...(b?.bestHands ?? [])],
+    badBeats: [...(a?.badBeats ?? []), ...(b?.badBeats ?? [])],
+    coolers: [...(a?.coolers ?? []), ...(b?.coolers ?? [])],
+  });
 }
 
 /** One point on the event's timeline: the end of a level. */
@@ -157,6 +175,10 @@ export interface Timeline {
   readonly days: readonly { day: number; endLevel: number; playersLeft: number }[];
   readonly hands: number;
   readonly levels: number;
+  /** Final standings: every paid place, and your entries wherever they finished. */
+  readonly standings?: readonly { place: number; name: string; prize: number; isHero: boolean }[];
+  /** The hand that won it, every action. */
+  readonly finalHand?: HandLog | null;
 }
 
 /** The event's timeline, from its tournament's record (call when it's over). */
@@ -199,6 +221,13 @@ export function timelineOf(t: Tournament): Timeline {
     return e ? levelAt(e.clockMs) : null;
   };
   const people = new Set(t.players.map((p) => p.person)).size;
+  // A day that ends on its levels stops at the end of a level, but its last hands run on a few minutes into the next:
+  // it ended after the level whose end is nearest. A day that ends on players left stops mid-level: that level.
+  const dayEndLevel = (ms: number) => {
+    const inLevel = levelNumberAt(o, ms);
+    const start = levelStartMs(o, inLevel);
+    return ms - start < 30 * 60_000 && inLevel > 0 ? inLevel : inLevel + 1;
+  };
   return {
     entriesByLevel: byLevel,
     points,
@@ -208,8 +237,26 @@ export function timelineOf(t: Tournament): Timeline {
     moneyLevel: first("money"),
     finalTableLevel: first("finalTable"),
     registrationClosedLevel: first("registrationClosed"),
-    days: (t.events.filter((e) => e.type === "dayEnd") as Extract<Tournament["events"][number], { type: "dayEnd" }>[]).map((e) => ({ day: e.day, endLevel: levelAt(e.clockMs - 1), playersLeft: e.playersLeft })),
+    days: (t.events.filter((e) => e.type === "dayEnd") as Extract<Tournament["events"][number], { type: "dayEnd" }>[]).map((e) => ({ day: e.day, endLevel: dayEndLevel(e.clockMs), playersLeft: e.playersLeft })),
+    standings: standingsOf(t),
+    finalHand: t.winningHand ?? null,
     hands: t.handsDealt,
     levels: lastLevel,
   };
+}
+
+/** Every paid place (1st first) and your entries, by finishing place. */
+function standingsOf(t: Tournament): { place: number; name: string; prize: number; isHero: boolean }[] {
+  const n = t.players.length;
+  const paid = t.payouts.length;
+  const out: { place: number; name: string; prize: number; isHero: boolean }[] = [];
+  const winner = t.players.find((p) => p.stack > 0);
+  if (winner) out.push({ place: 1, name: winner.name, prize: t.payouts[0] ?? 0, isHero: winner.isHero });
+  // bustOrder: first out first, so the last busted is 2nd.
+  for (let i = t.bustOrder.length - 1; i >= 0; i--) {
+    const place = n - i;
+    const p = t.players[t.bustOrder[i]!]!;
+    if (place <= paid || p.isHero) out.push({ place, name: p.name, prize: t.payouts[place - 1] ?? 0, isHero: p.isHero });
+  }
+  return out.sort((a, b) => a.place - b.place);
 }

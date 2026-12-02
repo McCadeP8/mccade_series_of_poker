@@ -346,7 +346,7 @@ export interface Series {
 }
 
 /** A line chart over the hands of an event, with a crosshair and tooltip. One y-axis only. */
-export function LineChart({ labels, series, format, ariaLabel }: { labels: readonly string[]; series: readonly Series[]; format: (v: number) => string; ariaLabel: string }) {
+export function LineChart({ labels, series, format, ariaLabel, tipTitle = (l) => `Hand ${l}` }: { labels: readonly string[]; series: readonly Series[]; format: (v: number) => string; ariaLabel: string; tipTitle?: (label: string) => string }) {
   const [hover, setHover] = useState<number | null>(null);
   const ref = useRef<SVGSVGElement>(null);
   const w = 720;
@@ -424,7 +424,7 @@ export function LineChart({ labels, series, format, ariaLabel }: { labels: reado
       </svg>
       {hover !== null && (
         <div className="chart-tip" style={{ left: `${(x(hover) / w) * 100}%` }}>
-          <b>Hand {labels[hover]}</b>
+          <b>{tipTitle(labels[hover]!)}</b>
           {series.map((s) => (
             <span key={s.name}>
               {s.name}: {s.values[hover] === null || s.values[hover] === undefined ? "–" : format(s.values[hover]!)}
