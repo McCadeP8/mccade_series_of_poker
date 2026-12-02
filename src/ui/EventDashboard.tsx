@@ -249,6 +249,9 @@ export function EventDashboard({ e, ev, times, career, onClose }: { e: EventDef;
             );
           })()}
 
+          {tl && !tl.standings && (
+            <p className="career-note">This event finished before final standings, the final-hand replay and clickable hands were recorded, so those aren't here. Events that finish from now on have them.</p>
+          )}
           {!tl ? (
             <p className="career-note">This event finished before reviews were recorded, so only its summary is here. Events that finish from now on get the full review.</p>
           ) : (
