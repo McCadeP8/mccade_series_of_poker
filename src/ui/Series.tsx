@@ -14,7 +14,8 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { EventDef } from "../events/library";
 import { levelLengthMs, levelStartMs } from "../game/session";
 import type { Player } from "../players/createPlayer";
-import { canReEnter, canRegister, entriesOf, latestEntry, pendingEntryMs, reEnter, registerLate, tournamentClock, type Tournament } from "../game/tournament";
+import { canReEnter, canRegister, entriesOf, flightLateReg, flightLetter, flightLevels, latestEntry, pendingEntryMs, reEnter, registerLate, tournamentClock, type Tournament } from "../game/tournament";
+import { eventOptions } from "../events/library";
 import { cantAfford, finishEvent, isBusto, pendingEvent, pendingOf, resultKey, type CalendarEvent, type Career, type EntryOutcome, type ReEntryChoice } from "../career/career";
 import { gridOf, type HandRow } from "../career/handRows";
 import { saveEventHands } from "../career/handStore";
@@ -203,12 +204,15 @@ export function SeriesScreen({
    * event (only) to that moment, pays, and seats you. The other events catch up
    * in the background, while you play.
    */
-  const register = async (e: EventDef, entryMs: number | null) => {
+  const register = async (e: EventDef, entryMs: number | null, chosenFlight?: number) => {
     const w = worldRef.current!;
     const times = timesOf(e, w.season)!;
     const why = cantAfford(career, e.buyIn);
     if (why) return window.alert(why);
-    const target = entryMs === null ? w.clock : Math.max(w.clock, times.dayStarts[0]! + entryMs);
+    // Flights on their own dates: the one chosen, else the first still open (now, or the next to start).
+    const flight = times.flightStarts ? (chosenFlight ?? openFlights(e, times, w.clock)[0] ?? 0) : undefined;
+    const startOf = flight === undefined ? times.dayStarts[0]! : times.flightStarts![flight]!;
+    const target = entryMs === null ? Math.max(w.clock, flight === undefined ? w.clock : startOf) : Math.max(w.clock, startOf + entryMs);
     if (target > w.clock) patchWorld(careerKey, (x) => ({ ...x, clock: Math.max(x.clock, target) }));
     await runWithPopup(target, `Getting you to #${e.number} ${title(e.name)}: ${dateOnly(target)}, ${clockOnly(target)}`, [e.number]);
     const now = worldRef.current!;
@@ -218,12 +222,12 @@ export function SeriesScreen({
       ev = { ...ev, tour: startEvent(e, ev.seed, "You", opponents), banks: [] };
     }
     const tour = ev.tour!;
-    const at = clockAt(tour, times, target);
+    const at = flight === undefined ? clockAt(tour, times, target) : Math.max(0, target - startOf);
     const first = entriesOf(tour, HERO) === 0;
-    if (first ? !canRegister(tour, HERO) : !canReEnter(tour, HERO)) return window.alert("Registration has closed for this event.");
+    if (first ? !canRegister(tour, HERO, flight) : !canReEnter(tour, HERO, flight)) return window.alert("Registration has closed for this event.");
     // The world started the event with a stand-in for your name: yours goes in as you register.
     const named: Tournament = { ...tour, options: { ...tour.options, names: [heroName, ...tour.options.names.slice(1)] }, players: tour.players.map((p) => (p.person === HERO ? { ...p, name: p.entry > 1 ? `${heroName} #${p.entry}` : heroName } : p)) };
-    const seated = first ? registerLate(named, HERO, at) : reEnter(named, HERO, at);
+    const seated = first ? registerLate(named, HERO, at, flight) : reEnter(named, HERO, at, flight);
     changeCareer((c) => {
       const pay = { number: e.number, name: e.name, buyIn: e.buyIn, date: new Date(times.from).toISOString().slice(0, 10) };
       const owe = c.bankroll - e.buyIn;
@@ -332,9 +336,9 @@ export function SeriesScreen({
               onReview={() => setReviewing(c.number)}
               onReturn={onContinue}
               onPick={() => setPicking(picking === c.number ? null : c.number)}
-              onRegister={(ms) => {
+              onRegister={(ms, flight) => {
                 setPicking(null);
-                void register(def, ms);
+                void register(def, ms, flight);
               }}
             />
           ) : (
@@ -401,7 +405,7 @@ function EventTileView({
   onPick: () => void;
   /** Open the finished event's dashboard. */
   onReview: () => void;
-  onRegister: (entryMs: number | null) => void;
+  onRegister: (entryMs: number | null, flight?: number) => void;
   /** Back to your seat in this event. */
   onReturn: () => void;
 }) {
@@ -420,7 +424,8 @@ function EventTileView({
     return (id >= 0 && tour.players[id]!.stack > 0) || pendingEntryMs(tour, HERO) !== null;
   })() : false;
   const lateClose = tour?.options.lateRegistration?.closeMs ?? levelStartMs({ levels: e.levels }, e.lateRegCloseLevel);
-  const regOpen = !final && (!tour || (tour.registrationOpen && tournamentClock(tour) < lateClose));
+  const flightsOpen = times.flightStarts ? openFlights(e, times, world.clock) : null;
+  const regOpen = !final && (flightsOpen ? flightsOpen.length > 0 && (!tour || tour.registrationOpen) : !tour || (tour.registrationOpen && tournamentClock(tour) < lateClose));
   const regLeft = tour && started ? lateClose - tournamentClock(tour) : null;
   const broke = cantAfford(career, e.buyIn);
   const blockedBy = alive && alive.eventNumber !== e.number ? "You're still in another event" : null;
@@ -434,7 +439,7 @@ function EventTileView({
         <span className="menu-event-number">Event #{e.number}</span>
         <span className="series-when">
           {status === "live" ? (
-            <span className="series-live-dot">Live · Day {live!.day}</span>
+            <span className="series-live-dot">Live · Day {live!.day}{live!.flight !== undefined ? flightLetter(live!.flight) : ""}</span>
           ) : status === "over" ? (
             "Finished"
           ) : (
@@ -583,16 +588,49 @@ function EventTileView({
           )}
         </div>
       )}
-      {picking && canEnter && <LaterPicker e={e} fromMs={tour && started ? tournamentClock(tour) : 0} onPick={(ms) => onRegister(ms)} />}
+      {picking && canEnter && <LaterPicker e={e} times={times} now={world.clock} fromMs={tour && started ? tournamentClock(tour) : 0} onPick={(ms, flight) => onRegister(ms, flight)} />}
     </div>
   );
 }
 
-/** Pick a later time to sit down: a level (from now to the end of late registration) and how far into it. */
-function LaterPicker({ e, fromMs, onPick }: { e: EventDef; fromMs: number; onPick: (ms: number) => void }) {
-  const clockOf = { levels: e.levels };
+/** Flights on their own dates whose late registration hasn't closed at series time `now`. */
+function openFlights(e: EventDef, times: EventTimes, now: number): number[] {
+  const o = eventOptions(e);
+  return (times.flightStarts ?? []).flatMap((start, f) => (now < start + (flightLateReg(o, f)?.closeMs ?? 0) ? [f] : []));
+}
+
+/** Pick a later time to sit down: (a flight,) a level (from now to the end of late registration) and how far into it. */
+function LaterPicker({ e, times, now, fromMs, onPick }: { e: EventDef; times: EventTimes; now: number; fromMs: number; onPick: (ms: number, flight?: number) => void }) {
+  const flights = times.flightStarts ? openFlights(e, times, now) : null;
+  const [flight, setFlight] = useState<number | undefined>(flights?.[0]);
+  return (
+    <div>
+      {flights && (
+        <div className="entry-levels series-flights">
+          {flights.map((fl) => (
+            <button key={fl} className={`entry-level${fl === flight ? " on" : ""}`} onClick={() => setFlight(fl)}>
+              <span className="entry-level-n">Day 1{flightLetter(fl)}</span>
+              <span className="entry-level-b">
+                {dateOnly(times.flightStarts![fl]!).replace(/, \d{4}$/, "")} · {clockOnly(times.flightStarts![fl]!)}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+      <LevelPicker
+        key={flight ?? -1}
+        e={e}
+        clockOf={flight === undefined ? { levels: e.levels } : flightLevels(eventOptions(e), flight)}
+        fromMs={flight === undefined ? fromMs : Math.max(0, now - times.flightStarts![flight]!)}
+        onPick={(ms) => onPick(ms, flight)}
+      />
+    </div>
+  );
+}
+
+function LevelPicker({ e, clockOf, fromMs, onPick }: { e: EventDef; clockOf: { levels: EventDef["levels"]; levelMs?: number }; fromMs: number; onPick: (ms: number) => void }) {
   const last = Math.max(1, Math.min(e.lateRegCloseLevel, e.levels.length));
-  const firstLevel = Math.max(1, levelNumber(e, fromMs));
+  const firstLevel = Math.max(1, levelNumber(clockOf, fromMs));
   const [level, setLevel] = useState(firstLevel);
   const [minute, setMinute] = useState(0);
   const length = Math.round(levelLengthMs(clockOf, level - 1) / 60_000);
@@ -619,9 +657,9 @@ function LaterPicker({ e, fromMs, onPick }: { e: EventDef; fromMs: number; onPic
   );
 }
 
-function levelNumber(e: EventDef, clockMs: number): number {
+function levelNumber(clockOf: { levels: EventDef["levels"]; levelMs?: number }, clockMs: number): number {
   let lv = 1;
-  while (lv < e.levels.length && levelStartMs({ levels: e.levels }, lv) <= clockMs) lv++;
+  while (lv < clockOf.levels.length && levelStartMs(clockOf, lv) <= clockMs) lv++;
   return lv;
 }
 

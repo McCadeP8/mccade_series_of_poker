@@ -1,3 +1,4 @@
+import { sheetDate, timeOfDay } from "../series/timetable";
 import type { BountyRules } from "../game/bounty";
 /**
  * The event library: McCade's event sheet (`data/events/events.csv`, one row
@@ -39,6 +40,32 @@ export interface EventDef {
   readonly levels: readonly BlindLevel[];
   /** Bounties (the sheet's optional `bounty` column): "500" is a $500 bounty on every entry; "mystery 3000" puts $3,000 of each buy-in into mystery bounties from Day 2. `prizes` leaves the bounty money out. */
   readonly bounty?: BountyRules;
+  /**
+   * Flights on their own dates and times (the sheet's `flight_starts`: "26-May
+   * 12:00; 27-May 10:00; ..."), one per flight. Absent: every flight starts with
+   * Day 1 at the event's start time.
+   */
+  readonly flightStarts?: readonly { readonly date: string; readonly time: string }[];
+  /** Each flight's Day 1 level length in minutes (`flight_level_minutes`: "30;30;20"), blank for the structure's. */
+  readonly flightLevelMinutes?: readonly (number | null)[];
+  /** Day 2 on, when they start (`day_starts`: "31-May 13:00; 1-Jun 13:00"). Absent: each the next day at the start time. */
+  readonly dayStarts?: readonly { readonly date: string; readonly time: string }[];
+}
+
+/** "26-May 12:00; 27-May 10:00" as dates and times. */
+function readWhens(text: string, where: string, key: string, problems: string[]): { date: string; time: string }[] | undefined {
+  const parts = text.split(/[;|]/).map((p) => p.trim()).filter(Boolean);
+  if (parts.length === 0) return undefined;
+  const out: { date: string; time: string }[] = [];
+  for (const p of parts) {
+    const m = /^(\S+)\s+(\d{1,2}:\d{2})$/.exec(p);
+    if (!m) {
+      problems.push(`${where}: \`${key}\` should look like "26-May 12:00; 27-May 10:00" ("${p}")`);
+      return undefined;
+    }
+    out.push({ date: m[1]!, time: m[2]! });
+  }
+  return out;
 }
 
 export interface Library {
@@ -155,6 +182,10 @@ export function readLibrary(eventsCsv: string, structuresCsv: string): Library {
       if (!m) problems.push(`${where}: \`bounty\` should be a dollar amount, or "mystery" and one ("${r.bounty}")`);
       else bounty = m[1] ? { kind: "mystery", amount: num(m[2]), fromDay: 2 } : { kind: "knockout", amount: num(m[2]) };
     }
+    const flightStarts = readWhens(r.flight_starts ?? "", where, "flight_starts", problems);
+    if (flightStarts && Number.isFinite(flights) && flightStarts.length !== flights) problems.push(`${where}: \`flight_starts\` lists ${flightStarts.length} flights, but \`flights\` says ${flights}`);
+    const flightLevelMinutes = (r.flight_level_minutes ?? "").trim() ? (r.flight_level_minutes ?? "").split(/[;|]/).map((x) => (x.trim() === "" ? null : Number(x))) : undefined;
+    const laterDays = readWhens(r.day_starts ?? "", where, "day_starts", problems);
     if (!PLAYABLE_GAMES.has(r.game ?? "")) problems.push(`${where}: ${r.game || "no game"} isn't playable yet (coming soon)`);
     events.push({
       number,
@@ -174,6 +205,9 @@ export function readLibrary(eventsCsv: string, structuresCsv: string): Library {
       startTime: /^\d{1,2}:\d{2}$/.test((r.start_time ?? "").trim()) ? r.start_time!.trim() : "11:00",
       levels: levels.map((l) => l.level_),
       ...(bounty ? { bounty } : {}),
+      ...(flightStarts ? { flightStarts } : {}),
+      ...(flightLevelMinutes ? { flightLevelMinutes } : {}),
+      ...(laterDays ? { dayStarts: laterDays } : {}),
     });
   }
   return { events, problems };
@@ -190,6 +224,12 @@ const reEntryShare = (allowed: number) => RE_ENTRY_SHARE[Math.min(allowed, 2)] ?
 
 /** Of the unique players, the share seated when the cards go in the air; the rest register late. */
 export const START_SHARE = 0.55;
+
+/** Each flight's start, ms after flight A's (from the sheet's dates and times; the same every season). */
+export function flightOffsets(starts: readonly { date: string; time: string }[]): number[] {
+  const at = starts.map((x) => (sheetDate(x.date) ?? 0) + timeOfDay(x.time));
+  return at.map((ms) => ms - at[0]!);
+}
 
 /** One event as tournament options (seed, names and you are added by the caller). */
 export function eventOptions(e: EventDef): Omit<TournamentOptions, "seed" | "names" | "heroId"> {
@@ -224,5 +264,7 @@ export function eventOptions(e: EventDef): Omit<TournamentOptions, "seed" | "nam
     historyPerTable: e.expectedEntries > 200 ? 3 : undefined,
     fieldToughness: toughnessForBuyIn(e.buyIn),
     ...(e.bounty ? { bounty: e.bounty } : {}),
+    ...(e.flightLevelMinutes?.some((m) => m) ? { flightLevelMs: e.flightLevelMinutes.map((m) => (m ? m * 60_000 : null)) } : {}),
+    ...(e.flightStarts ? { flightOffsetMs: flightOffsets(e.flightStarts) } : {}),
   };
 }

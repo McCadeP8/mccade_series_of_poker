@@ -8,7 +8,7 @@ import type { WorldStart } from "./Series";
 import { loadWorld, settle, worldEvents } from "../series/store";
 import { highlightsFrom, mergeHighlights, type Highlights } from "../series/review";
 import { currentWorld, flushWorld, kick, openWorld, patchWorld, setHeroClock, startCatcher } from "../series/catcher";
-import { seriesTimeOf, timesOf } from "../series/world";
+import { seriesTimeAt, seriesTimeOf, timesOf } from "../series/world";
 import { createPortal } from "react-dom";
 import { cantAfford, finishEvent, payEntry, pendingEvent, pendingOf, resultKey, seriesDate, type CalendarEvent, type ReEntryChoice } from "../career/career";
 import type { EventDef } from "../events/library";
@@ -58,7 +58,7 @@ import {
   levelStartMs,
   levelNumberAt,
 } from "../game/session";
-import { dayEndsPlan,
+import { flightClock, flightLateReg, flightLevels, dayEndsPlan,
   actAt,
   activeTables,
   canDeal,
@@ -961,7 +961,10 @@ function Game({
   useEffect(() => {
     const w = worldKey ? currentWorld(worldKey) : null;
     const times = w && LIBRARY_EVENT ? timesOf(LIBRARY_EVENT, w.season) : null;
-    if (times) setHeroClock(seriesTimeOf(tour, times));
+    if (times) {
+      const mine = tableOf(tour, HERO);
+      setHeroClock(mine === null ? seriesTimeOf(tour, times) : seriesTimeAt(tour, times, tour.tables[mine]!.flight, tour.tables[mine]!.clockMs));
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tour.handsDealt, worldKey]);
   // The series' own times for this event (its days' start times), for the clock in the header.
@@ -1812,13 +1815,16 @@ function Game({
   const betweenHands = result ? Math.min(Math.max(0, now - resultAt.current.at), handOverhead(options, session.seats.length)) : 0;
   const levelLeft = levelTimeLeft(session, heroToAct ? turnElapsed : betweenHands);
   // Late registration: time left on the same clock, while it is open.
-  const lateClose = tour.options.lateRegistration?.closeMs;
+  // On a split Day 1 your flight has its own clock (and its own late registration).
+  const myFlight = tour.tables[tableId]?.flight ?? 0;
+  const myLevels = splitFlights(tour) ? flightLevels(tour.options, myFlight) : tour.options;
+  const lateClose = (splitFlights(tour) ? flightLateReg(tour.options, myFlight) : tour.options.lateRegistration)?.closeMs;
   /** Times you can book a re-entry for: the start of each level still to come while registration is open, and its last minutes. */
   const laterLevels: { value: number; label: string }[] = [];
   if (reEntryOffer && lateClose !== undefined) {
-    const now = tournamentClock(tour);
+    const now = flightClock(tour, myFlight);
     for (let i = 1; i < tour.options.levels.length; i++) {
-      const at = levelStartMs(tour.options, i);
+      const at = levelStartMs(myLevels, i);
       if (at >= lateClose) break;
       if (at > now) laterLevels.push({ value: at, label: `Start of level ${i + 1} (${tour.options.levels[i]!.smallBlind.toLocaleString()}/${tour.options.levels[i]!.bigBlind.toLocaleString()})` });
     }
@@ -1876,8 +1882,7 @@ function Game({
           {seriesTimes && (
             <span className="series-clock-chip" title="The series clock: the date and time at your table">
               {(() => {
-                const dayStart = seriesTimes.dayStarts[Math.min(tour.day, seriesTimes.dayStarts.length) - 1] ?? seriesTimes.from;
-                const at = dayStart + Math.max(0, session.clockMs - tour.dayStartMs);
+                const at = seriesTimeAt(tour, seriesTimes, tour.tables[tableId]?.flight ?? 0, session.clockMs);
                 const d = new Date(at);
                 return `${d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" })} · ${d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" })}`;
               })()}

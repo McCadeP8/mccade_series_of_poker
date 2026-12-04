@@ -43,20 +43,37 @@ export const timeOfDay = (hhmm: string) => {
 };
 
 export interface EventTimes {
-  /** When each day starts (series time), Day 1 first. */
+  /** When each day starts (series time), Day 1 first (Day 1: flight A's start). */
   readonly dayStarts: readonly number[];
+  /** Flights on their own dates and times: when each starts (series time). */
+  readonly flightStarts?: readonly number[];
   /** From Day 1's start to the end of the last day's date: when the event can be under way. */
   readonly from: number;
   readonly to: number;
 }
 
 /** An event's days on the series clock. `days` is how many days it runs (its day plans plus the final day). */
-export function eventTimes(e: { dayStart: string; startTime: string; dayCount: number }, season: number): EventTimes | null {
+export function eventTimes(
+  e: { dayStart: string; startTime: string; dayCount: number; flightStarts?: readonly { date: string; time: string }[]; dayStarts?: readonly { date: string; time: string }[] },
+  season: number,
+): EventTimes | null {
   const date = seasonDate(e.dayStart, season);
   if (date === null) return null;
-  const start = date + timeOfDay(e.startTime);
-  const dayStarts = Array.from({ length: Math.max(1, e.dayCount) }, (_, i) => start + i * DAY);
-  return { dayStarts, from: start, to: date + Math.max(1, e.dayCount) * DAY + 6 * 3_600_000 };
+  // Every date moves with the season the way the event's first date does.
+  const shift = date - (sheetDate(e.dayStart) ?? date);
+  const when = (x: { date: string; time: string }) => (sheetDate(x.date) ?? 0) + shift + timeOfDay(x.time);
+  const flightStarts = e.flightStarts?.map(when);
+  const start = flightStarts?.[0] ?? date + timeOfDay(e.startTime);
+  const count = Math.max(1, e.dayCount);
+  // Day 2 on: the sheet's dates, else each the day after the one before (after the last flight, with flights).
+  const firstDay = flightStarts ? Math.floor(flightStarts[flightStarts.length - 1]! / DAY) * DAY : date;
+  const dayStarts = Array.from({ length: count }, (_, i) => {
+    if (i === 0) return start;
+    const given = e.dayStarts?.[i - 1];
+    return given ? when(given) : firstDay + i * DAY + timeOfDay(e.startTime);
+  });
+  const lastDate = Math.floor(dayStarts[count - 1]! / DAY) * DAY;
+  return { dayStarts, ...(flightStarts ? { flightStarts } : {}), from: start, to: lastDate + DAY + 6 * 3_600_000 };
 }
 
 /** Whether two events can be under way at the same time (then nobody may play both). */

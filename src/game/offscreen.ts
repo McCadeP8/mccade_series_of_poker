@@ -13,7 +13,7 @@ import { advanceEvent } from "../series/world";
 import type { EventTimes } from "../series/timetable";
 import type { Player } from "../players/createPlayer";
 import { bankAfter, finalTableBanks, refillBanks, TIME_BANK_MS, TURN_DELAY_MS } from "./clock";
-import { advanceTables, handLogSink, isTournamentOver, latestEntry, organise, pendingEntryMs, playersLeft, tournamentClock, playerToAct, playOut, readyTable, tableOf, tourInfo, type Decider, type Tournament } from "./tournament";
+import { flightClock, sameMoment, advanceTables, handLogSink, isTournamentOver, latestEntry, organise, pendingEntryMs, playersLeft, tournamentClock, playerToAct, playOut, readyTable, tableOf, tourInfo, type Decider, type Tournament } from "./tournament";
 import { highlightsFrom, type Highlights } from "../series/review";
 
 type Skills = Player["skills"];
@@ -144,7 +144,11 @@ function runJobInner(init: FieldInit, job: Job, rng: () => number, onProgress?: 
       const mine = hero < 0 ? null : tableOf(tour, hero);
       // The table on screen is played by the game; the rest catch up to its clock.
       const onScreen = mine !== null && mine !== job.tableId && !tour.tables[job.tableId]!.broken ? job.tableId : mine;
-      if (mine !== null) tour = advanceTables(tour, decide, tour.tables[onScreen ?? mine]!.clockMs, onScreen);
+      if (mine !== null) {
+        // Flights on their own dates: each flight only as far as the same moment on the calendar.
+        const watched = tour.tables[onScreen ?? mine]!;
+        tour = advanceTables(tour, decide, sameMoment(tour, watched.flight, watched.clockMs), onScreen);
+      }
       // Moves and table breaks happen between hands; then your table gets ready to deal (waiting on the others if it must).
       tour = readyTable(tour, job.tableId, decide);
       const at = (hero < 0 ? null : tableOf(tour, hero)) ?? job.tableId;
@@ -156,7 +160,8 @@ function runJobInner(init: FieldInit, job: Job, rng: () => number, onProgress?: 
         const due = pendingEntryMs(tour, init.heroId);
         if (due === null) break;
         // A minute at a time, so progress shows; then registration seats you once the clock reaches your time.
-        tour = organise(advanceTables(tour, decide, Math.min(due, tournamentClock(tour) + 60_000), null, true));
+        const flight = tour.arrivals.find((a) => a.person === init.heroId)?.flight ?? 0;
+        tour = organise(advanceTables(tour, decide, sameMoment(tour, flight, Math.min(due, flightClock(tour, flight) + 60_000)), null, true));
         report();
       }
       const hero = latestEntry(tour, init.heroId);

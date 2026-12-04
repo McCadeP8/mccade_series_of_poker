@@ -22,7 +22,7 @@ import { describeHand, rankHand } from "../engine/handRank";
 import { cardFromString } from "../engine/cards";
 import { offscreenDecider, type FieldInit } from "../game/offscreen";
 import { TIME_BANK_MS } from "../game/clock";
-import { advanceTables, isTournamentOver, newTournament, organise, placeIn, playersLeft, totalEntries, tournamentClock, type Tournament } from "../game/tournament";
+import { activeTables, advanceTables, dayEndFor, flightClock, flightLevels, isTournamentOver, newTournament, organise, placeIn, playersLeft, splitFlights, totalEntries, tournamentClock, type Tournament } from "../game/tournament";
 import { levelNumberAt } from "../game/session";
 import { eventTimes, overlap, type EventTimes } from "./timetable";
 
@@ -32,7 +32,18 @@ export const HERO = 0;
 /** How many days an event runs: one per day plan, plus the final day. */
 export const dayCount = (e: EventDef) => e.days.length + 1;
 
-export const timesOf = (e: EventDef, season: number): EventTimes | null => eventTimes({ dayStart: e.dayStart, startTime: e.startTime, dayCount: dayCount(e) }, season);
+export const timesOf = (e: EventDef, season: number): EventTimes | null =>
+  eventTimes({ dayStart: e.dayStart, startTime: e.startTime, dayCount: dayCount(e), flightStarts: e.flightStarts, dayStarts: e.dayStarts }, season);
+
+/** Flights on their own dates, still on Day 1: each flight has its own clock and its own place on the calendar. */
+const ownDates = (t: Tournament, times: EventTimes) => !!times.flightStarts && splitFlights(t);
+
+/** The series time at a clock time on one flight's clock (Day 1), or the event's (later days). */
+export function seriesTimeAt(t: Tournament, times: EventTimes, flight: number, clockMs: number): number {
+  if (ownDates(t, times)) return (times.flightStarts![flight] ?? times.from) + clockMs;
+  const dayStart = times.dayStarts[Math.min(t.day, times.dayStarts.length) - 1] ?? times.from;
+  return dayStart + Math.max(0, clockMs - t.dayStartMs);
+}
 
 /** An event's seed in a season: the same every time for the same career. */
 export const eventSeed = (careerSeed: number, season: number, number: number) => ((careerSeed ^ Math.imul(season + 1, 0x9e3779b9) ^ Math.imul(number, 0x85ebca6b)) >>> 0) || 1;
@@ -80,12 +91,36 @@ export function startEvent(e: EventDef, seed: number, heroName: string, opponent
 
 /** The series time a tournament has reached: its day's start plus the time played that day. */
 export function seriesTimeOf(t: Tournament, times: EventTimes): number {
+  if (ownDates(t, times)) {
+    // How far the event has got: the flight furthest behind that still has play left today.
+    let behind = Infinity;
+    let latest = times.from;
+    for (let f = 0; f < times.flightStarts!.length; f++) {
+      const clock = flightClock(t, f);
+      const at = times.flightStarts![f]! + clock;
+      latest = Math.max(latest, at);
+      if (!flightDone(t, f)) behind = Math.min(behind, at);
+    }
+    return behind < Infinity ? behind : latest;
+  }
   const dayStart = times.dayStarts[Math.min(t.day, times.dayStarts.length) - 1] ?? times.from;
   return dayStart + Math.max(0, tournamentClock(t) - t.dayStartMs);
 }
 
+/** A flight's Day 1 is over: every table of it has played its levels (or can't play). */
+function flightDone(t: Tournament, flight: number): boolean {
+  const mine = activeTables(t).filter((x) => x.flight === flight);
+  return mine.length > 0 && mine.every((x) => x.clockMs >= dayEndFor(t, x)) && !t.arrivals.some((a) => a.flight === flight);
+}
+
 /** The tournament clock a series time means on the event's current day (it can't run backwards). */
-export function clockAt(t: Tournament, times: EventTimes, seriesMs: number): number {
+export function clockAt(t: Tournament, times: EventTimes, seriesMs: number): number;
+export function clockAt(t: Tournament, times: EventTimes, seriesMs: number, perFlight: true): number | number[];
+export function clockAt(t: Tournament, times: EventTimes, seriesMs: number, perFlight = false): number | number[] {
+  if (ownDates(t, times)) {
+    const each = times.flightStarts!.map((start, f) => Math.max(flightClock(t, f), seriesMs - start));
+    return perFlight ? each : Math.max(...each);
+  }
   const dayStart = times.dayStarts[Math.min(t.day, times.dayStarts.length) - 1] ?? times.from;
   return Math.max(tournamentClock(t), t.dayStartMs + (seriesMs - dayStart));
 }
@@ -103,15 +138,19 @@ export function advanceEvent(t: Tournament, times: EventTimes, seriesMs: number,
     const day = tour.day;
     const dayStart = times.dayStarts[Math.min(day, times.dayStarts.length) - 1] ?? times.from;
     if (seriesMs < dayStart) break; // overnight, or not started yet
-    const target = clockAt(tour, times, seriesMs);
-    const before = tournamentClock(tour);
+    const target = clockAt(tour, times, seriesMs, true);
+    const clocks = (x: Tournament) => (typeof target === "number" ? [tournamentClock(x)] : target.map((_, f) => flightClock(x, f)));
+    const before = clocks(tour);
     // A chunk at a time (two minutes of clock), so progress can be shown.
-    tour = organise(advanceTables(tour, decide, Math.min(target, before + 120_000), null, true));
+    const step = typeof target === "number" ? Math.min(target, before[0]! + 120_000) : target.map((x, f) => Math.min(x, before[f]! + 120_000));
+    tour = organise(advanceTables(tour, decide, step, null, true));
     while (banks.length < tour.players.length + tour.arrivals.length) banks.push(TIME_BANK_MS);
     onProgress?.(tour);
     if (tour.day !== day) continue; // the day ended: the next starts on its own date
-    if (tournamentClock(tour) >= target) break;
-    if (tournamentClock(tour) === before) break; // nothing more can happen today (the day is done, waiting for tomorrow)
+    const after = clocks(tour);
+    const goals = typeof target === "number" ? [target] : target;
+    if (after.every((c, f) => c >= goals[f]! || (typeof target !== "number" && flightDone(tour, f)))) break;
+    if (after.every((c, f) => c === before[f])) break; // nothing more can happen today (the day is done, waiting for tomorrow)
   }
   return tour;
 }
@@ -119,6 +158,8 @@ export function advanceEvent(t: Tournament, times: EventTimes, seriesMs: number,
 export interface LiveSummary {
   readonly kind: "live";
   readonly day: number;
+  /** Flights on their own dates: the Day 1 flight under way (0 = A). */
+  readonly flight?: number;
   readonly level: number;
   readonly entries: number;
   readonly playersLeft: number;
@@ -154,13 +195,22 @@ export interface FinalSummary {
 export function liveSummary(t: Tournament, seriesMs: number, times: EventTimes): LiveSummary {
   const left = playersLeft(t);
   const chips = t.players.reduce((s, p) => s + p.stack, 0);
-  const clock = tournamentClock(t);
-  const level = levelNumberAt(t.options, clock) + 1;
+  // Flights on their own dates: the level of the flight under way (the latest to have started).
+  let flight: number | undefined;
+  if (ownDates(t, times)) {
+    flight = 0;
+    times.flightStarts!.forEach((start, f) => {
+      if (start <= seriesMs) flight = f;
+    });
+  }
+  const clock = flight === undefined ? tournamentClock(t) : flightClock(t, flight);
+  const level = levelNumberAt(flight === undefined ? t.options : flightLevels(t.options, flight), clock) + 1;
   const pool = t.payouts.reduce((a, b) => a + b, 0);
   const dayStart = times.dayStarts[Math.min(t.day, times.dayStarts.length) - 1] ?? times.from;
   return {
     kind: "live",
     day: t.day,
+    ...(flight !== undefined ? { flight } : {}),
     level,
     entries: t.players.length,
     playersLeft: left,
