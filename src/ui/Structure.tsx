@@ -27,6 +27,7 @@ export function Structure({
   projected,
   winners,
   dayEnds = [],
+  note,
   blinds,
   units,
   ordinal,
@@ -50,6 +51,8 @@ export function Structure({
   winners: (string | null)[];
   /** Where each day ends (`dayEndsPlan`): marked under that level, and listed above the levels. */
   dayEnds?: readonly { day: number; afterLevel?: number; players?: number; done: boolean }[];
+  /** A line under the heading (a heads-up match: its day, round and section). */
+  note?: string;
   /** Formats a blind or ante amount. */
   blinds: (amount: number, bigBlind: number) => string;
   units: (n: number) => string;
@@ -66,6 +69,7 @@ export function Structure({
             <div className="player-card-sub">
               Buy-in {units(buyIn)} · {levelMinutes ? (levels.some((l) => l.ms !== undefined && l.ms !== levels[0]!.ms) ? "levels of their own length" : `${(levels[0]!.ms ?? levelMinutes * 60_000) / 60_000}-minute levels`) : `${handsPerLevel} hands a level`} · {payouts.length} paid
             </div>
+            {note && <div className="player-card-sub structure-note">{note}</div>}
           </div>
           <button className="player-card-close" onClick={onClose} aria-label="Close">×</button>
         </header>

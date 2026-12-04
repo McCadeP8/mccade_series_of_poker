@@ -14,7 +14,7 @@ import type { BountyRules } from "../game/bounty";
 import { toughnessForBuyIn } from "../players/field";
 import type { BlindLevel } from "../game/session";
 import { levelStartMs } from "../game/session";
-import { parseDays, type DayPlan, type TournamentOptions } from "../game/tournament";
+import { bracketPayouts, parseDays, type BracketRound, type DayPlan, type TournamentOptions } from "../game/tournament";
 
 export interface EventDef {
   readonly number: number;
@@ -50,6 +50,12 @@ export interface EventDef {
   readonly flightLevelMinutes?: readonly (number | null)[];
   /** Day 2 on, when they start (`day_starts`: "31-May 13:00; 1-Jun 13:00"). Absent: each the next day at the start time. */
   readonly dayStarts?: readonly { readonly date: string; readonly time: string }[];
+  /**
+   * A heads-up knockout bracket (`data/events/heads_up.csv`, one row per level
+   * of each round): every match starts fresh on its round's stack, with its own
+   * blinds from that round's level 1. Absent for ordinary events.
+   */
+  readonly rounds?: readonly BracketRound[];
 }
 
 /** "26-May 12:00; 27-May 10:00" as dates and times. */
@@ -75,7 +81,7 @@ export interface Library {
 }
 
 /** Games the engine can play today. */
-export const PLAYABLE_GAMES = new Set(["NLH"]);
+export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU"]);
 
 /** CSV rows as objects by header (quoted fields, commas inside quotes, CRLF or LF). */
 export function parseCsv(text: string): Record<string, string>[] {
@@ -115,9 +121,45 @@ export function parseCsv(text: string): Record<string, string>[] {
 
 const num = (s: string | undefined) => (s === undefined || s === "" ? NaN : Number(s.replace(/[$,\s]/g, "")));
 
-/** Reads both sheets. Blank event rows (just a number) are skipped. */
-export function readLibrary(eventsCsv: string, structuresCsv: string): Library {
+/**
+ * The heads-up sheet: rounds by event, each with its players, day, starting
+ * stack and its own ladder of levels (from level 1).
+ */
+function readRounds(headsUpCsv: string, problems: string[]): Map<number, BracketRound[]> {
+  const byEvent = new Map<number, Map<number, { players: number; day: number; startingStack: number; levels: { level: number; l: BlindLevel }[] }>>();
+  for (const r of parseCsv(headsUpCsv)) {
+    const [event, round, players, day, stack, level, minutes, sb, bb] = [r.event, r.round, r.players, r.day, r.starting_stack, r.level, r.minutes, r.small_blind, r.big_blind].map(num);
+    const ante = r.ante === "" || r.ante === undefined ? 0 : num(r.ante);
+    if ([event, round, players, day, stack, level, minutes, sb, bb, ante].some((x) => !Number.isFinite(x!))) {
+      problems.push(`heads_up.csv row for event ${r.event || "?"} round ${r.round || "?"} level ${r.level || "?"}: a number is missing or unreadable`);
+      continue;
+    }
+    const rounds = byEvent.get(event!) ?? new Map();
+    byEvent.set(event!, rounds);
+    const at = rounds.get(round!) ?? { players: players!, day: day!, startingStack: stack!, levels: [] };
+    rounds.set(round!, at);
+    at.levels.push({ level: level!, l: { smallBlind: sb!, bigBlind: bb!, ante, ms: minutes! * 60_000 } });
+  }
+  const out = new Map<number, BracketRound[]>();
+  for (const [event, rounds] of byEvent) {
+    const list = [...rounds.entries()].sort((a, b) => a[0] - b[0]);
+    list.forEach(([n, x], i) => {
+      if (n !== i + 1) problems.push(`Event ${event}: heads-up rounds should run 1, 2, 3... (found round ${n} in place ${i + 1})`);
+      if (i > 0 && x.players * 2 !== list[i - 1]![1].players) problems.push(`Event ${event}: round ${n} should have half the players of round ${n - 1}`);
+    });
+    if (list[list.length - 1]?.[1].players !== 2) problems.push(`Event ${event}: the last heads-up round should be the final (2 players)`);
+    out.set(
+      event,
+      list.map(([round, x]) => ({ round, players: x.players, day: x.day, startingStack: x.startingStack, levels: x.levels.sort((a, b) => a.level - b.level).map((l) => l.l) })),
+    );
+  }
+  return out;
+}
+
+/** Reads the sheets (the heads-up sheet is optional). Blank event rows (just a number) are skipped. */
+export function readLibrary(eventsCsv: string, structuresCsv: string, headsUpCsv = ""): Library {
   const problems: string[] = [];
+  const roundsByEvent = readRounds(headsUpCsv, problems);
   // A sheet saved from Excel as plain "CSV" (Windows-1252) turns curly apostrophes into unreadable
   // characters when read as UTF-8: they're almost always apostrophes, so they're put back as one.
   if (eventsCsv.includes("�")) {
@@ -168,11 +210,15 @@ export function readLibrary(eventsCsv: string, structuresCsv: string): Library {
     } catch (e) {
       problems.push(`${where}: \`days\` "${r.days ?? ""}": ${(e as Error).message}. Write it like 10,10,F5,Winner`);
     }
-    const levels = (levelsByEvent.get(number) ?? []).sort((a, b) => a.level - b.level);
+    const rounds = roundsByEvent.get(number);
+    if (r.game === "NLH HU" && !rounds) problems.push(`${where}: a heads-up event needs its rounds in heads_up.csv`);
+    // A bracket's levels are its first round's (each round has its own ladder).
+    const levels = rounds ? rounds[0]!.levels.map((l_, i) => ({ level: i + 1, level_: l_ })) : (levelsByEvent.get(number) ?? []).sort((a, b) => a.level - b.level);
     if (levels.length === 0) problems.push(`${where}: no structure rows in structures.csv`);
     levels.forEach((l, i) => {
       if (l.level !== i + 1) problems.push(`${where}: structure levels should run 1, 2, 3... (found level ${l.level} in place ${i + 1})`);
     });
+    if (rounds && rounds[0]!.players !== expectedEntries) problems.push(`${where}: heads_up.csv starts with ${rounds[0]!.players} players, but \`expected_entries\` says ${expectedEntries}`);
     if (Number.isFinite(lateRegCloseLevel) && lateRegCloseLevel > levels.length) problems.push(`${where}: late registration runs through level ${lateRegCloseLevel}, past the ${levels.length} levels in the structure`);
     if (tableMax < 2 || tableMax > 10) problems.push(`${where}: \`table_max\` should be 2 to 10`);
     const bountyText = (r.bounty ?? "").trim().toLowerCase();
@@ -186,7 +232,7 @@ export function readLibrary(eventsCsv: string, structuresCsv: string): Library {
     if (flightStarts && Number.isFinite(flights) && flightStarts.length !== flights) problems.push(`${where}: \`flight_starts\` lists ${flightStarts.length} flights, but \`flights\` says ${flights}`);
     const flightLevelMinutes = (r.flight_level_minutes ?? "").trim() ? (r.flight_level_minutes ?? "").split(/[;|]/).map((x) => (x.trim() === "" ? null : Number(x))) : undefined;
     const laterDays = readWhens(r.day_starts ?? "", where, "day_starts", problems);
-    if (!PLAYABLE_GAMES.has(r.game ?? "")) problems.push(`${where}: ${r.game || "no game"} isn't playable yet (coming soon)`);
+    if (r.game === "NLH HU" ? !rounds : !PLAYABLE_GAMES.has(r.game ?? "")) problems.push(`${where}: ${r.game || "no game"} isn't playable yet (coming soon)`);
     events.push({
       number,
       name: r.name,
@@ -208,6 +254,7 @@ export function readLibrary(eventsCsv: string, structuresCsv: string): Library {
       ...(flightStarts ? { flightStarts } : {}),
       ...(flightLevelMinutes ? { flightLevelMinutes } : {}),
       ...(laterDays ? { dayStarts: laterDays } : {}),
+      ...(rounds ? { rounds } : {}),
     });
   }
   return { events, problems };
@@ -233,6 +280,7 @@ export function flightOffsets(starts: readonly { date: string; time: string }[])
 
 /** One event as tournament options (seed, names and you are added by the caller). */
 export function eventOptions(e: EventDef): Omit<TournamentOptions, "seed" | "names" | "heroId"> {
+  if (e.rounds) return bracketOptions(e, e.rounds);
   // Open through the listed level: it closes when that level ends.
   const closeMs = levelStartMs({ levels: e.levels }, Math.max(0, e.lateRegCloseLevel));
   // Re-entries are this share of all entries, so the unique players are the rest.
@@ -268,3 +316,31 @@ export function eventOptions(e: EventDef): Omit<TournamentOptions, "seed" | "nam
     ...(e.flightStarts ? { flightOffsetMs: flightOffsets(e.flightStarts) } : {}),
   };
 }
+
+/**
+ * A heads-up bracket's options: always the full field (the first round's
+ * players, split evenly over the flights and padded with bots), every match on
+ * its round's stack and ladder, one re-entry from Day 1A into Day 1B, and the
+ * real prize pool paid to the event's places, the same to everyone out in the same round.
+ */
+function bracketOptions(e: EventDef, rounds: readonly BracketRound[]): Omit<TournamentOptions, "seed" | "names" | "heroId"> {
+  const flights = Math.max(1, e.flights);
+  const field = rounds[0]!.players;
+  return {
+    playerCount: field / flights,
+    seatsPerTable: 2,
+    startingStack: rounds[0]!.startingStack,
+    levels: rounds[0]!.levels,
+    levelMs: rounds[0]!.levels[0]?.ms ?? 20 * 60_000,
+    handOverheadMs: 55_000,
+    overheadPerPlayerMs: 500,
+    buyIn: e.buyIn,
+    buyInDollars: e.buyIn,
+    payouts: bracketPayouts(e.prizes, Math.min(e.placesPaid, field), field),
+    flights,
+    reEntry: e.reEntries > 0 ? { maxReEntries: Math.min(1, e.reEntries), delayMs: [60_000, 300_000] } : undefined,
+    fieldToughness: toughnessForBuyIn(e.buyIn),
+    bracket: { rounds },
+  };
+}
+

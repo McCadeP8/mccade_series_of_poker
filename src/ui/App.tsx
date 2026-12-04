@@ -14,6 +14,7 @@ import { cantAfford, finishEvent, payEntry, pendingEvent, pendingOf, resultKey, 
 import type { EventDef } from "../events/library";
 import eventsCsv from "../../data/events/events.csv?raw";
 import structuresCsv from "../../data/events/structures.csv?raw";
+import headsUpCsv from "../../data/events/heads_up.csv?raw";
 import { eventOptions as libraryEventOptions, parseCsv, PLAYABLE_GAMES, readLibrary } from "../events/library";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { botView } from "../bots/botInput";
@@ -25,6 +26,7 @@ import { countryCode } from "../players/names";
 import { PlayerCard, STATS } from "./PlayerCard";
 import { FinishScreen } from "./FinishScreen";
 import { Structure } from "./Structure";
+import { Bracket } from "./Bracket";
 import { setSoundOn, sound, unlockOnGesture } from "./sound";
 import { thinkTime, tempoFor } from "../bots/thinkTime";
 import { bankAfter, formatBank, TIME_BANK_MS, TURN_DELAY_MS, turnClock } from "../game/clock";
@@ -90,6 +92,10 @@ import { flightClock, flightLateReg, flightLevels, dayEndsPlan,
   isTournamentOver,
   type TourEvent,
   type Tournament,
+  bracketStages,
+  roundName,
+  matchAt,
+  matchLabel,
 } from "../game/tournament";
 import { trackFromLog } from "../bots/skillStats";
 import { rushed, type FieldInit, type Progress } from "../game/offscreen";
@@ -307,7 +313,7 @@ const FIXED_FIELD = (() => {
 /** ?event=1000 plays the big event: 200 at the start, about 1,000 by the end of late registration. */
 const BIG = new URLSearchParams(window.location.search).get("event") === "1000";
 /** The event library (`data/events`): McCade's event and structure sheets. */
-const LIBRARY = readLibrary(eventsCsv, structuresCsv);
+const LIBRARY = readLibrary(eventsCsv, structuresCsv, headsUpCsv);
 /** Every event in the sheet for the schedule: the library's details where it has them, "coming soon" otherwise. */
 const CALENDAR: CalendarEvent[] = parseCsv(eventsCsv)
   .map((row) => Number(row.event))
@@ -1260,7 +1266,11 @@ function Game({
 
   /** "Day 2 · " in a multi-day event. */
   const yourFlight = tour.tables[tableId]?.flight ?? 0;
-  const dayLabel = hasDays(tour.options) ? `Day ${tour.day}${splitFlights(tour) ? flightLetter(yourFlight) : ""} · ` : "";
+  /** A heads-up bracket: the match at your table (or the one you're waiting at). */
+  const yourMatch = tour.bracket ? matchAt(tour, tableId) : null;
+  const dayLabel = yourMatch
+    ? `${bracketStages(tour.options)[yourMatch.stage]!.label} · ${matchLabel(tour, yourMatch)} · `
+    : hasDays(tour.options) ? `Day ${tour.day}${splitFlights(tour) ? flightLetter(yourFlight) : ""} · ` : "";
   /** On a split Day 1, news from other flights' tables isn't yours. */
   const inYourFlight = (table: number) => !splitFlights(tour) || tour.tables[table]?.flight === yourFlight;
 
@@ -1281,9 +1291,34 @@ function Game({
       if (e.type === "finalTable" && heroIn) {
         const redrawn = fresh.some((x) => x.type === "break");
         setMoment({ kind: "final", text: `You've made the final table, with ${tour.players.filter((p) => p.stack > 0).length} players left.${redrawn ? " Seats have been redrawn." : ""}` });
-      } else if (e.type === "money" && heroIn) {
+      } else if (e.type === "money" && heroIn && !tour.bracket) {
         const left = tour.players.filter((p) => p.stack > 0).length;
         setMoment({ kind: "money", text: `The bubble has burst. You're guaranteed at least ${units(tour.payouts[left - 1] ?? 0)}.` });
+      } else if (e.type === "dayEnd" && heroIn && tour.bracket) {
+        // A bracket day is over: who goes on, and your next match if today's draw has you in it.
+        const stages = bracketStages(tour.options);
+        const ended = stages[e.day - 1]!;
+        const today = stages[e.day];
+        const next = tour.bracket.matches.find((m) => m.stage === e.day && m.table !== null && m.winner === null && m.players.includes(HERO));
+        const them = next?.players.find((p) => p !== HERO);
+        const paid = today && today.flight === null && today.entrants <= tour.payouts.length ? ` You're in the money: at least ${units(tour.payouts[today.entrants - 1] ?? 0)}.` : "";
+        setMoment({
+          kind: "day",
+          text: `${ended.label} is over: ${e.playersLeft} players left.${paid} ${
+            next && them !== undefined && them !== null
+              ? `${today!.label}'s draw is made: ${matchLabel(tour, next)}, you play ${tour.players[them]!.name}, ${chips(tour.options.bracket!.rounds[next.round - 1]!.startingStack)} each.`
+              : today
+                ? `${today.label} is played next; you wait for ${stages.find((s) => s.index > e.day && s.flight === null)?.label ?? "the next day"}, drawn when it starts.`
+                : ""
+          }`,
+        });
+      } else if (e.type === "match") {
+        // Your next match is seated (a new day's first matches come with the day's news).
+        const m = tour.bracket?.matches[e.match];
+        const them = m?.players.find((p) => p !== HERO);
+        if (m && m.players.includes(HERO) && them !== undefined && them !== null && !fresh.some((x) => x.type === "dayEnd")) {
+          say.push(`${matchLabel(tour, m)}: you play ${tour.players[them]!.name}, ${chips(tour.options.bracket!.rounds[m.round - 1]!.startingStack)} each, blinds back to level 1.`);
+        }
       } else if (e.type === "dayEnd" && heroIn) {
         const mineNow = tour.players[HERO]!.stack;
         const rank = 1 + tour.players.filter((p) => p.stack > mineNow).length;
@@ -1835,7 +1870,11 @@ function Game({
     const prize = prizeFor(session, place);
     return prize > 0 ? ` You win ${units(prize)}.` : " No prize.";
   };
-  if (heroOut && !runningOut) status = `You finished ${ordinal(placeOf(session, HERO)!)} of ${playerCount}.${prizeText(placeOf(session, HERO)!)}`;
+  if (heroOut && !runningOut && tour.bracket) status = `You're out in ${(() => {
+    const r = tour.bracket.bustRound[HERO];
+    return r ? roundName(tour, r).toLowerCase() : "the bracket";
+  })()}.${tour.registrationOpen ? "" : prizeText(placeOf(session, HERO)!)}`;
+  else if (heroOut && !runningOut) status = `You finished ${ordinal(placeOf(session, HERO)!)} of ${playerCount}.${prizeText(placeOf(session, HERO)!)}`;
   else if (sessionOver && !runningOut) status = `You won the tournament!${prizeText(1)}`;
   else if (runningOut) status = "All-in!";
   else if (result) {
@@ -2297,11 +2336,19 @@ function Game({
           <div className="player-card moment moment-money" role="dialog" aria-label="Re-enter">
             <div className="moment-title">You're Out</div>
             <p className="moment-text">
+              {tour.bracket ? (
+                <>
+                  Your {ordinal(yourEntries)} entry is out of {bracketStages(tour.options)[0]!.label}. {bracketStages(tour.options)[1]?.label ?? "The next flight"} is still to come: re-enter it for {units(options.buyIn ?? 1)}, drawn into a fresh section of {bracketStages(tour.options)[1]?.sectionSize ?? 8} when it starts, on {plain(tour.options.startingStack)} chips a match.
+                </>
+              ) : (
+                <>
               Your {ordinal(yourEntries)} entry finished {ordinal(placeOf(session, HERO) ?? 0)}. Late registration is still open
               {lateRegLeft !== null ? ` for ${formatBank(lateRegLeft)}` : ""}: re-enter for {units(options.buyIn ?? 1)} with a fresh {plain(tour.options.startingStack)} stack at a new seat
               {tour.options.reEntry && Number.isFinite(tour.options.reEntry.maxReEntries)
                 ? ` (re-entry ${yourEntries} of ${tour.options.reEntry.maxReEntries} allowed)`
                 : ""}.
+                </>
+              )}
             </p>
             {bankroll !== null && (
               <p className={`moment-text bankroll-note${reEntryBlocked ? " finish-down" : ""}`}>
@@ -2457,10 +2504,15 @@ function Game({
           handsPerLevel={options.handsPerLevel}
           timeLeft={levelLeft !== null ? formatBank(levelLeft) : null}
           payouts={options.payouts ?? []}
-          entries={tour.players.length}
-          projected={tour.registrationOpen}
+          entries={tour.options.bracket ? tour.options.bracket.rounds[0]!.players : tour.players.length}
+          projected={tour.registrationOpen && !tour.bracket}
           buyIn={options.buyIn ?? 1}
-          dayEnds={dayEndsPlan(tour)}
+          dayEnds={tour.bracket ? [] : dayEndsPlan(tour)}
+          note={
+            yourMatch
+              ? `${bracketStages(tour.options)[yourMatch.stage]!.label} · ${matchLabel(tour, yourMatch)} (round ${yourMatch.round} of ${tour.options.bracket!.rounds.length}) · ${plain(tour.options.bracket!.rounds[yourMatch.round - 1]!.startingStack)} chips each · every match starts again at level 1`
+              : undefined
+          }
           winners={(() => {
             // Each paid place's finisher, from the bust order once (not every player searched for every place).
             const names: (string | null)[] = (options.payouts ?? []).map(() => null);
@@ -2481,7 +2533,8 @@ function Game({
           onClose={() => setShowStructure(false)}
         />
       )}
-      {showLeaderboard && (() => {
+      {showLeaderboard && tour.bracket && <Bracket tour={tour} isYou={isYou} amount={plain} onClose={() => setShowLeaderboard(false)} />}
+      {showLeaderboard && !tour.bracket && (() => {
         // Finishing places looked up once (not searched for each of thousands of players).
         const placeBySeat = new Map(session.bustOrder.map((t, i) => [t, session.players.length - i]));
         const over = isSessionOver(session) && !!session.result;

@@ -76,7 +76,7 @@ export function deleteWorld(careerKey: string): void {
 }
 
 /** Events the world plays: playable, with a date. */
-export const worldEvents = (events: readonly EventDef[]) => events.filter((e) => e.levels.length > 0 && e.game === "NLH");
+export const worldEvents = (events: readonly EventDef[]) => events.filter((e) => e.levels.length > 0 && (e.game === "NLH" || (e.game === "NLH HU" && !!e.rounds)));
 
 /** A new series year: fields drawn, every event waiting for its start, the clock an hour before the first. */
 export function newWorld(events: readonly EventDef[], pool: readonly Player[], season: number, careerSeed: number, seedOf: (n: number) => number): World {

@@ -151,6 +151,16 @@ export interface TournamentOptions {
   readonly paidShare?: number;
   /** The buy-in in dollars, for players weighing whether to buy in again. Default $1,500. */
   readonly buyInDollars?: number;
+  /**
+   * A heads-up knockout bracket (Event #7): the field is always the first
+   * round's players, split evenly over the flights. Each match is a two-chair
+   * table with its own clock: both players start on the round's stack, with
+   * the round's blinds from its level 1. The rounds of each sheet day are
+   * played in sections that end with one survivor; Day 1 is played flight by
+   * flight (1A, then 1B), and each day's draw is made when the day starts.
+   * See `bracketStages`.
+   */
+  readonly bracket?: { readonly rounds: readonly BracketRound[] };
   readonly reEntry?: {
     readonly maxReEntries: number;
     /**
@@ -278,8 +288,9 @@ function poisson(mean: number, rng: () => number): number {
 }
 
 /** Everyone who will play: the starting field plus the late entrants. */
-export const totalEntries = (options: Pick<TournamentOptions, "seed" | "lateRegistration" | "playerCount" | "flights" | "levels" | "levelMs" | "flightLevelMs">) =>
-  flightPlans(options).reduce((n, plan) => n + options.playerCount + plan.length, 0);
+/** A bracket draws one person more than its field: you, plus enough others to fill every flight even if nobody re-enters. */
+export const totalEntries = (options: Pick<TournamentOptions, "seed" | "lateRegistration" | "playerCount" | "flights" | "levels" | "levelMs" | "flightLevelMs" | "bracket">) =>
+  options.bracket ? options.bracket.rounds[0]!.players + 1 : flightPlans(options).reduce((n, plan) => n + options.playerCount + plan.length, 0);
 
 /** Each flight's late entrants' arrival times. Flight 1A uses the event's seed, so a one-flight event is unchanged. */
 export const flightPlans = (options: Pick<TournamentOptions, "seed" | "lateRegistration" | "flights" | "levels" | "levelMs" | "flightLevelMs">) =>
@@ -288,7 +299,7 @@ export const flightPlans = (options: Pick<TournamentOptions, "seed" | "lateRegis
 /** A flight's name: "A" for the first. */
 export const flightLetter = (flight: number) => String.fromCharCode(65 + flight);
 
-type Levelled = Pick<TournamentOptions, "levels" | "levelMs">;
+type Levelled = Pick<TournamentOptions, "levels" | "levelMs"> & { readonly startMs?: number };
 const flightLevelCache = new WeakMap<object, Levelled[]>();
 /** A flight's level clock on Day 1: the event's levels, at the flight's own length if it has one. */
 export function flightLevels(o: Pick<TournamentOptions, "levels" | "levelMs" | "flightLevelMs">, flight: number): Levelled {
@@ -332,10 +343,85 @@ export function sameMoment(t: Tournament, flight: number, clockMs: number): numb
 }
 
 /** The level clock a table runs on: its flight's on a split Day 1, else the event's. */
-const levelClockOf = (t: Pick<Tournament, "options" | "day">, table: Pick<TableState, "flight">): Levelled => (splitFlights(t) ? flightLevels(t.options, table.flight) : t.options);
+const levelClockOf = (t: Pick<Tournament, "options" | "day" | "bracket">, table: Pick<TableState, "flight" | "match">): Levelled => {
+  const match = table.match !== undefined ? t.bracket?.matches[table.match] : undefined;
+  if (match) return matchClock(t.options, match);
+  return splitFlights(t) ? flightLevels(t.options, table.flight) : t.options;
+};
+
+const matchClocks = new WeakMap<BracketMatch, Levelled>();
+/** A match's level clock: its round's ladder, from level 1 at the match's start. */
+function matchClock(o: TournamentOptions, match: BracketMatch): Levelled {
+  let c = matchClocks.get(match);
+  if (!c) {
+    const round = o.bracket!.rounds[match.round - 1]!;
+    matchClocks.set(match, (c = { levels: round.levels, levelMs: round.levels[0]?.ms ?? o.levelMs, startMs: match.startMs ?? 0 }));
+  }
+  return c;
+}
+
+/** A table's level clock (its match's in a bracket, its flight's on a split Day 1, else the event's). */
+export const tableLevels = (t: Tournament, tableId: number): Levelled => levelClockOf(t, t.tables[tableId]!);
 
 /** Day 1 is still split into flights. */
-export const splitFlights = (t: Pick<Tournament, "options" | "day">) => (t.options.flights ?? 1) > 1 && t.day === 1;
+export const splitFlights = (t: Pick<Tournament, "options" | "day">) => (t.options.flights ?? 1) > 1 && t.day === 1 && !t.options.bracket;
+
+/** One round of a heads-up bracket, from `heads_up.csv`. */
+export interface BracketRound {
+  /** From 1. */
+  readonly round: number;
+  /** Players at the start of the round (128, 64, ... 2 for the final). */
+  readonly players: number;
+  /** The sheet's day the round is played on (Day 1 is split into flights). */
+  readonly day: number;
+  /** Every match of the round starts on this stack. */
+  readonly startingStack: number;
+  /** The round's own ladder, from its level 1. */
+  readonly levels: readonly BlindLevel[];
+}
+
+/** One day of a bracket (Day 1A, Day 1B, Day 2, Day 3): who comes in, the rounds played, and its sections. */
+export interface BracketStage {
+  readonly index: number;
+  readonly label: string;
+  /** The sheet's day. */
+  readonly day: number;
+  /** The Day 1 flight this stage is (0 = 1A), or null for later days. */
+  readonly flight: number | null;
+  readonly rounds: readonly BracketRound[];
+  /** Players drawn into the stage. */
+  readonly entrants: number;
+  /** Sections, each playing down to one survivor. */
+  readonly sections: number;
+  readonly sectionSize: number;
+}
+
+/** A match in the bracket: two players (null until known), its table once seated, and its winner once over. */
+export interface BracketMatch {
+  readonly stage: number;
+  /** From 0. */
+  readonly section: number;
+  /** The event's round number (1 to 7). */
+  readonly round: number;
+  /** Its place among its section's matches of the round, from 0 (fed by slots 2k and 2k+1 of the round before). */
+  readonly slot: number;
+  readonly players: readonly (number | null)[];
+  readonly table: number | null;
+  readonly winner: number | null;
+  /** When the match started and ended on the clock. */
+  readonly startMs: number | null;
+  readonly endMs: number | null;
+}
+
+export interface BracketState {
+  /** The stage under way (index into `bracketStages`). */
+  readonly stage: number;
+  /** Each stage's draw (player ids in bracket order: sections are consecutive runs), or null until it is made. */
+  readonly draws: readonly (readonly number[] | null)[];
+  readonly matches: readonly BracketMatch[];
+  /** The round each busted entry went out in. */
+  readonly bustRound: Readonly<Record<number, number>>;
+}
 
 export interface TourPlayer {
   /** The entry's id: its index in `players`. */
@@ -386,6 +472,8 @@ export interface TableState {
   readonly handForHandFrom: number | null;
   /** Hand-for-hand hands this table has played. */
   readonly handForHandHands: number;
+  /** In a bracket: the match being played here (index into `bracket.matches`). */
+  readonly match?: number;
 }
 
 export type TourEvent =
@@ -400,6 +488,8 @@ export type TourEvent =
   | { readonly type: "register"; readonly player: number; readonly table: number; readonly chair: number; readonly clockMs: number; readonly entry: number }
   | { readonly type: "newTable"; readonly table: number; readonly clockMs: number }
   | { readonly type: "registrationClosed"; readonly entries: number; readonly clockMs: number }
+  /** A bracket match is seated (`match`: index into `bracket.matches`). */
+  | { readonly type: "match"; readonly match: number; readonly table: number; readonly clockMs: number }
   /** A day is over: chips bagged, then everyone left redrawn over `tables` tables for day `day + 1`. */
   | {
       readonly type: "dayEnd";
@@ -441,6 +531,8 @@ export interface Tournament {
   readonly winningHand: HandLog | null;
   /** Bounty events: what's been won, and the mystery envelopes left. Absent otherwise (and in older saves). */
   readonly bounties?: BountyState;
+  /** A heads-up bracket: its draws and matches. Absent otherwise. */
+  readonly bracket?: BracketState;
 }
 
 /** An entry still to come: who, which of their entries, and when. Its player id is given when it is seated. */
@@ -497,6 +589,7 @@ export function newTournament(options: TournamentOptions): Tournament {
   const { playerCount, seatsPerTable } = options;
   if (playerCount < 2) throw new Error("A tournament needs at least two players");
   if (seatsPerTable < 2) throw new Error("A table needs at least two seats");
+  if (options.bracket) return newBracket(options);
   const flights = options.flights ?? 1;
   if (flights > 1 && dayPlans(options).length === 0) throw new Error("Starting flights need tournament days (days or dayLevels)");
   const rng = createRng(options.seed);
@@ -741,6 +834,7 @@ export function playerToAct(t: Tournament, tableId: number): number | null {
 
 /** What a player knows about the tournament: the field, the money, and where they stand. */
 export function tourInfo(t: Tournament, player: number): TournamentInfo {
+  if (t.bracket) return bracketInfo(t, player);
   // Chips are never created or lost, so the chips in play are every entry's starting stack.
   const chipsInPlay = t.players.length * t.options.startingStack;
   const left = playersLeft(t);
@@ -830,6 +924,8 @@ const handOverheadOf = (o: TournamentOptions, dealt: number) => o.handOverheadMs
 export function canDeal(t: Tournament, tableId: number): boolean {
   const table = t.tables[tableId]!;
   if (table.broken || !idle(table) || isTournamentOver(t)) return false;
+  // A bracket match deals while both players are in it.
+  if (t.bracket) return table.match !== undefined && occupied(table) === 2;
   // The day is over at this table: it waits for the others, then the bag and redraw.
   if (table.clockMs >= dayEndFor(t, table) || dayDoneByPlayers(t)) return false;
   if (occupied(table) < 2 && activeTables(t).length === 1) return false;
@@ -922,8 +1018,9 @@ export function dealAt(t: Tournament, tableId: number): Tournament {
   const handNumber = t.handsDealt + 1;
   const handForHandFrom = t.handForHand ? Math.max(...activeTables(t).map((x) => x.clockMs)) : null;
   const clockMs = handForHandFrom ?? (table.handNumber > 0 ? table.clockMs + handOverheadOf(o, table.seats.length) : table.clockMs);
-  const levelIndex = levelIndexAt(levelClockOf(t, table), clockMs);
-  const blinds = o.levels[levelIndex]!;
+  const levelClock = levelClockOf(t, table);
+  const levelIndex = levelIndexAt(levelClock, clockMs);
+  const blinds = levelClock.levels[levelIndex]!;
   const hand = dealHand({
     stacks: seats.map((id) => t.players[id]!.stack),
     button: engineButton,
@@ -1034,7 +1131,12 @@ function settleTable(t: Tournament, table: TableState): Tournament {
   let bustOrder = t.bustOrder;
   let pendingBusts = t.pendingBusts;
   const events: TourEvent[] = [];
-  if (t.handForHand) {
+  let bracket = t.bracket;
+  if (bracket) {
+    const ended = bracketBusts({ ...t, players }, table, busted.map((b) => b.player), clockMs, events);
+    bustOrder = ended.bustOrder;
+    bracket = ended.bracket;
+  } else if (t.handForHand) {
     pendingBusts = [...pendingBusts, ...busted];
   } else {
     for (const b of busted) {
@@ -1064,6 +1166,16 @@ function settleTable(t: Tournament, table: TableState): Tournament {
   let arrivals = t.arrivals;
   for (const b of busted) {
     const who = players[b.player]!;
+    if (bracket) {
+      // Out of an early flight: a bot may buy into a later one (drawn when it starts).
+      if (!who.isHero && mayReEnter({ ...t, players, arrivals, bracket }, who.person)) {
+        const rng = createRng((t.options.seed ^ (b.player * 0x9e3779b1) ^ 0x51ed27) >>> 0);
+        if (rng() < reEntryChanceOf({ ...t, players, arrivals }, who.person, clockMs)) {
+          arrivals = withArrival(arrivals, { person: who.person, entry: entriesOf({ players, arrivals }, who.person) + 1, flight: who.flight + 1, atMs: clockMs });
+        }
+      }
+      continue;
+    }
     if (who.isHero || !mayReEnter({ ...t, players, arrivals }, who.person)) continue;
     const re = t.options.reEntry!;
     const rng = createRng((t.options.seed ^ (b.player * 0x9e3779b1) ^ 0x51ed27) >>> 0);
@@ -1084,7 +1196,7 @@ function settleTable(t: Tournament, table: TableState): Tournament {
     history: keepHistory(table.history, log, t.options.historyPerTable),
     handForHandHands: table.handForHandFrom !== null ? table.handForHandHands + 1 : table.handForHandHands,
   };
-  next = { ...withTable(next, done), bustOrder, pendingBusts, outHands, arrivals, events: events.length > 0 ? [...t.events, ...events] : t.events, ...(bounties ? { bounties } : {}) };
+  next = { ...withTable(next, done), bustOrder, pendingBusts, outHands, arrivals, events: events.length > 0 ? [...t.events, ...events] : t.events, ...(bounties ? { bounties } : {}), ...(bracket ? { bracket } : {}) };
   next = organise(next);
   // The last bust: this hand won the tournament (and the winner keeps their own bounty, or draws the last envelope).
   if (isTournamentOver(next) && !next.winningHand && busted.length > 0) {
@@ -1147,6 +1259,7 @@ function payBounties(t: Tournament, table: TableState, result: HandResult, buste
  * marks the money. Only tables between hands give up players.
  */
 export function organise(t: Tournament): Tournament {
+  if (t.bracket) return organiseBracket(t);
   let next = registration(t);
   const tables = () => activeTables(next);
   const clock = () => tournamentClock(next);
@@ -1362,6 +1475,13 @@ export function latestEntry(t: Pick<Tournament, "players">, person: number): num
 function mayReEnter(t: Tournament, person: number): boolean {
   const re = t.options.reEntry;
   if (!re || !t.registrationOpen) return false;
+  if (t.bracket) {
+    // Into the next flight only, while its draw is still to be made (or has a newcomer's place to take).
+    if (t.arrivals.some((a) => a.person === person)) return false;
+    const latest = latestEntry(t, person);
+    if (latest < 0 || t.players[latest]!.stack > 0 || entriesOf(t, person) - 1 >= re.maxReEntries) return false;
+    return bracketOpen(t, t.players[latest]!.flight + 1);
+  }
   if (t.arrivals.some((a) => a.person === person)) return false;
   const latest = latestEntry(t, person);
   if (latest < 0 || t.players[latest]!.stack > 0) return false;
@@ -1374,6 +1494,7 @@ export const pendingEntryMs = (t: Pick<Tournament, "arrivals">, person: number) 
 /** Whether you (or any person) can re-enter right now. */
 export const canReEnter = (t: Tournament, person: number, flight?: number) => {
   if (!mayReEnter(t, person)) return false;
+  if (t.bracket) return flight === undefined || flight === t.players[latestEntry(t, person)]!.flight + 1;
   const f = flight ?? t.players[latestEntry(t, person)]?.flight ?? 0;
   return flightClock(t, f) < closeFor(t, f);
 };
@@ -1394,6 +1515,7 @@ const withArrival = (arrivals: readonly Arrival[], a: Arrival) => {
 /** `flight`: a re-entry may go into another (later) flight; default the last entry's. */
 export function reEnter(t: Tournament, person: number, atMs?: number, flight?: number): Tournament {
   if (!canReEnter(t, person, flight)) throw new Error("Can't re-enter now");
+  if (t.bracket) return enterBracket(t, person, entriesOf(t, person) + 1, t.players[latestEntry(t, person)]!.flight + 1);
   flight ??= t.players[latestEntry(t, person)]!.flight;
   atMs = Math.max(flightClock(t, flight), Math.min(atMs ?? flightClock(t, flight), closeFor(t, flight) - 1));
   return organise({ ...t, arrivals: withArrival(t.arrivals, { person, entry: entriesOf(t, person) + 1, flight, atMs }) });
@@ -1406,13 +1528,14 @@ export function reEnter(t: Tournament, person: number, atMs?: number, flight?: n
  */
 export function registerLate(t: Tournament, person: number, atMs?: number, flight = 0): Tournament {
   if (!canRegister(t, person, flight)) throw new Error("Can't register now");
+  if (t.bracket) return enterBracket(t, person, 1, flight);
   atMs = Math.max(flightClock(t, flight), Math.min(atMs ?? flightClock(t, flight), closeFor(t, flight) - 1));
   return organise({ ...t, arrivals: withArrival(t.arrivals, { person, entry: 1, flight, atMs }) });
 }
 
 /** Whether someone with no entry yet may register now. */
 export const canRegister = (t: Tournament, person: number, flight = 0) =>
-  t.registrationOpen && t.options.lateRegistration !== undefined && flightClock(t, flight) < closeFor(t, flight) && entriesOf(t, person) === 0;
+  t.bracket ? entriesOf(t, person) === 0 && bracketOpen(t, flight) : t.registrationOpen && t.options.lateRegistration !== undefined && flightClock(t, flight) < closeFor(t, flight) && entriesOf(t, person) === 0;
 
 /** The empty chair at a table where a newcomer posts the big blind soonest. */
 function arrivalChair(table: TableState, rng: () => number): number {
@@ -1672,6 +1795,7 @@ export function tableView(t: Tournament, tableId: number, opponentNames: readonl
     levels: levelClockOf(t, table).levels,
     handsPerLevel: 15,
     levelMs: levelClockOf(t, table).levelMs,
+    startMs: levelClockOf(t, table).startMs,
     handOverheadMs: o.handOverheadMs,
     overheadPerPlayerMs: o.overheadPerPlayerMs,
     opponentNames,
@@ -1721,6 +1845,7 @@ export function tableView(t: Tournament, tableId: number, opponentNames: readonl
  * tournament with the table ready (`canDeal`), or as far as it could get.
  */
 export function readyTable(t: Tournament, tableId: number, decide: Decider): Tournament {
+  if (t.bracket) return readyBracketTable(t, tableId, decide);
   let next = organise(t);
   for (let guard = 0; guard < 20_000 && !canDeal(next, tableId) && !isTournamentOver(next); guard++) {
     if (next.tables[tableId]!.broken || (next.tables[tableId]!.hand && !next.tables[tableId]!.result)) break;
@@ -1738,6 +1863,422 @@ export function readyTable(t: Tournament, tableId: number, decide: Decider): Tou
     const stepped = stepTable(next, table.id, decide);
     if (!stepped) break;
     next = stepped;
+  }
+  return next;
+}
+
+// ---------------------------------------------------------------- heads-up brackets
+
+const stageCache = new WeakMap<object, BracketStage[]>();
+/**
+ * A bracket's days, in the order they are played. The rounds of each sheet
+ * day are one stage (Day 1 one for each flight, each with its share of the
+ * field). A stage's sections each play down to one survivor: as many sections
+ * as players go on to the next day (one, the champion, on the last day).
+ * Event #7: Day 1A and Day 1B 64 players each in 8 sections of 8 (rounds 1-3),
+ * Day 2 16 players in 4 sections of 4 (rounds 4-5), Day 3 one section of 4 (the semifinals and final).
+ */
+export function bracketStages(o: Pick<TournamentOptions, "bracket" | "flights">): readonly BracketStage[] {
+  const b = o.bracket;
+  if (!b) return [];
+  let out = stageCache.get(b);
+  if (out) return out;
+  out = [];
+  const days = [...new Set(b.rounds.map((r) => r.day))].sort((x, y) => x - y);
+  days.forEach((day, d) => {
+    const rounds = b.rounds.filter((r) => r.day === day);
+    const nextDay = days[d + 1];
+    const leaving = nextDay === undefined ? 1 : b.rounds.find((r) => r.day === nextDay)!.players;
+    const flights = d === 0 ? Math.max(1, o.flights ?? 1) : 1;
+    for (let f = 0; f < flights; f++) {
+      const entrants = rounds[0]!.players / flights;
+      const sections = Math.max(1, leaving / flights);
+      out!.push({
+        index: out!.length,
+        label: flights > 1 ? `Day ${day}${flightLetter(f)}` : `Day ${day}`,
+        day,
+        flight: flights > 1 ? f : null,
+        rounds,
+        entrants,
+        sections,
+        sectionSize: entrants / sections,
+      });
+    }
+  });
+  for (const s of out) if (s.sectionSize !== 2 ** s.rounds.length) throw new Error(`${s.label}: sections of ${s.sectionSize} can't play ${s.rounds.length} rounds to one survivor`);
+  stageCache.set(b, out);
+  return out;
+}
+
+/** The stage of a bracket under way (Day 1A first), or null for other events. */
+export const bracketStage = (t: Tournament): BracketStage | null => (t.bracket ? bracketStages(t.options)[t.bracket.stage] ?? null : null);
+
+/** The match a player is in now (or waiting at, between matches), or null. */
+export function matchAt(t: Tournament, tableId: number): BracketMatch | null {
+  const id = t.tables[tableId]?.match;
+  return id === undefined ? null : (t.bracket?.matches[id] ?? null);
+}
+
+/** "Round 2 · Section 3": where a match sits in the bracket. */
+export const matchLabel = (t: Pick<Tournament, "options">, m: Pick<BracketMatch, "round" | "section" | "stage">) => {
+  const name = roundName(t, m.round);
+  const stage = bracketStages(t.options)[m.stage];
+  return stage && stage.sections > 1 ? `${name} · Section ${m.section + 1}` : name;
+};
+
+/** "Round 3", "Semifinal", "Final". */
+export const roundName = (t: Pick<Tournament, "options">, round: number) => {
+  const rounds = t.options.bracket?.rounds.length ?? 0;
+  return round === rounds ? "Final" : round === rounds - 1 ? "Semifinal" : `Round ${round}`;
+};
+
+/**
+ * Prizes for a bracket (dollars, 1st first): the prize pool over the places
+ * paid, falling as 1 / place, then the same to everyone out in the same round
+ * (3rd-4th, 5th-8th, 9th-16th), rounded to the dollar with the remainder to 1st.
+ * A model: the real 2026 payouts aren't on the sheet.
+ */
+export function bracketPayouts(prizePool: number, paid: number, field: number): number[] {
+  const n = Math.max(1, Math.min(paid, field));
+  const w = Array.from({ length: n }, (_, i) => 1 / (i + 1));
+  const total = w.reduce((a, b) => a + b, 0);
+  const raw = w.map((x) => (prizePool * x) / total);
+  const out: number[] = [];
+  for (let from = 0; from < n; ) {
+    const to = from < 2 ? from + 1 : Math.min(n, from * 2);
+    const avg = Math.round(raw.slice(from, to).reduce((a, b) => a + b, 0) / (to - from));
+    for (let i = from; i < to; i++) out.push(avg);
+    from = to;
+  }
+  out[0] = out[0]! + Math.round(prizePool - out.reduce((a, b) => a + b, 0));
+  return out;
+}
+
+/** A new bracket: Day 1A's players (you among them unless you play a later flight or aren't registered), drawn into its sections. */
+function newBracket(o: TournamentOptions): Tournament {
+  const stages = bracketStages(o);
+  const first = stages[0]!;
+  const flights = Math.max(1, o.flights ?? 1);
+  const heroFlight = o.heroId === null || o.heroAbsent ? -1 : Math.min(flights - 1, o.heroFlight ?? 0);
+  // Day 1A's persons: you first if you play it, then everyone else in order.
+  const persons: number[] = heroFlight === 0 ? [o.heroId!] : [];
+  for (let p = 0; persons.length < first.entrants; p++) if (p !== o.heroId) persons.push(p);
+  const players: TourPlayer[] = persons.map((person, id) => ({
+    id,
+    person,
+    entry: 1,
+    flight: 0,
+    name: o.names[person] ?? `Player ${person + 1}`,
+    stack: first.rounds[0]!.startingStack,
+    isHero: person === o.heroId,
+  }));
+  const arrivals: Arrival[] = heroFlight > 0 ? [{ person: o.heroId!, entry: 1, flight: heroFlight, atMs: 0 }] : [];
+  const start: Tournament = {
+    options: o,
+    players,
+    tables: [],
+    bustOrder: [],
+    handsDealt: 0,
+    handForHand: false,
+    pendingBusts: [],
+    events: [],
+    payouts: o.payouts ?? bracketPayouts(first.rounds[0]!.players * o.buyIn * (o.prizeShare ?? 1 - HOUSE_FEE), Math.round(first.rounds[0]!.players * (o.paidShare ?? 0.125)), first.rounds[0]!.players),
+    arrivals,
+    registrationOpen: flights > 1,
+    outHands: {},
+    day: 1,
+    dayStartMs: 0,
+    winningHand: null,
+    bracket: { stage: 0, draws: stages.map(() => null), matches: [], bustRound: {} },
+  };
+  return drawStage(start, 0, 0);
+}
+
+/**
+ * The draw for a stage, made as it starts: its entrants shuffled into
+ * sections, every match of the stage laid out (later rounds waiting on their
+ * winners) and the first round seated. A flight's entrants are its booked
+ * entries (re-entries, you) and newcomers to fill it; later days', the
+ * survivors of the day before.
+ */
+function drawStage(t: Tournament, index: number, clockMs: number): Tournament {
+  const o = t.options;
+  const stage = bracketStages(o)[index]!;
+  const b = t.bracket!;
+  let players = t.players;
+  let arrivals = t.arrivals;
+  let entrants: number[];
+  if (stage.flight === null) {
+    // Every section winner of the days before.
+    const lastRound = (s: BracketStage) => s.rounds[s.rounds.length - 1]!.round;
+    const before = bracketStages(o).filter((s) => s.day === bracketStages(o)[index - 1]!.day);
+    entrants = b.matches.filter((m) => before.some((s) => s.index === m.stage && m.round === lastRound(s))).map((m) => m.winner!);
+  } else if (index === 0) {
+    entrants = players.map((p) => p.id);
+  } else {
+    // This flight's booked entries, then newcomers (people with no entry yet, never you) to fill it.
+    const booked = arrivals.filter((a) => a.flight === stage.flight).slice(0, stage.entrants);
+    arrivals = arrivals.filter((a) => !booked.includes(a));
+    const entered = new Set(players.map((p) => p.person));
+    for (const a of booked) entered.add(a.person);
+    const fresh: Arrival[] = [];
+    for (let p = 0; booked.length + fresh.length < stage.entrants; p++) {
+      if (p === o.heroId || entered.has(p)) continue;
+      fresh.push({ person: p, entry: 1, flight: stage.flight, atMs: clockMs });
+    }
+    const added = [...booked, ...fresh].map((a, k): TourPlayer => ({
+      id: players.length + k,
+      person: a.person,
+      entry: a.entry,
+      flight: stage.flight!,
+      name: entryName(o.names[a.person] ?? `Player ${a.person + 1}`, a.entry),
+      stack: stage.rounds[0]!.startingStack,
+      isHero: a.person === o.heroId,
+    }));
+    players = [...players, ...added];
+    entrants = added.map((p) => p.id);
+  }
+  const rng = createRng((o.seed ^ Math.imul(index + 1, 0x2545f491)) >>> 0);
+  const draw = shuffled(entrants, rng);
+  const matches = b.matches.slice();
+  for (let section = 0; section < stage.sections; section++) {
+    stage.rounds.forEach((round, k) => {
+      const count = stage.sectionSize / 2 ** (k + 1);
+      for (let slot = 0; slot < count; slot++) {
+        const at = section * stage.sectionSize + slot * 2;
+        matches.push({
+          stage: index,
+          section,
+          round: round.round,
+          slot,
+          players: k === 0 ? [draw[at]!, draw[at + 1]!] : [null, null],
+          table: null,
+          winner: null,
+          startMs: null,
+          endMs: null,
+        });
+      }
+    });
+  }
+  const events: TourEvent[] = [];
+  // Into the money: the day the field is down to the places paid.
+  if (stage.flight === null && draw.length <= t.payouts.length && !t.events.some((e) => e.type === "money")) events.push({ type: "money", clockMs });
+  const drawn: Tournament = {
+    ...t,
+    players,
+    arrivals,
+    events: events.length ? [...t.events, ...events] : t.events,
+    bracket: { ...b, stage: index, draws: b.draws.map((d, i) => (i === index ? draw : d)), matches },
+  };
+  return seatMatches(drawn, clockMs);
+}
+
+/**
+ * Seats every match whose two players are known and which hasn't started:
+ * at the table where one of them waits (the lower-numbered, the other moving
+ * over and their table breaking), or a new table. Both start on the round's
+ * stack; the match starts when the later of them is free (`dayStartMs` at the
+ * start of a day), and the button is drawn.
+ */
+function seatMatches(t: Tournament, dayStartMs: number): Tournament {
+  const b = t.bracket!;
+  let next = t;
+  let matches = b.matches;
+  b.matches.forEach((m, id) => {
+    if (m.table !== null || m.winner !== null || m.players[0] === null || m.players[1] === null) return;
+    const [p0, p1] = m.players as [number, number];
+    const at = [tableOf(next, p0), tableOf(next, p1)];
+    const fed = matches.filter((x) => x.stage === m.stage && x.section === m.section && x.round === m.round - 1 && (x.slot === m.slot * 2 || x.slot === m.slot * 2 + 1));
+    const startMs = fed.length ? Math.max(...fed.map((x) => x.endMs ?? 0)) : dayStartMs;
+    const round = t.options.bracket!.rounds[m.round - 1]!;
+    let tables = next.tables.slice();
+    const events: TourEvent[] = [];
+    const live = at.filter((x): x is number => x !== null).sort((x, y) => x - y);
+    let tableId: number;
+    if (live.length > 0) {
+      tableId = live[0]!;
+      // The other player's table breaks; they move over.
+      for (const other of live.slice(1)) {
+        const mover = tables[other]!.chairs.find((c) => c !== null)!;
+        tables[other] = { ...tables[other]!, chairs: tables[other]!.chairs.map(() => null), broken: true };
+        events.push({ type: "move", player: mover, from: other, to: tableId, chair: 1, clockMs: startMs });
+      }
+    } else {
+      tableId = tables.length;
+      tables.push(emptyTable(tableId, 2, bracketStages(t.options)[m.stage]!.flight ?? 0));
+      events.push({ type: "newTable", table: tableId, clockMs: startMs });
+    }
+    const here = tables[tableId]!;
+    // Whoever already sits here keeps their chair.
+    const keep = here.chairs.find((c) => c === p0 || c === p1) ?? null;
+    const chairs = keep === null ? [p0, p1] : here.chairs[0] === keep ? [keep, keep === p0 ? p1 : p0] : [keep === p0 ? p1 : p0, keep];
+    tables[tableId] = {
+      ...here,
+      flight: bracketStages(t.options)[m.stage]!.flight ?? 0,
+      chairs,
+      buttonChair: -1,
+      smallBlindChair: -1,
+      bigBlindChair: -1,
+      clockMs: Math.max(startMs, here.clockMs),
+      levelIndex: 0,
+      handForHandHands: 0,
+      broken: false,
+      match: id,
+    };
+    events.push({ type: "match", match: id, table: tableId, clockMs: startMs });
+    const players = next.players.slice();
+    for (const p of [p0, p1]) players[p] = { ...players[p]!, stack: round.startingStack };
+    matches = matches.map((x, i) => (i === id ? { ...x, table: tableId, startMs: Math.max(startMs, here.clockMs) } : x));
+    next = { ...next, tables, players, events: [...next.events, ...events] };
+    tables = [];
+  });
+  return matches === b.matches ? next : { ...next, bracket: { ...next.bracket!, matches } };
+}
+
+/**
+ * A finished hand at a match table: the loser is out, placed by round (everyone
+ * out in an earlier round finishes below everyone out in a later one), and the
+ * winner goes on to their next match in the section (waiting at this table
+ * until it is seated).
+ */
+function bracketBusts(t: Tournament, table: TableState, busted: readonly number[], clockMs: number, events: TourEvent[]): { bustOrder: readonly number[]; bracket: BracketState } {
+  const b = t.bracket!;
+  if (busted.length === 0 || table.match === undefined) return { bustOrder: t.bustOrder, bracket: b };
+  const m = b.matches[table.match]!;
+  const winner = m.players.find((p) => p !== null && !busted.includes(p)) ?? null;
+  const bustOrder = t.bustOrder.slice();
+  const bustRound = { ...b.bustRound };
+  for (const id of busted) {
+    let at = 0;
+    while (at < bustOrder.length && (bustRound[bustOrder[at]!] ?? 0) <= m.round) at++;
+    bustOrder.splice(at, 0, id);
+    bustRound[id] = m.round;
+    events.push({ type: "bust", player: id, place: t.players.length - at, table: table.id, clockMs });
+  }
+  const matches = b.matches.map((x, i) => (i === table.match ? { ...x, winner, endMs: clockMs } : x));
+  // Into the next match of the section.
+  const nextIndex = matches.findIndex((x) => x.stage === m.stage && x.section === m.section && x.round === m.round + 1 && x.slot === m.slot >> 1);
+  if (nextIndex >= 0 && winner !== null) {
+    const nm = matches[nextIndex]!;
+    const ps = nm.players.slice();
+    ps[m.slot & 1] = winner;
+    matches[nextIndex] = { ...nm, players: ps };
+  }
+  return { bustOrder, bracket: { ...b, matches, bustRound } };
+}
+
+/**
+ * Between hands in a bracket: seats matches that are ready, and once every
+ * section of the day has its survivor, ends the day and makes the next day's
+ * draw (survivors of an earlier flight wait at their tables until Day 2).
+ * Returns the same object when nothing changed.
+ */
+function organiseBracket(t: Tournament): Tournament {
+  let next = seatMatches(t, t.dayStartMs);
+  const b = next.bracket!;
+  const stages = bracketStages(next.options);
+  const stage = stages[b.stage]!;
+  const lastRound = stage.rounds[stage.rounds.length - 1]!.round;
+  const finals = b.matches.filter((m) => m.stage === b.stage && m.round === lastRound);
+  if (b.stage + 1 < stages.length && finals.length > 0 && finals.every((m) => m.winner !== null) && activeTables(next).every(idle)) {
+    const clockMs = Math.max(next.dayStartMs, ...finals.map((m) => m.endMs ?? 0));
+    next = {
+      ...next,
+      day: next.day + 1,
+      dayStartMs: clockMs,
+      events: [...next.events, { type: "dayEnd", day: next.day, playersLeft: playersLeft(next), tables: activeTables(next).length, redrawn: true, clockMs }],
+    };
+    next = drawStage(next, b.stage + 1, clockMs);
+  }
+  // Registration closes once the last flight is drawn and every newcomer's first match has begun (no place left to take).
+  const lastFlight = stages.filter((x) => x.flight !== null).pop()!;
+  if (next.registrationOpen && next.bracket!.stage >= lastFlight.index && swappable(next, lastFlight.index) === null) {
+    next = { ...next, registrationOpen: false, events: [...next.events, { type: "registrationClosed", entries: next.players.length, clockMs: tournamentClock(next) }] };
+  }
+  return next;
+}
+
+/** Whether a flight of a bracket still takes entries: its draw is still to be made, or a newcomer's first match hasn't started. */
+function bracketOpen(t: Tournament, flight: number): boolean {
+  const b = t.bracket!;
+  const stage = bracketStages(t.options).find((s) => s.flight === flight);
+  if (!stage || !t.registrationOpen && b.stage >= stage.index) return false;
+  if (b.stage < stage.index) return true;
+  return b.stage === stage.index && swappable(t, stage.index) !== null;
+}
+
+/** Of a stage's newcomers whose first match hasn't dealt a hand, the latest person's entry (they give up their place), or null. */
+function swappable(t: Tournament, stage: number): number | null {
+  const b = t.bracket!;
+  let best: number | null = null;
+  for (const m of b.matches) {
+    if (m.stage !== stage || m.table === null || t.tables[m.table]!.tableHands > 0 || m.winner !== null) continue;
+    for (const id of m.players) {
+      const p = id === null ? undefined : t.players[id];
+      if (!p || p.entry !== 1 || p.isHero || p.person === t.options.heroId) continue;
+      if (best === null || p.person > t.players[best]!.person) best = id;
+    }
+  }
+  return best;
+}
+
+/**
+ * An entry into a bracket's flight: booked for its draw if that is still to
+ * come, else in place of a newcomer whose first match hasn't started (they
+ * leave the event, never having played a hand).
+ */
+function enterBracket(t: Tournament, person: number, entry: number, flight: number): Tournament {
+  const stage = bracketStages(t.options).find((s) => s.flight === flight)!;
+  if (t.bracket!.stage < stage.index) return { ...t, arrivals: withArrival(t.arrivals, { person, entry, flight, atMs: tournamentClock(t) }) };
+  const id = swappable(t, stage.index)!;
+  const players = t.players.slice();
+  players[id] = { ...players[id]!, person, entry, name: entryName(t.options.names[person] ?? `Player ${person + 1}`, entry), isHero: person === t.options.heroId };
+  // Entries are counted as they are added: one changed in place is counted afresh.
+  seatedCounts.delete(t.options);
+  seatedCounts.delete(t.players);
+  return { ...t, players, events: [...t.events, { type: "register", player: id, table: tableOf(t, id)!, chair: t.tables[tableOf(t, id)!]!.chairs.indexOf(id), clockMs: tournamentClock(t), entry }] };
+}
+
+/** What a player in a match knows: a heads-up match for its stacks, nothing paid until it's won (no ICM). */
+function bracketInfo(t: Tournament, player: number): TournamentInfo {
+  const at = tableOf(t, player);
+  const m = at === null ? null : matchAt(t, at);
+  const round = t.options.bracket!.rounds[(m?.round ?? 1) - 1]!;
+  const chipsInPlay = round.startingStack * 2;
+  return {
+    playersLeft: 2,
+    placesPaid: 0,
+    averageStack: round.startingStack,
+    nextPayJump: 0,
+    chipsInPlay,
+    level: (at === null ? 0 : t.tables[at]!.levelIndex) + 1,
+    payouts: [],
+    reEntryLeftMs: undefined,
+    reEntryChance: 0,
+    bountyChips: 0,
+  };
+}
+
+/**
+ * Gets a bracket table ready to deal: the other matches play on (the one
+ * furthest behind on its clock first) until this table's next match is
+ * seated, or it breaks (its player moved to their next match's table).
+ */
+function readyBracketTable(t: Tournament, tableId: number, decide: Decider): Tournament {
+  let next = organise(t);
+  for (let guard = 0; guard < 2_000_000 && !canDeal(next, tableId) && !isTournamentOver(next); guard++) {
+    const mine = next.tables[tableId]!;
+    if (mine.broken || (mine.hand && !mine.result)) break;
+    let moved = false;
+    for (const x of behindFirst(activeTables(next).filter((x) => x.id !== tableId))) {
+      const stepped = stepTable(next, x.id, decide, true);
+      if (stepped) {
+        next = stepped;
+        moved = true;
+        break;
+      }
+    }
+    if (!moved) break;
   }
   return next;
 }

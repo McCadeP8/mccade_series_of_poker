@@ -161,7 +161,9 @@ function runJobInner(init: FieldInit, job: Job, rng: () => number, onProgress?: 
         if (due === null) break;
         // A minute at a time, so progress shows; then registration seats you once the clock reaches your time.
         const flight = tour.arrivals.find((a) => a.person === init.heroId)?.flight ?? 0;
-        tour = organise(advanceTables(tour, decide, sameMoment(tour, flight, Math.min(due, flightClock(tour, flight) + 60_000)), null, true));
+        // A bracket seats you when your flight is drawn: the matches play on ten minutes at a time until then.
+        const until = tour.bracket ? tournamentClock(tour) + 10 * 60_000 : sameMoment(tour, flight, Math.min(due, flightClock(tour, flight) + 60_000));
+        tour = organise(advanceTables(tour, decide, until, null, true));
         report();
       }
       const hero = latestEntry(tour, init.heroId);

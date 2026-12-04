@@ -25,7 +25,8 @@ export interface BlindLevel {
   readonly ms?: number;
 }
 
-type LevelClock = { readonly levels: readonly BlindLevel[]; readonly levelMs?: number };
+/** `startMs`: when level 1 starts on the clock (default 0; a heads-up match's blinds restart at its own start). */
+type LevelClock = { readonly levels: readonly BlindLevel[]; readonly levelMs?: number; readonly startMs?: number };
 
 /** Level `i`'s length in ms: its own, else the event's. Past the last level, the last one repeats. */
 export const levelLengthMs = (o: LevelClock, i: number) => {
@@ -35,13 +36,14 @@ export const levelLengthMs = (o: LevelClock, i: number) => {
 
 /** When level `i` (from 0, may be past the last level) starts on the tournament clock. */
 export function levelStartMs(o: LevelClock, i: number): number {
-  let ms = 0;
+  let ms = o.startMs ?? 0;
   for (let k = 0; k < i; k++) ms += levelLengthMs(o, k);
   return ms;
 }
 
 /** The level running at a clock time, counting on past the last level (which repeats). */
 export function levelNumberAt(o: LevelClock, clockMs: number): number {
+  clockMs -= o.startMs ?? 0;
   let i = 0;
   let end = levelLengthMs(o, 0);
   while (end <= clockMs && levelLengthMs(o, i) > 0) end += levelLengthMs(o, ++i);
@@ -71,6 +73,8 @@ export interface SessionOptions {
    * think time for bots) and each deal adds `handOverheadMs`.
    */
   readonly levelMs?: number;
+  /** When level 1 starts on the clock (a heads-up match's own start); default 0. */
+  readonly startMs?: number;
   /** Tournament time for shuffling, dealing and pushing the pot, per hand. */
   readonly handOverheadMs?: number;
   /** Extra tournament time per hand for each player dealt in (more players, slower dealing and pushing). */

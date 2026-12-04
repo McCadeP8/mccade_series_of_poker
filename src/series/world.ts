@@ -22,7 +22,7 @@ import { describeHand, rankHand } from "../engine/handRank";
 import { cardFromString } from "../engine/cards";
 import { offscreenDecider, type FieldInit } from "../game/offscreen";
 import { TIME_BANK_MS } from "../game/clock";
-import { activeTables, advanceTables, dayEndFor, flightClock, flightLevels, isTournamentOver, newTournament, organise, placeIn, playersLeft, splitFlights, totalEntries, tournamentClock, type Tournament } from "../game/tournament";
+import { activeTables, advanceTables, bracketStages, dayEndFor, flightClock, flightLevels, isTournamentOver, newTournament, organise, placeIn, playersLeft, splitFlights, totalEntries, tournamentClock, type Tournament } from "../game/tournament";
 import { levelNumberAt } from "../game/session";
 import { eventTimes, overlap, type EventTimes } from "./timetable";
 
@@ -30,10 +30,14 @@ import { eventTimes, overlap, type EventTimes } from "./timetable";
 export const HERO = 0;
 
 /** How many days an event runs: one per day plan, plus the final day. */
-export const dayCount = (e: EventDef) => e.days.length + 1;
+export const dayCount = (e: EventDef) => (e.rounds ? bracketStages(eventOptions(e)).length : e.days.length + 1);
 
+/** A bracket plays its flights one after another, each a day of its own (Day 1A, Day 1B, Day 2...): every flight after the first is one of its days. */
 export const timesOf = (e: EventDef, season: number): EventTimes | null =>
-  eventTimes({ dayStart: e.dayStart, startTime: e.startTime, dayCount: dayCount(e), flightStarts: e.flightStarts, dayStarts: e.dayStarts }, season);
+  eventTimes(
+    { dayStart: e.dayStart, startTime: e.startTime, dayCount: dayCount(e), flightStarts: e.flightStarts, dayStarts: e.rounds && e.flightStarts ? [...e.flightStarts.slice(1), ...(e.dayStarts ?? [])] : e.dayStarts },
+    season,
+  );
 
 /** Flights on their own dates, still on Day 1: each flight has its own clock and its own place on the calendar. */
 const ownDates = (t: Tournament, times: EventTimes) => !!times.flightStarts && splitFlights(t);
