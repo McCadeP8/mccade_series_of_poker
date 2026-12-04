@@ -1154,7 +1154,9 @@ export function organise(t: Tournament): Tournament {
   // End of the day: once every table has stopped, bag and redraw for the next day.
   // Late registration can run on into the next day (entries close at the start of a level, whatever the day).
   const now = tournamentClock(next);
-  if (playersLeft(next) >= 2 && next.arrivals.every((a) => a.atMs > now)) {
+  // On a split Day 1 an entrant waits for their own flight's clock (one past the day's end comes on the next day).
+  const split = splitFlights(next);
+  if (playersLeft(next) >= 2 && next.arrivals.every((a) => a.atMs > (split ? flightClock(next, a.flight) : now))) {
     const end = dayEndMs(next);
     const allIdle = tables().every(idle) && next.pendingBusts.length === 0;
     const byLevels = end < Infinity && tables().every((x) => x.clockMs >= dayEndFor(next, x) || occupied(x) < 2);
