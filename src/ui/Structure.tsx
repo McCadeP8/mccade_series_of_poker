@@ -26,6 +26,7 @@ export function Structure({
   entries,
   projected,
   winners,
+  dayEnds = [],
   blinds,
   units,
   ordinal,
@@ -47,6 +48,8 @@ export function Structure({
   projected?: boolean;
   /** Who finished in each paid place so far, by place (1st first). */
   winners: (string | null)[];
+  /** Where each day ends (`dayEndsPlan`): marked under that level, and listed above the levels. */
+  dayEnds?: readonly { day: number; afterLevel?: number; players?: number; done: boolean }[];
   /** Formats a blind or ante amount. */
   blinds: (amount: number, bigBlind: number) => string;
   units: (n: number) => string;
@@ -96,6 +99,19 @@ export function Structure({
           </section>
           <section>
             <h3>Blind levels</h3>
+            {dayEnds.length > 0 && (
+              <ul className="dash-facts struct-days">
+                {dayEnds.map((d) => (
+                  <li key={d.day} className={d.done ? "lb-muted" : ""}>
+                    Day {d.day} {d.done ? "ended" : "ends"}
+                    {d.afterLevel !== undefined ? ` after level ${d.afterLevel}` : ""}
+                    {d.players !== undefined ? `${d.afterLevel !== undefined ? ", or" : ""} when ${d.players} ${d.players === 1 ? "player is" : "players are"} left${d.afterLevel !== undefined ? ", whichever comes first" : ""}` : ""}
+                    {d.afterLevel === undefined && d.players === undefined ? " (no plan)" : ""}
+                  </li>
+                ))}
+                <li>Day {dayEnds.length + 1} plays to a winner</li>
+              </ul>
+            )}
             <table className="lb-table">
               <thead>
                 <tr><th>Level</th><th className="lb-num">Small blind</th><th className="lb-num">Big blind</th><th className="lb-num">Ante</th><th className="lb-num">{levelMinutes ? "Length" : "Hands"}</th></tr>
@@ -104,7 +120,8 @@ export function Structure({
                 {levels.map((level, i) => {
                   const state = i < current ? " lvl-done" : i === current ? " lvl-now" : "";
                   const last = i === levels.length - 1;
-                  return (
+                  const ends = dayEnds.filter((d) => d.afterLevel === i + 1);
+                  return [
                     <tr key={i} className={state.trim()}>
                       <td className="lb-rank">
                         {i + 1}
@@ -116,8 +133,16 @@ export function Structure({
                       <td className="lb-num lb-muted">
                         {i === current && timeLeft ? `${timeLeft} left` : last ? "Until the end" : levelMinutes ? `${(levels[i]!.ms ?? levelMinutes * 60_000) / 60_000} min` : handsPerLevel}
                       </td>
-                    </tr>
-                  );
+                    </tr>,
+                    ...ends.map((d) => (
+                      <tr key={`day${d.day}`} className="struct-day-end">
+                        <td colSpan={5}>
+                          End of Day {d.day}
+                          {d.players !== undefined ? ` (or at ${d.players} left)` : ""}
+                        </td>
+                      </tr>
+                    )),
+                  ];
                 })}
               </tbody>
             </table>

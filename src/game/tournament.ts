@@ -575,6 +575,40 @@ export function dayEndMs(t: Pick<Tournament, "options" | "day" | "dayStartMs">):
   return levelStartMs(t.options, levelNumberAt(t.options, t.dayStartMs) + levels);
 }
 
+/**
+ * Where each day ends, for the structure: days already over at the level they
+ * really ended (the day's last hands run a few minutes into the next level, so
+ * it's the level boundary nearest the end), the rest as planned, counted on
+ * from where today started. `afterLevel` is the last level of the day (from
+ * 1); `players`, a day that ends at that many players left. A day that ends
+ * only on players leaves later days' levels unknown (no `afterLevel`).
+ */
+export function dayEndsPlan(t: Pick<Tournament, "options" | "day" | "dayStartMs" | "events">): { day: number; afterLevel?: number; players?: number; done: boolean }[] {
+  const plans = dayPlans(t.options);
+  const out: { day: number; afterLevel?: number; players?: number; done: boolean }[] = [];
+  const o = t.options;
+  for (const e of t.events) {
+    if (e.type !== "dayEnd") continue;
+    // The level boundary nearest the end of the day: that level was the day's last.
+    const n = levelNumberAt(o, e.clockMs);
+    const before = levelStartMs(o, n);
+    const after = levelStartMs(o, n + 1);
+    const last = e.clockMs - before <= after - e.clockMs ? n : n + 1;
+    out.push({ day: e.day, afterLevel: last, done: true });
+  }
+  // Today and the days still to come.
+  let start: number | null = levelNumberAt(o, t.dayStartMs); // the level today started in (from 0)
+  for (let d = t.day; d <= plans.length; d++) {
+    if (out.some((x) => x.day === d)) continue;
+    const plan = plans[d - 1]!;
+    const afterLevel: number | undefined = start !== null && plan.levels !== undefined ? start + plan.levels : undefined;
+    out.push({ day: d, afterLevel, players: plan.playersLeft, done: false });
+    // The next day starts in the level after (unknown if this day ends on players only).
+    start = afterLevel !== undefined && plan.playersLeft === undefined ? afterLevel : null;
+  }
+  return out;
+}
+
 /** The day ends when this many players are left (undefined if it doesn't end that way). */
 export const dayEndPlayers = (t: Pick<Tournament, "options" | "day">) => todaysPlan(t)?.playersLeft;
 

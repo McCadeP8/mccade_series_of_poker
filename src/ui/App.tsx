@@ -58,7 +58,7 @@ import {
   levelStartMs,
   levelNumberAt,
 } from "../game/session";
-import {
+import { dayEndsPlan,
   actAt,
   activeTables,
   canDeal,
@@ -2455,6 +2455,7 @@ function Game({
           entries={tour.players.length}
           projected={tour.registrationOpen}
           buyIn={options.buyIn ?? 1}
+          dayEnds={dayEndsPlan(tour)}
           winners={(() => {
             // Each paid place's finisher, from the bust order once (not every player searched for every place).
             const names: (string | null)[] = (options.payouts ?? []).map(() => null);
@@ -2525,7 +2526,7 @@ function Game({
         );
       })()}
 
-      {inspected !== null && (display.seeStats || (display.seeSkill && !isYou(inspected))) && (
+      {inspected !== null && (display.seeStats || !isYou(inspected)) && (
         <PlayerCard
           key={`${inspected}-${inspectFull}`}
           profile={
