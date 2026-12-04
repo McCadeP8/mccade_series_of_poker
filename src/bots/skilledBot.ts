@@ -690,6 +690,9 @@ function postflopAction(ctx: Ctx): Action {
 
   // Facing a bet.
   let need = input.potOdds!;
+  // Bounty events: a covered player's all-in also carries their bounty, so the price is lower.
+  const bounty = bountyAtStake(ctx);
+  if (bounty > 0 && need > 0) need = legal.callAmount / (legal.callAmount / need + bounty);
   // On the river, Showdown tendency leads; earlier, Fold to bets does.
   if (street === 3) need += (s("foldToBets") - 0.5) * 0.12 - (s("showdown") - 0.5) * 0.45;
   else need += (s("foldToBets") - 0.5) * 0.45;
@@ -804,7 +807,8 @@ function bigPreflopCall(ctx: Ctx, strength: number): Action | null {
   const myMax = players[me]!.totalCommitted + myStack;
   const pot = players.reduce((sum, p) => sum + Math.min(p.totalCommitted, myMax), 0);
   const risk = Math.min(legal.callAmount, myStack);
-  let need = risk / (pot + risk);
+  // Bounty events: calling an all-in from a player I cover can win their bounty too.
+  let need = risk / (pot + risk + bountyAtStake(ctx));
   need += icmTax(ctx) * s("icmAwareness");
   need += icmCaution(ctx) * 0.2;
   const myRaise = view.betting.log.some((r) => r.seat === me && r.street === "preflop" && r.type === "raise");
@@ -820,6 +824,23 @@ function bigPreflopCall(ctx: Ctx, strength: number): Action | null {
   // Comfortably ahead and able to raise: put it in (isolate) rather than flat.
   if (legal.canRaise && felt > need + 0.2 && rng() < 0.5 + s("aggression") * 0.5) return { type: "raise", to: legal.maxRaiseTo };
   return { type: "call" };
+}
+
+/**
+ * Bounty events: the chips a call could win on top of the pot, when the last
+ * player to bet is all in and I cover them (so a win knocks them out). Players
+ * who misjudge spots (low Accuracy) value it a little off either way; 0 otherwise.
+ */
+function bountyAtStake(ctx: Ctx): number {
+  const chips = ctx.tournament?.bountyChips ?? 0;
+  if (chips <= 0 || ctx.legal.callAmount <= 0) return 0;
+  const players = ctx.view.betting.players;
+  const last = [...ctx.view.betting.log].reverse().find((r) => r.type === "raise" || r.type === "bet");
+  if (!last || last.seat === ctx.view.seat) return 0;
+  const them = players[last.seat]!;
+  const me = players[ctx.view.seat]!;
+  if (!them.allIn || me.totalCommitted + me.stack < them.totalCommitted) return 0;
+  return chips * (0.85 + 0.3 * ctx.s("accuracy"));
 }
 
 /**

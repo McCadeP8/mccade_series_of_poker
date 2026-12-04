@@ -24,6 +24,7 @@ import { actInHand, dealHand, finishHand, isHandOver, type Hand } from "../engin
 import { buildHandLog, type HandLog } from "../engine/handLog";
 import type { HandResult } from "../engine/pots";
 import { createRng } from "../engine/rng";
+import { bountyValue, drawEnvelope, knockedOutBy, mysteryEnvelopes, splitBounty, type BountyPaid, type BountyRules, type BountyState } from "./bounty";
 import { DEFAULT_LEVELS, levelIndexAt, levelNumberAt, levelStartMs, type BlindLevel, type Session, type SessionOptions } from "./session";
 
 export interface TournamentOptions {
@@ -124,6 +125,8 @@ export interface TournamentOptions {
    * no difference to the play). Needs `dayLevels`. Default 1.
    */
   readonly flights?: number;
+  /** Bounties (dollars, on top of the prize pool): knockout or mystery. See `bounty.ts`. */
+  readonly bounty?: BountyRules;
   /** The flight you play (0 = Day 1A). Default 0. */
   readonly heroFlight?: number;
   /** The event's table colour (see TABLE_COLORS in App.tsx); final tables are always gold. Default: picked from the seed. */
@@ -332,6 +335,8 @@ export type TourEvent =
   | { readonly type: "handForHand"; readonly on: boolean; readonly clockMs: number }
   | { readonly type: "money"; readonly clockMs: number }
   | { readonly type: "bust"; readonly player: number; readonly place: number; readonly table: number; readonly clockMs: number }
+  /** A bounty paid for a knockout (dollars). */
+  | { readonly type: "bounty"; readonly to: number; readonly from: number; readonly amount: number; readonly clockMs: number }
   | { readonly type: "register"; readonly player: number; readonly table: number; readonly chair: number; readonly clockMs: number; readonly entry: number }
   | { readonly type: "newTable"; readonly table: number; readonly clockMs: number }
   | { readonly type: "registrationClosed"; readonly entries: number; readonly clockMs: number }
@@ -374,6 +379,8 @@ export interface Tournament {
   readonly dayStartMs: number;
   /** The hand that decided the tournament (the winner's last), once it is over. */
   readonly winningHand: HandLog | null;
+  /** Bounty events: what's been won, and the mystery envelopes left. Absent otherwise (and in older saves). */
+  readonly bounties?: BountyState;
 }
 
 /** An entry still to come: who, which of their entries, and when. Its player id is given when it is seated. */
@@ -485,6 +492,7 @@ export function newTournament(options: TournamentOptions): Tournament {
     day: 1,
     dayStartMs: 0,
     winningHand: null,
+    ...(options.bounty ? { bounties: { won: {}, log: [] } } : {}),
   };
 }
 
@@ -645,7 +653,20 @@ export function tourInfo(t: Tournament, player: number): TournamentInfo {
     payouts,
     reEntryLeftMs: reEntryLeft(t, player, table),
     reEntryChance: reEntryChanceOf(t, t.players[player]!.person, table === null ? tournamentClock(t) : t.tables[table]!.clockMs),
+    bountyChips: bountyChips(t, chipsInPlay, left),
   };
+}
+
+/**
+ * What one more knockout is worth in chips: its dollars at the rate the prize
+ * money still to be won buys the chips in play. 0 without bounties.
+ */
+function bountyChips(t: Tournament, chipsInPlay: number, left: number): number {
+  const dollars = bountyValue(t.options.bounty, t.bounties);
+  if (dollars <= 0) return 0;
+  let prizes = 0;
+  for (let i = 0; i < Math.min(left, t.payouts.length); i++) prizes += t.payouts[i]!;
+  return prizes > 0 ? Math.round((dollars * chipsInPlay) / prizes) : 0;
 }
 
 /** The chance a person buys in again if they bust at this clock time (0 if they can't, or for you). */
@@ -918,6 +939,7 @@ function settleTable(t: Tournament, table: TableState): Tournament {
       events.push({ type: "bust", player: b.player, place: t.players.length - bustOrder.length + 1, table: table.id, clockMs });
     }
   }
+  const bounties = payBounties(t, table, result, busted.map((b) => b.player), clockMs, events);
   const placeFor = (id: number) => {
     if (players[id]!.stack > 0) return null;
     const i = bustOrder.lastIndexOf(id);
@@ -959,10 +981,61 @@ function settleTable(t: Tournament, table: TableState): Tournament {
     history: keepHistory(table.history, log, t.options.historyPerTable),
     handForHandHands: table.handForHandFrom !== null ? table.handForHandHands + 1 : table.handForHandHands,
   };
-  next = { ...withTable(next, done), bustOrder, pendingBusts, outHands, arrivals, events: events.length > 0 ? [...t.events, ...events] : t.events };
+  next = { ...withTable(next, done), bustOrder, pendingBusts, outHands, arrivals, events: events.length > 0 ? [...t.events, ...events] : t.events, ...(bounties ? { bounties } : {}) };
   next = organise(next);
-  // The last bust: this hand won the tournament.
-  return isTournamentOver(next) && !next.winningHand && busted.length > 0 ? { ...next, winningHand: log } : next;
+  // The last bust: this hand won the tournament (and the winner keeps their own bounty, or draws the last envelope).
+  if (isTournamentOver(next) && !next.winningHand && busted.length > 0) {
+    next = { ...next, winningHand: log };
+    const winner = next.players.find((p) => p.stack > 0);
+    if (winner && next.bounties && next.options.bounty) {
+      const b = next.bounties;
+      const amount = next.options.bounty.kind === "knockout" ? next.options.bounty.amount : (b.envelopes ?? []).reduce((x, y) => x + y, 0);
+      if (amount > 0) {
+        const paid: BountyPaid = { to: winner.id, from: winner.id, amount, clockMs };
+        next = { ...next, bounties: { won: { ...b.won, [winner.id]: (b.won[winner.id] ?? 0) + amount }, envelopes: b.envelopes ? [] : undefined, log: [...b.log, paid] } };
+      }
+    }
+  }
+  return next;
+}
+
+/**
+ * Bounties for this hand's knockouts: each goes to whoever won the busted
+ * player's last chips (split on a chop). Mystery bounties start on their day
+ * once registration has closed: the envelopes are made then, one for each
+ * player still in, and each knockout draws one. Returns the new state, or null
+ * when nothing changed. Bounty events are added to `events`.
+ */
+function payBounties(t: Tournament, table: TableState, result: HandResult, busted: readonly number[], clockMs: number, events: TourEvent[]): BountyState | null {
+  const rules = t.options.bounty;
+  if (!rules || busted.length === 0) return null;
+  let state: BountyState = t.bounties ?? { won: {}, log: [] };
+  if (rules.kind === "mystery") {
+    if (t.day < (rules.fromDay ?? 2) || t.registrationOpen) return null;
+    if (!state.envelopes) state = { ...state, envelopes: mysteryEnvelopes(rules.amount * t.players.length, playersLeft(t)) };
+  }
+  const won = { ...state.won };
+  const log = state.log.slice();
+  let envelopes = state.envelopes;
+  for (const id of busted) {
+    const seat = table.seats.indexOf(id);
+    const by = knockedOutBy(result.pots, seat).map((w) => table.seats[w]!);
+    if (by.length === 0) continue;
+    let amount = rules.amount;
+    if (rules.kind === "mystery") {
+      const drawn = drawEnvelope(envelopes ?? [], (t.options.seed ^ Math.imul(id + 1, 0x85ebca6b) ^ 0x3c6ef372) >>> 0);
+      amount = drawn.amount;
+      envelopes = drawn.left;
+    }
+    splitBounty(amount, by.length).forEach((share, i) => {
+      const to = by[i]!;
+      if (share <= 0) return;
+      won[to] = (won[to] ?? 0) + share;
+      log.push({ to, from: id, amount: share, clockMs });
+      events.push({ type: "bounty", to, from: id, amount: share, clockMs });
+    });
+  }
+  return { won, log, envelopes };
 }
 
 /**

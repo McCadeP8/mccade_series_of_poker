@@ -1,3 +1,4 @@
+import type { BountyRules } from "../game/bounty";
 /**
  * The event library: McCade's event sheet (`data/events/events.csv`, one row
  * per event) and structure sheet (`data/events/structures.csv`, one row per
@@ -36,6 +37,8 @@ export interface EventDef {
   /** When each day starts, "11:00" (24-hour); the sheet's optional `start_time` column, else 11:00. */
   readonly startTime: string;
   readonly levels: readonly BlindLevel[];
+  /** Bounties (the sheet's optional `bounty` column): "500" is a $500 bounty on every entry; "mystery 3000" puts $3,000 of each buy-in into mystery bounties from Day 2. `prizes` leaves the bounty money out. */
+  readonly bounty?: BountyRules;
 }
 
 export interface Library {
@@ -145,6 +148,13 @@ export function readLibrary(eventsCsv: string, structuresCsv: string): Library {
     });
     if (Number.isFinite(lateRegCloseLevel) && lateRegCloseLevel > levels.length) problems.push(`${where}: late registration runs through level ${lateRegCloseLevel}, past the ${levels.length} levels in the structure`);
     if (tableMax < 2 || tableMax > 10) problems.push(`${where}: \`table_max\` should be 2 to 10`);
+    const bountyText = (r.bounty ?? "").trim().toLowerCase();
+    let bounty: BountyRules | undefined;
+    if (bountyText) {
+      const m = /^(mystery\s+)?\$?([\d,]+)$/.exec(bountyText);
+      if (!m) problems.push(`${where}: \`bounty\` should be a dollar amount, or "mystery" and one ("${r.bounty}")`);
+      else bounty = m[1] ? { kind: "mystery", amount: num(m[2]), fromDay: 2 } : { kind: "knockout", amount: num(m[2]) };
+    }
     if (!PLAYABLE_GAMES.has(r.game ?? "")) problems.push(`${where}: ${r.game || "no game"} isn't playable yet (coming soon)`);
     events.push({
       number,
@@ -163,6 +173,7 @@ export function readLibrary(eventsCsv: string, structuresCsv: string): Library {
       dayStart: r.day_start ?? "",
       startTime: /^\d{1,2}:\d{2}$/.test((r.start_time ?? "").trim()) ? r.start_time!.trim() : "11:00",
       levels: levels.map((l) => l.level_),
+      ...(bounty ? { bounty } : {}),
     });
   }
   return { events, problems };
@@ -212,5 +223,6 @@ export function eventOptions(e: EventDef): Omit<TournamentOptions, "seed" | "nam
     handForHandMs: 120_000,
     historyPerTable: e.expectedEntries > 200 ? 3 : undefined,
     fieldToughness: toughnessForBuyIn(e.buyIn),
+    ...(e.bounty ? { bounty: e.bounty } : {}),
   };
 }

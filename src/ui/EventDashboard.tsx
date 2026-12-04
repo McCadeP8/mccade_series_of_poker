@@ -145,7 +145,7 @@ export function EventDashboard({ e, ev, times, career, onClose }: { e: EventDef;
   const hl = ev.highlights;
   const mine = career.results.filter((r) => r.eventNumber === e.number && r.season === career.season);
   const spent = mine.reduce((s, r) => s + r.cost, 0);
-  const won = mine.reduce((s, r) => s + r.prize, 0);
+  const won = mine.reduce((s, r) => s + r.prize + (r.bounties ?? 0), 0);
   const tile = (label: string, value: string, sub?: string) => (
     <div className="dash-tile">
       <div className="dash-tile-label">{label}</div>
@@ -209,10 +209,48 @@ export function EventDashboard({ e, ev, times, career, onClose }: { e: EventDef;
                   tile(
                     mine.length > 1 ? `Entry ${r.entry ?? i + 1}` : "Your finish",
                     r.place ? ordinal(r.place) : "Unfinished",
-                    `${r.prize ? `won ${money(r.prize)}` : "no cash"} · of ${count(r.fieldSize)}`,
+                    `${r.prize ? `won ${money(r.prize)}` : "no cash"}${r.bounties ? ` + ${money(r.bounties)} bounties` : ""} · of ${count(r.fieldSize)}`,
                   ),
                 )}
                 {tile("Net", `${won - spent >= 0 ? "+" : "−"}${money(Math.abs(won - spent))}`, `${money(spent)} in, ${money(won)} back`)}
+              </div>
+            </section>
+          )}
+
+          {f.bounties && (
+            <section>
+              <h3>
+                {f.bounties.kind === "mystery" ? "Mystery bounties" : "Bounties"}
+                <small> · {money(f.bounties.total)} paid out</small>
+              </h3>
+              <div className="dash-two">
+                <div>
+                  <h4 className="review-h">Top bounty earners</h4>
+                  <table className="lb-table">
+                    <tbody>
+                      {f.bounties.top.map((r, i) => (
+                        <tr key={r.name + i}>
+                          <td className="lb-rank">{i + 1}</td>
+                          <td className="lb-name">{r.name}</td>
+                          <td className="lb-num">{r.knockouts} KO{r.knockouts === 1 ? "" : "s"}</td>
+                          <td className="lb-num lb-prize">{money(r.amount)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {f.bounties.kind === "mystery" && (
+                <div>
+                  <h4 className="review-h">Biggest envelopes</h4>
+                  <ul className="dash-facts">
+                    {f.bounties.biggest.map((b, i) => (
+                      <li key={i}>
+                        {b.to} won {money(b.amount)} for knocking out {b.from}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                )}
               </div>
             </section>
           )}

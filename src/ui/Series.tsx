@@ -183,6 +183,7 @@ export function SeriesScreen({
       return {
         place: y.place,
         prize: y.prize,
+        bounties: y.bounties,
         stats: entryId !== undefined ? hero?.entries?.get(entryId) : undefined,
         grid: hands.length ? gridOf(hands) : undefined,
         hands,
@@ -454,6 +455,11 @@ function EventTileView({
           <b>{times.dayStarts.length}</b> days, {dateOnly(times.dayStarts[0]!).replace(/, \d{4}$/, "")} to {dateOnly(times.dayStarts[times.dayStarts.length - 1]!).replace(/, \d{4}$/, "")}
         </span>
         <span>{e.reEntries === 0 ? "Freezeout" : e.reEntries === Infinity ? "Unlimited re-entry" : `${e.reEntries} re-entr${e.reEntries === 1 ? "y" : "ies"}`}</span>
+        {e.bounty && (
+          <span className="series-bounty" title={e.bounty.kind === "knockout" ? "Paid in cash to whoever knocks a player out, on top of the prize pool" : "From Day 2, every knockout draws a random envelope from the bounty pool"}>
+            {e.bounty.kind === "knockout" ? `${money(e.bounty.amount)} bounty on every player` : `${money(e.bounty.amount)} of each buy-in to mystery bounties (from Day ${e.bounty.fromDay ?? 2})`}
+          </span>
+        )}
       </div>
 
       {status === "soon" && (
@@ -534,6 +540,7 @@ function EventTileView({
               <span key={y.entry} className={y.prize ? "finish-up" : ""}>
                 Entry {y.entry}: {ordinal(y.place)}
                 {y.prize ? `, won ${money(y.prize)}` : ""}
+                {y.bounties ? `, ${money(y.bounties)} in bounties` : ""}
               </span>
             ))
           ) : heroSeated ? (

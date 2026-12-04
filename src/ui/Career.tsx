@@ -146,7 +146,7 @@ export function Schedule({
                 {entryTag(r)}
               </span>
               <span className="sched-note">
-                {r.place === null ? "Left unfinished" : `${ordinal(r.place)} of ${r.fieldSize.toLocaleString("en-US")}`} · {r.prize > 0 ? `won ${money(r.prize)}` : `−${money(r.cost)}`}
+                {r.place === null ? "Left unfinished" : `${ordinal(r.place)} of ${r.fieldSize.toLocaleString("en-US")}`} · {r.prize > 0 ? `won ${money(r.prize)}` : `−${money(r.cost)}`}{r.bounties ? ` + ${money(r.bounties)} in bounties` : ""}
               </span>
             </div>
           ))}
@@ -564,7 +564,8 @@ export function CareerScreen({
           <Figure label="Finish" value={event.place === null ? "Unfinished" : ordinal(event.place)} detail={`of ${count(event.fieldSize)} entries`} />
           <Figure label="Prize" value={event.prize ? money(event.prize) : "–"} tone={event.prize ? "up" : undefined} />
           <Figure label="Paid" value={money(event.cost)} detail={`${event.entries} ${event.entries === 1 ? "entry" : "entries"} × ${money(event.buyIn)}`} />
-          <Figure label="Profit" value={`${event.prize - event.cost >= 0 ? "+" : ""}${money(event.prize - event.cost)}`} tone={event.prize > event.cost ? "up" : "down"} />
+          {event.bounties ? <Figure label="Bounties" value={money(event.bounties)} tone="up" /> : null}
+          <Figure label="Profit" value={`${event.prize + (event.bounties ?? 0) - event.cost >= 0 ? "+" : ""}${money(event.prize + (event.bounties ?? 0) - event.cost)}`} tone={event.prize + (event.bounties ?? 0) > event.cost ? "up" : "down"} />
           <Figure label="Date" value={dateText(event.date, false)} detail={event.date.slice(0, 4)} />
           <Figure label="Bankroll after" value={money(event.bankrollAfter)} />
         </div>

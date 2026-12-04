@@ -33,6 +33,8 @@ export interface EventResult {
   /** Entries in the event. */
   readonly fieldSize: number;
   readonly prize: number;
+  /** Bounties won (dollars, on top of the prize); absent when none. */
+  readonly bounties?: number;
   readonly finalTable: boolean;
   readonly bracelet: boolean;
   /** Bankroll once the event was over. */
@@ -70,6 +72,8 @@ export interface EntryOutcome {
   readonly reEntryChoices?: readonly ReEntryChoice[];
   readonly place: number | null;
   readonly prize: number;
+  /** Bounties won with this entry (dollars, on top of the prize). */
+  readonly bounties?: number;
   readonly stats?: BotStats;
   readonly grid?: HandGrid;
   readonly hands?: readonly HandRow[];
@@ -171,7 +175,8 @@ export function finishEvent(
   let grid = career.grid;
   const results: EventResult[] = parts.map((p, i) => {
     const prize = p.place === null ? 0 : p.prize;
-    bankroll += prize;
+    const bounties = p.place === null ? 0 : (p.bounties ?? 0);
+    bankroll += prize + bounties;
     if (p.stats) stats = addStats(stats, p.stats);
     if (p.grid) grid = addGrids(grid, p.grid);
     // Bullets paid for but never seated are charged to the last entry.
@@ -188,6 +193,7 @@ export function finishEvent(
       place: p.place,
       fieldSize: outcome.fieldSize,
       prize,
+      ...(bounties > 0 ? { bounties } : {}),
       finalTable: p.place !== null && p.place <= outcome.tableMax,
       bracelet: p.place === 1,
       bankrollAfter: bankroll,
@@ -220,7 +226,7 @@ export interface CareerSummary {
 
 export function summarize(career: Career): CareerSummary {
   const r = career.results;
-  const winnings = r.reduce((s, x) => s + x.prize, 0);
+  const winnings = r.reduce((s, x) => s + x.prize + (x.bounties ?? 0), 0);
   const spent = r.reduce((s, x) => s + x.cost, 0);
   return {
     // An event counts once however many entries you fired in it.

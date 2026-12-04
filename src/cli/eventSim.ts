@@ -123,6 +123,13 @@ for (let run = 0; run < RUNS; run++) {
   console.log(`  Last 30 busts: ${[...tally.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(", ")}`);
   if (run === 0) for (const st of stories.slice(-14)) console.log(`    ${st}`);
   console.log(`  Hands an hour by players dealt: ${[...bySize.entries()].sort((x, y) => y[0] - x[0]).map(([n, [h, ms]]) => `${n}: ${(h / (ms / 3_600_000)).toFixed(0)}`).join(", ")}`);
+  if (t.bounties) {
+    const log = t.bounties.log;
+    const total = log.reduce((s, b) => s + b.amount, 0);
+    const top = [...log].sort((a, b) => b.amount - a.amount)[0];
+    const most = Object.entries(t.bounties.won).sort((a, b) => b[1] - a[1])[0];
+    console.log(`  Bounties: ${money(total)} paid in ${log.length} payments; biggest single ${money(top?.amount ?? 0)}; top earner ${most ? `${t.players[Number(most[0])]!.name} ${money(most[1])}` : "–"}`);
+  }
   console.log(`  Finished at ${clockText(endMs)}, in level ${levelNumberAt(base, endMs) + 1}, after ${t.handsDealt} hands; ${(fullHands / (fullMs / 3_600_000)).toFixed(1)} hands an hour at a full table`);
   // Does skill show? Average overall of everyone who entered, of those who cashed, of the final table, and the winner.
   const overallOf = (id: number) => people[t.players[id]!.person]!.overall;

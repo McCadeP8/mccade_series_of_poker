@@ -64,6 +64,8 @@ export interface TournamentInfo {
   readonly reEntryLeftMs?: number;
   /** The chance this player would buy in again if they busted now (their own decision, `reEntryChance`). */
   readonly reEntryChance?: number;
+  /** Bounty events: what knocking a player out is worth, in chips (the average mystery envelope). 0 or absent otherwise. */
+  readonly bountyChips?: number;
 }
 
 /** Everything a bot is allowed to see. Build it with `botView`. */

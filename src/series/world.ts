@@ -146,7 +146,9 @@ export interface FinalSummary {
   readonly day: number;
   readonly level: number;
   /** Your finishes, by entry (place and prize), if you played. */
-  readonly yours: readonly { entry: number; place: number; prize: number }[];
+  readonly yours: readonly { entry: number; place: number; prize: number; bounties?: number }[];
+  /** Bounty events: the bounty money paid out, and the biggest bounty earners. */
+  readonly bounties?: { readonly total: number; readonly kind: "knockout" | "mystery"; readonly top: readonly { name: string; amount: number; knockouts: number }[]; readonly biggest: readonly { to: string; from: string; amount: number }[] };
 }
 
 export function liveSummary(t: Tournament, seriesMs: number, times: EventTimes): LiveSummary {
@@ -194,7 +196,8 @@ export function finalSummary(t: Tournament): FinalSummary {
     .filter((p) => p.person === HERO)
     .map((p) => {
       const place = placeIn(t, p.id) ?? t.players.length;
-      return { entry: p.entry, place, prize: t.payouts[place - 1] ?? 0 };
+      const bounties = t.bounties?.won[p.id] ?? 0;
+      return { entry: p.entry, place, prize: t.payouts[place - 1] ?? 0, ...(bounties > 0 ? { bounties } : {}) };
     });
   return {
     kind: "final",
@@ -207,6 +210,30 @@ export function finalSummary(t: Tournament): FinalSummary {
     day: t.day,
     level: levelNumberAt(t.options, tournamentClock(t)) + 1,
     yours,
+    ...(t.options.bounty && t.bounties ? { bounties: bountySummary(t) } : {}),
+  };
+}
+
+/** Bounty totals for the review: everything paid, the top earners (by person) and the biggest single bounties. */
+function bountySummary(t: Tournament): NonNullable<FinalSummary["bounties"]> {
+  const log = t.bounties!.log;
+  const byPerson = new Map<number, { name: string; amount: number; knockouts: number }>();
+  for (const b of log) {
+    const p = t.players[b.to]!;
+    const cur = byPerson.get(p.person) ?? { name: p.name.replace(/ #\d+$/, ""), amount: 0, knockouts: 0 };
+    cur.amount += b.amount;
+    if (b.from !== b.to) cur.knockouts++;
+    byPerson.set(p.person, cur);
+  }
+  return {
+    total: log.reduce((a, b) => a + b.amount, 0),
+    kind: t.options.bounty!.kind,
+    top: [...byPerson.values()].sort((a, b) => b.amount - a.amount).slice(0, 10),
+    biggest: [...log]
+      .filter((b) => b.from !== b.to)
+      .sort((a, b) => b.amount - a.amount)
+      .slice(0, 5)
+      .map((b) => ({ to: t.players[b.to]!.name, from: t.players[b.from]!.name, amount: b.amount })),
   };
 }
 

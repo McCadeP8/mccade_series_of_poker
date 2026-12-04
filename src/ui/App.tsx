@@ -278,6 +278,8 @@ const at = (point: { x: number; y: number }) => ({ left: point.x, top: point.y }
 
 /** Prize money in buy-in units: 1 -> "1 unit", 5.5 -> "5.5 units". */
 /** Money: dollars for an event from the library (it has a real buy-in), units for the test events. */
+/** Whole dollars, "$1,500" (bounties are paid in cash, whatever the chip display). */
+const dollars = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
 const units = (amount: number) =>
   LIBRARY_EVENT ? `$${Math.round(amount).toLocaleString("en-US")}` : `${Number(amount.toFixed(2))} ${amount === 1 ? "unit" : "units"}`;
 
@@ -962,6 +964,11 @@ function Game({
     if (times) setHeroClock(seriesTimeOf(tour, times));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tour.handsDealt, worldKey]);
+  // The series' own times for this event (its days' start times), for the clock in the header.
+  const seriesTimes = useMemo(() => {
+    const w = worldKey ? currentWorld(worldKey) : null;
+    return w && LIBRARY_EVENT ? timesOf(LIBRARY_EVENT, w.season) : null;
+  }, [worldKey]);
   /** You: your latest entry's player id (a re-entry is a new player id). */
   const HERO = latestEntry(tour, HERO_PERSON);
   /** The person playing an entry: re-entries share their first entry's profile and stats. */
@@ -1271,6 +1278,8 @@ function Game({
         if (e.player === HERO) say.push(`You move to Table ${e.to + 1}, seat ${e.chair + 1}.`);
       } else if (e.type === "register") {
         if (isYou(e.player)) say.push(`You re-enter: Table ${e.table + 1}, seat ${e.chair + 1}.`);
+      } else if (e.type === "bounty") {
+        if (isYou(e.to) && e.from !== e.to) say.push(`You collect ${tour.options.bounty?.kind === "mystery" ? "a mystery bounty" : "a bounty"} of ${dollars(e.amount)} for knocking out ${tour.players[e.from]!.name}.`);
       } else if (e.type === "registrationClosed") {
         const pool = tour.payouts.reduce((a, b) => a + b, 0);
         say.push(`Registration closed: ${e.entries} entries, ${units(Number(pool.toFixed(1)))} prize pool, ${tour.payouts.length} paid.`);
@@ -1833,6 +1842,39 @@ function Game({
               : "Final level"}
           </span>
           <span>Hand {session.handLabel ?? session.handNumber}</span>
+          {seriesTimes && (
+            <span className="series-clock-chip" title="The series clock: the date and time at your table">
+              {(() => {
+                const dayStart = seriesTimes.dayStarts[Math.min(tour.day, seriesTimes.dayStarts.length) - 1] ?? seriesTimes.from;
+                const at = dayStart + Math.max(0, session.clockMs - tour.dayStartMs);
+                const d = new Date(at);
+                return `${d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" })} · ${d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" })}`;
+              })()}
+            </span>
+          )}
+          {tour.options.bounty && (
+            <span
+              className="bounty-chip"
+              title={
+                tour.options.bounty.kind === "knockout"
+                  ? `Every player carries a ${dollars(tour.options.bounty.amount)} bounty, paid in cash to whoever knocks them out (split on a chopped pot). The winner keeps their own.`
+                  : `${dollars(tour.options.bounty.amount)} of every buy-in goes into mystery bounties. From Day ${tour.options.bounty.fromDay ?? 2}, once registration has closed, every knockout draws a random envelope.`
+              }
+            >
+              {(() => {
+                const b = tour.options.bounty;
+                const mine = tour.players.reduce((sum, p) => sum + (isYou(p.id) ? (tour.bounties?.won[p.id] ?? 0) : 0), 0);
+                const env = tour.bounties?.envelopes;
+                const head =
+                  b.kind === "knockout"
+                    ? `Bounty ${dollars(b.amount)}`
+                    : env
+                      ? `Mystery bounties: ${env.length} left, top ${dollars(Math.max(0, ...env))}`
+                      : `Mystery bounties from Day ${b.fromDay ?? 2}`;
+                return mine > 0 ? `${head} · yours ${dollars(mine)}` : head;
+              })()}
+            </span>
+          )}
           {lateRegLeft !== null && (
             <span className="late-reg" title="Late registration: new players can still buy in">
               Late reg {formatBank(lateRegLeft)} · {tour.players.length} entries
