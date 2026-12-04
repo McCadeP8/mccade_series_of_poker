@@ -330,6 +330,7 @@ export function SeriesScreen({
               disabled={!!busy}
               simulating={catching?.eventNumber === c.number}
               onReview={() => setReviewing(c.number)}
+              onReturn={onContinue}
               onPick={() => setPicking(picking === c.number ? null : c.number)}
               onRegister={(ms) => {
                 setPicking(null);
@@ -386,6 +387,7 @@ function EventTileView({
   onPick,
   onRegister,
   onReview,
+  onReturn,
 }: {
   e: EventDef;
   times: EventTimes;
@@ -400,6 +402,8 @@ function EventTileView({
   /** Open the finished event's dashboard. */
   onReview: () => void;
   onRegister: (entryMs: number | null) => void;
+  /** Back to your seat in this event. */
+  onReturn: () => void;
 }) {
   const ev = world.events[e.number];
   const tour = ev?.tour;
@@ -544,7 +548,9 @@ function EventTileView({
               </span>
             ))
           ) : heroSeated ? (
-            <span>You're in this event.</span>
+            <button className="btn btn-raise series-return" onClick={onReturn}>
+              Back to your table →
+            </button>
           ) : (
             <span>
               You're out (entry {mine}){regOpen && left > 0 ? `: ${buyInsLeft}` : ""}.

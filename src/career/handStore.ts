@@ -4,6 +4,7 @@
  * stays well inside browser storage. Keyed by profile and result.
  */
 import { gunzip, gzip } from "../game/save";
+import { bigGet, bigRemovePrefix, bigSet } from "../game/bigStore";
 import type { HandRow } from "./handRows";
 
 const PREFIX = "mcsop.hands.";
@@ -12,8 +13,7 @@ const keyOf = (profileId: string, result: string) => `${PREFIX}${profileId}.${re
 export async function saveEventHands(profileId: string, result: string, rows: readonly HandRow[]): Promise<boolean> {
   try {
     const text = typeof CompressionStream === "undefined" ? JSON.stringify(rows) : await gzip(JSON.stringify(rows));
-    localStorage.setItem(keyOf(profileId, result), text);
-    return true;
+    return await bigSet(keyOf(profileId, result), text);
   } catch {
     return false;
   }
@@ -21,7 +21,7 @@ export async function saveEventHands(profileId: string, result: string, rows: re
 
 export async function loadEventHands(profileId: string, result: string): Promise<HandRow[]> {
   try {
-    const raw = localStorage.getItem(keyOf(profileId, result));
+    const raw = await bigGet(keyOf(profileId, result));
     return raw ? (JSON.parse(await gunzip(raw)) as HandRow[]) : [];
   } catch {
     return [];
@@ -30,13 +30,5 @@ export async function loadEventHands(profileId: string, result: string): Promise
 
 /** Removes a profile's stored hands (deleted player, or a career started over). */
 export function clearProfileHands(profileId: string): void {
-  try {
-    const mine = `${PREFIX}${profileId}.`;
-    for (let i = localStorage.length - 1; i >= 0; i--) {
-      const k = localStorage.key(i);
-      if (k?.startsWith(mine)) localStorage.removeItem(k);
-    }
-  } catch {
-    /* fine */
-  }
+  void bigRemovePrefix(`${PREFIX}${profileId}.`);
 }

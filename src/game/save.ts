@@ -1,3 +1,4 @@
+import { bigGet, bigRemove, bigSet } from "./bigStore";
 /**
  * Save and resume (build step 18). The game saves the whole event at the end of
  * every hand: the tournament (tables, players, arrivals, clock, events), the
@@ -117,12 +118,14 @@ export async function gunzip(stored: string): Promise<string> {
 let generation = 0;
 
 /** Writes the save. False if storage refused it (full or blocked): the game plays on unsaved. */
-export async function writeSave(value: unknown, store: SaveStore | null = browserStore()): Promise<boolean> {
-  if (!store) return false;
+/** With no store given, the save goes to IndexedDB (`bigStore.ts`): localStorage is too small for a big event. */
+export async function writeSave(value: unknown, store?: SaveStore | null): Promise<boolean> {
+  if (store === null) return false;
   const mine = ++generation;
   try {
     const text = typeof CompressionStream === "undefined" ? encode(value) : await gzip(encode(value));
     if (mine !== generation) return false;
+    if (!store) return await bigSet(SAVE_KEY, text);
     store.setItem(SAVE_KEY, text);
     return true;
   } catch {
@@ -130,10 +133,10 @@ export async function writeSave(value: unknown, store: SaveStore | null = browse
   }
 }
 
-export async function readSave<T>(store: SaveStore | null = browserStore()): Promise<T | null> {
-  if (!store) return null;
+export async function readSave<T>(store?: SaveStore | null): Promise<T | null> {
+  if (store === null) return null;
   try {
-    const raw = store.getItem(SAVE_KEY);
+    const raw = store ? store.getItem(SAVE_KEY) : await bigGet(SAVE_KEY);
     return raw ? decode<T>(await gunzip(raw)) : null;
   } catch {
     return null;
@@ -149,8 +152,12 @@ export function hasSave(store: SaveStore | null = browserStore()): boolean {
   }
 }
 
-export function clearSave(store: SaveStore | null = browserStore()): void {
+export function clearSave(store?: SaveStore | null): void {
   generation++;
+  if (store === undefined) {
+    void bigRemove(SAVE_KEY);
+    return;
+  }
   try {
     store?.removeItem(SAVE_KEY);
   } catch {

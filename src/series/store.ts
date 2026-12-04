@@ -1,3 +1,4 @@
+import { bigGet, bigRemove, bigSet } from "../game/bigStore";
 /**
  * The live series as it's kept between visits, one per career: the series
  * clock, every event's field, and each event's state (not started, running,
@@ -52,7 +53,7 @@ const keyOf = (careerKey: string) => `mcsop.world.v1.${careerKey}`;
 
 export async function loadWorld(careerKey: string): Promise<World | null> {
   try {
-    const raw = localStorage.getItem(keyOf(careerKey));
+    const raw = await bigGet(keyOf(careerKey));
     return raw ? decode<World>(await gunzip(raw)) : null;
   } catch {
     return null;
@@ -64,18 +65,14 @@ export async function saveWorld(careerKey: string, world: World): Promise<void> 
   const mine = ++writing;
   try {
     const text = typeof CompressionStream === "undefined" ? encode(world) : await gzip(encode(world));
-    if (mine === writing) localStorage.setItem(keyOf(careerKey), text);
+    if (mine === writing && !(await bigSet(keyOf(careerKey), text))) console.warn("Couldn't save the series");
   } catch (e) {
     console.warn("Couldn't save the series", e);
   }
 }
 
 export function deleteWorld(careerKey: string): void {
-  try {
-    localStorage.removeItem(keyOf(careerKey));
-  } catch {
-    /* fine */
-  }
+  void bigRemove(keyOf(careerKey));
 }
 
 /** Events the world plays: playable, with a date. */
