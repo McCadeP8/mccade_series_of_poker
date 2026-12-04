@@ -1068,6 +1068,26 @@ function Game({
   const banks = banksRef.current;
   /** When the current turn started, and whose it is. */
   const turnStart = useRef<{ key: string; at: number }>({ key: "", at: 0 });
+  // Paused: the tab is hidden (another tab or site, minimised), then until you click to carry on.
+  // Nothing moves while paused: no bot acts, no hand is dealt, and your shot clock and bank don't run.
+  const [paused, setPaused] = useState(() => typeof document !== "undefined" && document.hidden);
+  const pausedAt = useRef<number | null>(paused ? Date.now() : null);
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) setPaused(true);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+  useEffect(() => {
+    if (paused) {
+      pausedAt.current = Date.now();
+      return;
+    }
+    // Back: the turn under way gets back the time spent away.
+    if (pausedAt.current !== null) turnStart.current = { ...turnStart.current, at: turnStart.current.at + (Date.now() - pausedAt.current) };
+    pausedAt.current = null;
+  }, [paused]);
   const [now, setNow] = useState(() => Date.now());
 
   // Live stats for the hands at your table, by player id (you are 0).
@@ -1300,7 +1320,7 @@ function Game({
 
   // A finished hand stays up for a moment, then the next one is dealt by itself.
   useEffect(() => {
-    if (!result || runningOut || sessionOver || heroOut || moment) return;
+    if (!result || runningOut || sessionOver || heroOut || moment || paused) return;
     // While the result is on show, the background catches the other tables up to your clock,
     // makes the moves and table breaks, and gets your table ready to deal (waiting on the others if it must).
     let cancelled = false;
@@ -1331,7 +1351,7 @@ function Game({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [session, result, runningOut, sessionOver, heroOut, moment, tour]);
+  }, [session, result, runningOut, sessionOver, heroOut, moment, tour, paused]);
 
   // Career: once your event is over (your place known, the rest played out), the prize goes into
   // your bankroll and the result into your career. Recorded once: the career's event in progress is closed.
@@ -1426,17 +1446,17 @@ function Game({
   // Ticks too while a hand is being settled (all-in runouts, the pause before the next deal).
   const settling = result !== null && !sessionOver;
   useEffect(() => {
-    if (toAct === null && !settling) return;
+    if ((toAct === null && !settling) || paused) return;
     const interval = window.setInterval(() => setNow(Date.now()), 200);
     return () => window.clearInterval(interval);
-  }, [toAct, settling]);
+  }, [toAct, settling, paused]);
   // When the current hand finished, for the clock between hands.
   const resultAt = useRef({ hand: 0, at: 0 });
   if (result && resultAt.current.hand !== session.handNumber) resultAt.current = { hand: session.handNumber, at: Date.now() };
 
   // Bots decide at once, then take as long as a real player would to act.
   useEffect(() => {
-    if (toAct === null || toAct === HERO) return;
+    if (toAct === null || toAct === HERO || paused) return;
     const options = legalActions(session.hand!.betting);
     if (!options) return;
     // Each opponent plays by their own skills, seeing only what a player at the table could see.
@@ -1460,7 +1480,7 @@ function Game({
     const timer = window.setTimeout(() => act(session, action, think), shown);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, toAct, opponents]);
+  }, [session, toAct, opponents, paused]);
 
   // Knocked out, or out of time: the rest of the tournament is played out at
   // once, so the final standings (and everyone's stats) are ready on the
@@ -1566,10 +1586,10 @@ function Game({
   }, [heroToAct, turnKey]);
 
   // Your clock: when the free 30 seconds and your bank are both gone, you check if you can, else fold.
-  const turnElapsed = toAct === null ? 0 : Math.max(0, now - turnStart.current.at);
+  const turnElapsed = toAct === null ? 0 : Math.max(0, (paused && pausedAt.current !== null ? pausedAt.current : now) - turnStart.current.at);
   const clockNow = toAct === null ? null : turnClock(banks[toAct]!, turnElapsed);
   useEffect(() => {
-    if (!heroToAct || !clockNow?.timedOut || !legal) return;
+    if (!heroToAct || !clockNow?.timedOut || !legal || paused) return;
     act(session, legal.canCheck ? { type: "check" } : { type: "fold" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [heroToAct, clockNow?.timedOut]);
@@ -1821,6 +1841,17 @@ function Game({
 
   return (
     <div className={`app${display.fourColor ? " four-color" : ""}`}>
+      {paused && (
+        <div className="paused-cover" role="dialog" aria-label="Paused" onClick={() => setPaused(false)}>
+          <div className="paused-box">
+            <b>Paused</b>
+            <span>You stepped away: the clocks, the bots and the series clock are stopped.</span>
+            <button className="btn btn-raise" autoFocus onClick={() => setPaused(false)}>
+              Carry on
+            </button>
+          </div>
+        </div>
+      )}
       <header className="top-bar">
         <h1>McCade's Series of Poker</h1>
         {LIBRARY_EVENT && <span className="event-name">{LIBRARY_EVENT.name}</span>}
