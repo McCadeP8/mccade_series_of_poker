@@ -13,7 +13,7 @@ import { advanceEvent } from "../series/world";
 import type { EventTimes } from "../series/timetable";
 import type { Player } from "../players/createPlayer";
 import { bankAfter, finalTableBanks, refillBanks, TIME_BANK_MS, TURN_DELAY_MS } from "./clock";
-import { flightClock, sameMoment, advanceTables, handLogSink, isTournamentOver, latestEntry, organise, pendingEntryMs, playersLeft, tournamentClock, playerToAct, playOut, readyTable, tableOf, tourInfo, type Decider, type Tournament } from "./tournament";
+import { flightClock, laneOf, sameMoment, advanceTables, handLogSink, isTournamentOver, latestEntry, organise, pendingEntryMs, playersLeft, tournamentClock, playerToAct, playOut, readyTable, tableOf, tourInfo, type Decider, type Tournament } from "./tournament";
 import { highlightsFrom, type Highlights } from "../series/review";
 
 type Skills = Player["skills"];
@@ -160,7 +160,7 @@ function runJobInner(init: FieldInit, job: Job, rng: () => number, onProgress?: 
         const due = pendingEntryMs(tour, init.heroId);
         if (due === null) break;
         // A minute at a time, so progress shows; then registration seats you once the clock reaches your time.
-        const flight = tour.arrivals.find((a) => a.person === init.heroId)?.flight ?? 0;
+        const flight = laneOf(tour, tour.arrivals.find((a) => a.person === init.heroId)?.flight ?? 0);
         // A bracket seats you when your flight is drawn: the matches play on ten minutes at a time until then.
         const until = tour.bracket ? tournamentClock(tour) + 10 * 60_000 : sameMoment(tour, flight, Math.min(due, flightClock(tour, flight) + 60_000));
         tour = organise(advanceTables(tour, decide, until, null, true));

@@ -439,7 +439,7 @@ function EventTileView({
         <span className="menu-event-number">Event #{e.number}</span>
         <span className="series-when">
           {status === "live" ? (
-            <span className="series-live-dot">Live · Day {live!.day}{live!.flight !== undefined ? flightLetter(live!.flight) : ""}</span>
+            <span className="series-live-dot">Live · Day {live!.day}{live!.lane ?? ""}</span>
           ) : status === "over" ? (
             "Finished"
           ) : (

@@ -56,6 +56,33 @@ export interface EventDef {
    * blinds from that round's level 1. Absent for ordinary events.
    */
   readonly rounds?: readonly BracketRound[];
+  /**
+   * Day 2 played in groups of flights, each on its own date (the sheet's
+   * `day2_groups`: "ABC 6-Jul 11:00; D 7-Jul 11:00" for the Main Event's Day 2ABC
+   * and Day 2D). Every flight is in exactly one group; Day 3 combines them.
+   */
+  readonly day2Groups?: readonly { readonly flights: readonly number[]; readonly date: string; readonly time: string }[];
+}
+
+/** "ABC 6-Jul 11:00; D 7-Jul 11:00": each Day 2 group's flights (letters) and when it starts. */
+function readDay2Groups(text: string, flights: number, where: string, problems: string[]): EventDef["day2Groups"] {
+  const parts = text.split(/[;|]/).map((p) => p.trim()).filter(Boolean);
+  if (parts.length === 0) return undefined;
+  const out: { flights: number[]; date: string; time: string }[] = [];
+  for (const p of parts) {
+    const m = /^([A-Za-z]+)\s+(\S+)\s+(\d{1,2}:\d{2})$/.exec(p);
+    if (!m) {
+      problems.push(`${where}: \`day2_groups\` should look like "ABC 6-Jul 11:00; D 7-Jul 11:00" ("${p}")`);
+      return undefined;
+    }
+    out.push({ flights: [...m[1]!.toUpperCase()].map((c) => c.charCodeAt(0) - 65), date: m[2]!, time: m[3]! });
+  }
+  const all = out.flatMap((g) => g.flights).sort((a, b) => a - b);
+  if (all.length !== flights || all.some((f, i) => f !== i)) {
+    problems.push(`${where}: \`day2_groups\` should put each of the ${flights} flights in exactly one group ("${text}")`);
+    return undefined;
+  }
+  return out;
 }
 
 /** "26-May 12:00; 27-May 10:00" as dates and times. */
@@ -232,6 +259,13 @@ export function readLibrary(eventsCsv: string, structuresCsv: string, headsUpCsv
     if (flightStarts && Number.isFinite(flights) && flightStarts.length !== flights) problems.push(`${where}: \`flight_starts\` lists ${flightStarts.length} flights, but \`flights\` says ${flights}`);
     const flightLevelMinutes = (r.flight_level_minutes ?? "").trim() ? (r.flight_level_minutes ?? "").split(/[;|]/).map((x) => (x.trim() === "" ? null : Number(x))) : undefined;
     const laterDays = readWhens(r.day_starts ?? "", where, "day_starts", problems);
+    let day2Groups = Number.isFinite(flights) ? readDay2Groups(r.day2_groups ?? "", flights, where, problems) : undefined;
+    // The event moves from day to day as a whole: no Day 2 can start until every flight has played its Day 1.
+    const lastFlightDay = Math.max(...(flightStarts ?? [{ date: r.day_start ?? "", time: "00:00" }]).map((x) => sheetDate(x.date) ?? 0));
+    if (day2Groups?.some((g) => (sheetDate(g.date) ?? 0) <= lastFlightDay)) {
+      problems.push(`${where}: \`day2_groups\` starts a Day 2 before the last flight's Day 1 is over (Day 2s on the same days as later flights aren't supported yet); playing Day 2 as one field`);
+      day2Groups = undefined;
+    }
     if (r.game === "NLH HU" ? !rounds : !PLAYABLE_GAMES.has(r.game ?? "")) problems.push(`${where}: ${r.game || "no game"} isn't playable yet (coming soon)`);
     events.push({
       number,
@@ -255,6 +289,7 @@ export function readLibrary(eventsCsv: string, structuresCsv: string, headsUpCsv
       ...(flightLevelMinutes ? { flightLevelMinutes } : {}),
       ...(laterDays ? { dayStarts: laterDays } : {}),
       ...(rounds ? { rounds } : {}),
+      ...(day2Groups ? { day2Groups } : {}),
     });
   }
   return { events, problems };
@@ -314,8 +349,13 @@ export function eventOptions(e: EventDef): Omit<TournamentOptions, "seed" | "nam
     ...(e.bounty ? { bounty: e.bounty } : {}),
     ...(e.flightLevelMinutes?.some((m) => m) ? { flightLevelMs: e.flightLevelMinutes.map((m) => (m ? m * 60_000 : null)) } : {}),
     ...(e.flightStarts ? { flightOffsetMs: flightOffsets(e.flightStarts) } : {}),
+    ...(e.day2Groups ? { day2Groups: day2GroupOf(e.day2Groups, e.flights), day2OffsetMs: flightOffsets(e.day2Groups) } : {}),
   };
 }
+
+/** Each flight's Day 2 group, by flight. */
+const day2GroupOf = (groups: NonNullable<EventDef["day2Groups"]>, flights: number) =>
+  Array.from({ length: flights }, (_, f) => Math.max(0, groups.findIndex((g) => g.flights.includes(f))));
 
 /**
  * A heads-up bracket's options: always the full field (the first round's

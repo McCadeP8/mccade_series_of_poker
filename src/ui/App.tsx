@@ -81,7 +81,9 @@ import { flightClock, flightLateReg, flightLevels, dayEndsPlan,
   hasDays,
   parseDays,
   splitFlights,
-  flightLetter,
+  laneLevels,
+  laneLateReg,
+  laneName,
   canReEnter,
   entriesOf,
   reEnter,
@@ -1270,7 +1272,7 @@ function Game({
   const yourMatch = tour.bracket ? matchAt(tour, tableId) : null;
   const dayLabel = yourMatch
     ? `${bracketStages(tour.options)[yourMatch.stage]!.label} · ${matchLabel(tour, yourMatch)} · `
-    : hasDays(tour.options) ? `Day ${tour.day}${splitFlights(tour) ? flightLetter(yourFlight) : ""} · ` : "";
+    : hasDays(tour.options) ? `Day ${tour.day}${splitFlights(tour) ? laneName(tour, yourFlight) : ""} · ` : "";
   /** On a split Day 1, news from other flights' tables isn't yours. */
   const inYourFlight = (table: number) => !splitFlights(tour) || tour.tables[table]?.flight === yourFlight;
 
@@ -1852,8 +1854,8 @@ function Game({
   // Late registration: time left on the same clock, while it is open.
   // On a split Day 1 your flight has its own clock (and its own late registration).
   const myFlight = tour.tables[tableId]?.flight ?? 0;
-  const myLevels = splitFlights(tour) ? flightLevels(tour.options, myFlight) : tour.options;
-  const lateClose = (splitFlights(tour) ? flightLateReg(tour.options, myFlight) : tour.options.lateRegistration)?.closeMs;
+  const myLevels = splitFlights(tour) ? laneLevels(tour, myFlight) : tour.options;
+  const lateClose = (splitFlights(tour) ? laneLateReg(tour, myFlight) : tour.options.lateRegistration)?.closeMs;
   /** Times you can book a re-entry for: the start of each level still to come while registration is open, and its last minutes. */
   const laterLevels: { value: number; label: string }[] = [];
   if (reEntryOffer && lateClose !== undefined) {

@@ -47,6 +47,8 @@ export interface EventTimes {
   readonly dayStarts: readonly number[];
   /** Flights on their own dates and times: when each starts (series time). */
   readonly flightStarts?: readonly number[];
+  /** A Day 2 played in groups of flights on their own dates: when each group starts (series time). Day 2 in `dayStarts` is the first. */
+  readonly day2Starts?: readonly number[];
   /** From Day 1's start to the end of the last day's date: when the event can be under way. */
   readonly from: number;
   readonly to: number;
@@ -54,7 +56,14 @@ export interface EventTimes {
 
 /** An event's days on the series clock. `days` is how many days it runs (its day plans plus the final day). */
 export function eventTimes(
-  e: { dayStart: string; startTime: string; dayCount: number; flightStarts?: readonly { date: string; time: string }[]; dayStarts?: readonly { date: string; time: string }[] },
+  e: {
+    dayStart: string;
+    startTime: string;
+    dayCount: number;
+    flightStarts?: readonly { date: string; time: string }[];
+    dayStarts?: readonly { date: string; time: string }[];
+    day2Starts?: readonly { date: string; time: string }[];
+  },
   season: number,
 ): EventTimes | null {
   const date = seasonDate(e.dayStart, season);
@@ -67,13 +76,15 @@ export function eventTimes(
   const count = Math.max(1, e.dayCount);
   // Day 2 on: the sheet's dates, else each the day after the one before (after the last flight, with flights).
   const firstDay = flightStarts ? Math.floor(flightStarts[flightStarts.length - 1]! / DAY) * DAY : date;
+  const day2Starts = e.day2Starts?.map(when);
   const dayStarts = Array.from({ length: count }, (_, i) => {
     if (i === 0) return start;
+    if (i === 1 && day2Starts) return Math.min(...day2Starts);
     const given = e.dayStarts?.[i - 1];
     return given ? when(given) : firstDay + i * DAY + timeOfDay(e.startTime);
   });
   const lastDate = Math.floor(dayStarts[count - 1]! / DAY) * DAY;
-  return { dayStarts, ...(flightStarts ? { flightStarts } : {}), from: start, to: lastDate + DAY + 6 * 3_600_000 };
+  return { dayStarts, ...(flightStarts ? { flightStarts } : {}), ...(day2Starts ? { day2Starts } : {}), from: start, to: lastDate + DAY + 6 * 3_600_000 };
 }
 
 /** Whether two events can be under way at the same time (then nobody may play both). */

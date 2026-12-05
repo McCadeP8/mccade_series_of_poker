@@ -143,6 +143,17 @@ export interface TournamentOptions {
   readonly flightOffsetMs?: readonly number[];
   /** The flight you play (0 = Day 1A). Default 0. */
   readonly heroFlight?: number;
+  /**
+   * Day 2 played in groups of flights, each on its own date (the Main Event's
+   * Day 2ABC and Day 2D; Monster Stack's 2A to 2D): the group of each flight,
+   * by flight. At the end of Day 1 each group's survivors are bagged and
+   * redrawn among themselves; groups never mix on Day 2 (each balances and
+   * breaks its own tables on its own clock, from where Day 1 ended) and are
+   * combined for Day 3. Late entrants arriving on Day 2 join their flight's group.
+   */
+  readonly day2Groups?: readonly number[];
+  /** When each Day 2 group starts, ms after the first (groups on their own dates). */
+  readonly day2OffsetMs?: readonly number[];
   /** The event's table colour (see TABLE_COLORS in App.tsx); final tables are always gold. Default: picked from the seed. */
   readonly tableColor?: string;
   /** Share of each buy-in that goes into the prize pool (real events: prizes ÷ (entries × buy-in)). Default 1 − HOUSE_FEE. */
@@ -319,11 +330,38 @@ export function flightLateReg(o: Pick<TournamentOptions, "levels" | "levelMs" | 
   return { ...late, closeMs, rushFromMs: Math.round(late.rushFromMs * r) };
 }
 
-/** When late registration closes for an entry in this flight (its own clock on a split Day 1). */
-const closeFor = (t: Pick<Tournament, "options" | "day">, flight: number) =>
-  (splitFlights(t) ? flightLateReg(t.options, flight) : t.options.lateRegistration)?.closeMs ?? 0;
+/**
+ * Lanes: the separate fields a split day is played in, each on its own clock.
+ * On a split Day 1 a lane is a flight; on a split Day 2 (`day2Groups`) it is a
+ * group of flights, and each table's `flight` holds its lane. Players and
+ * arrivals keep their Day 1 flight: `laneOf` turns it into their lane.
+ */
+export const splitDay2 = (t: Pick<Tournament, "options" | "day">) => t.day === 2 && !!t.options.day2Groups && (t.options.flights ?? 1) > 1 && !t.options.bracket;
 
-/** A flight's clock: its tables' furthest (each flight runs on its own clock on a split Day 1). */
+/** How many lanes today is split into (1 when it isn't split). */
+export const laneCount = (t: Pick<Tournament, "options" | "day">) =>
+  splitDay2(t) ? Math.max(...t.options.day2Groups!) + 1 : splitFlights(t) ? (t.options.flights ?? 1) : 1;
+
+/** The lane a Day 1 flight plays in today. */
+export const laneOf = (t: Pick<Tournament, "options" | "day">, flight: number) => (splitDay2(t) ? (t.options.day2Groups![flight] ?? 0) : flight);
+
+/** The flights of a lane, as letters: "A" on Day 1, "ABC" for the Main Event's Day 2ABC. */
+export function laneName(t: Pick<Tournament, "options" | "day">, lane: number): string {
+  if (!splitDay2(t)) return flightLetter(lane);
+  return t.options.day2Groups!.flatMap((g, f) => (g === lane ? [flightLetter(f)] : [])).join("");
+}
+
+/** A lane's level clock: its flight's own on a split Day 1, the event's on Day 2. */
+export const laneLevels = (t: Pick<Tournament, "options" | "day">, lane: number): Levelled => (splitDay2(t) ? t.options : flightLevels(t.options, lane));
+
+/** A lane's late registration (its flight's own on a split Day 1). */
+export const laneLateReg = (t: Pick<Tournament, "options" | "day">, lane: number) => (splitDay2(t) ? t.options.lateRegistration : flightLateReg(t.options, lane));
+
+/** When late registration closes in this lane (its own clock on a split day). */
+const closeFor = (t: Pick<Tournament, "options" | "day">, lane: number) =>
+  (splitFlights(t) ? laneLateReg(t, lane) : t.options.lateRegistration)?.closeMs ?? 0;
+
+/** A lane's clock: its tables' furthest (each lane runs on its own clock on a split day). */
 export function flightClock(t: Tournament, flight: number): number {
   if (!splitFlights(t)) return tournamentClock(t);
   let c = 0;
@@ -337,16 +375,17 @@ export function flightClock(t: Tournament, flight: number): number {
  * flights share one clock.
  */
 export function sameMoment(t: Tournament, flight: number, clockMs: number): number | number[] {
-  const off = t.options.flightOffsetMs;
+  const off = splitDay2(t) ? t.options.day2OffsetMs : t.options.flightOffsetMs;
   if (!splitFlights(t) || !off) return clockMs;
-  return Array.from({ length: t.options.flights ?? 1 }, (_, f) => Math.max(0, clockMs + (off[flight] ?? 0) - (off[f] ?? 0)));
+  // Day 1 clocks all start at 0; on Day 2 every lane starts where Day 1 ended, so the same offsets apply.
+  return Array.from({ length: laneCount(t) }, (_, f) => Math.max(t.day === 1 ? 0 : t.dayStartMs, clockMs + (off[flight] ?? 0) - (off[f] ?? 0)));
 }
 
 /** The level clock a table runs on: its flight's on a split Day 1, else the event's. */
 const levelClockOf = (t: Pick<Tournament, "options" | "day" | "bracket">, table: Pick<TableState, "flight" | "match">): Levelled => {
   const match = table.match !== undefined ? t.bracket?.matches[table.match] : undefined;
   if (match) return matchClock(t.options, match);
-  return splitFlights(t) ? flightLevels(t.options, table.flight) : t.options;
+  return splitFlights(t) ? laneLevels(t, table.flight) : t.options;
 };
 
 const matchClocks = new WeakMap<BracketMatch, Levelled>();
@@ -363,8 +402,8 @@ function matchClock(o: TournamentOptions, match: BracketMatch): Levelled {
 /** A table's level clock (its match's in a bracket, its flight's on a split Day 1, else the event's). */
 export const tableLevels = (t: Tournament, tableId: number): Levelled => levelClockOf(t, t.tables[tableId]!);
 
-/** Day 1 is still split into flights. */
-export const splitFlights = (t: Pick<Tournament, "options" | "day">) => (t.options.flights ?? 1) > 1 && t.day === 1 && !t.options.bracket;
+/** Today is split into lanes: Day 1 into flights, or Day 2 into groups of flights (`day2Groups`). */
+export const splitFlights = (t: Pick<Tournament, "options" | "day">): boolean => ((t.options.flights ?? 1) > 1 && t.day === 1 && !t.options.bracket) || splitDay2(t);
 
 /** One round of a heads-up bracket, from `heads_up.csv`. */
 export interface BracketRound {
@@ -767,7 +806,7 @@ export function dayEndFor(t: Pick<Tournament, "options" | "day" | "dayStartMs">,
   if (!splitFlights(t)) return dayEndMs(t);
   const levels = todaysPlan(t)?.levels;
   if (levels === undefined) return Infinity;
-  const lc = flightLevels(t.options, table.flight);
+  const lc = laneLevels(t, table.flight);
   return levelStartMs(lc, levelNumberAt(lc, t.dayStartMs) + levels);
 }
 
@@ -884,7 +923,7 @@ function reEntryLeft(t: Tournament, player: number, table: number | null): numbe
   if (!re || !t.registrationOpen) return undefined;
   if (entriesOf(t, t.players[player]!.person) - 1 >= re.maxReEntries) return undefined;
   const now = table === null ? tournamentClock(t) : t.tables[table]!.clockMs;
-  const left = closeFor(t, t.players[player]!.flight) - now;
+  const left = closeFor(t, laneOf(t, t.players[player]!.flight)) - now;
   return left > 0 ? left : undefined;
 }
 
@@ -946,7 +985,7 @@ const groupOf = (t: Tournament, table: TableState) => (splitFlights(t) ? table.f
 /** The open tables of a group (-1: all). */
 const groupTables = (t: Tournament, group: number) => (group < 0 ? activeTables(t) : activeTables(t).filter((x) => x.flight === group));
 /** The groups tables are balanced and broken within: each flight on a split Day 1, else the whole field. */
-const groups = (t: Tournament) => (splitFlights(t) ? Array.from({ length: t.options.flights ?? 1 }, (_, f) => f) : [-1]);
+const groups = (t: Tournament) => (splitFlights(t) ? Array.from({ length: laneCount(t) }, (_, f) => f) : [-1]);
 
 /** True when a group's players fit on one table fewer and a table must break. */
 function needsBreak(t: Tournament, group = -1): boolean {
@@ -1181,7 +1220,7 @@ function settleTable(t: Tournament, table: TableState): Tournament {
     const rng = createRng((t.options.seed ^ (b.player * 0x9e3779b1) ^ 0x51ed27) >>> 0);
     if (rng() >= reEntryChanceOf({ ...t, players, arrivals }, who.person, clockMs)) continue;
     // WSOP: you must be registered (or in line at the cage) when late registration closes; no exceptions after it.
-    const close = closeFor(t, who.flight);
+    const close = closeFor(t, laneOf(t, who.flight));
     if (clockMs >= close) continue;
     const atMs = Math.min(close, Math.round(clockMs + re.delayMs[0] + rng() * (re.delayMs[1] - re.delayMs[0])));
     arrivals = withArrival(arrivals, { person: who.person, entry: entriesOf({ players, arrivals }, who.person) + 1, flight: who.flight, atMs });
@@ -1269,7 +1308,7 @@ export function organise(t: Tournament): Tournament {
   const now = tournamentClock(next);
   // On a split Day 1 an entrant waits for their own flight's clock (one past the day's end comes on the next day).
   const split = splitFlights(next);
-  if (playersLeft(next) >= 2 && next.arrivals.every((a) => a.atMs > (split ? flightClock(next, a.flight) : now))) {
+  if (playersLeft(next) >= 2 && next.arrivals.every((a) => a.atMs > (split ? flightClock(next, laneOf(next, a.flight)) : now))) {
     const end = dayEndMs(next);
     const allIdle = tables().every(idle) && next.pendingBusts.length === 0;
     const byLevels = end < Infinity && tables().every((x) => x.clockMs >= dayEndFor(next, x) || occupied(x) < 2);
@@ -1325,7 +1364,8 @@ export function organise(t: Tournament): Tournament {
   }
 
   // Into the money: the bubble has burst once every unpaid place is taken.
-  if (!next.registrationOpen && !splitFlights(next) && next.bustOrder.length >= next.players.length - paid && !next.events.some((e) => e.type === "money")) {
+  // The money can come on a split Day 2 (Monster Stack pays from its Day 2s), never on a split Day 1.
+  if (!next.registrationOpen && (!splitFlights(next) || splitDay2(next)) && next.bustOrder.length >= next.players.length - paid && !next.events.some((e) => e.type === "money")) {
     next = { ...next, events: [...next.events, { type: "money", clockMs: clock() }] };
   }
   return next;
@@ -1355,16 +1395,16 @@ function registration(t: Tournament): Tournament {
   const split = splitFlights(t);
   // A flight where nobody can play (everyone else in it has busted, the next entrant not here yet): its clock runs on to them.
   if (split) {
-    for (let fl = 0; fl < (t.options.flights ?? 1); fl++) {
+    for (let fl = 0; fl < laneCount(t); fl++) {
       const mine = activeTables(next).filter((x) => x.flight === fl);
       if (mine.length === 0 || !mine.every(idle) || !mine.every((x) => occupied(x) < 2)) continue;
-      const nextIn = next.arrivals.find((x) => x.flight === fl);
+      const nextIn = next.arrivals.find((x) => laneOf(next, x.flight) === fl);
       const to = nextIn?.atMs ?? closeFor(next, fl);
       const at = Math.max(...mine.map((x) => x.clockMs));
       if (to > at) next = { ...next, tables: next.tables.map((x) => (x.broken || x.flight !== fl ? x : { ...x, clockMs: Math.max(x.clockMs, to) })) };
     }
   }
-  const flightNow = split ? Array.from({ length: t.options.flights ?? 1 }, (_, f) => flightClock(next, f)) : null;
+  const flightNow = split ? Array.from({ length: laneCount(t) }, (_, f) => flightClock(next, f)) : null;
   const due: Arrival[] = [];
   const waiting: Arrival[] = [];
   for (const arrival of t.arrivals) {
@@ -1373,7 +1413,7 @@ function registration(t: Tournament): Tournament {
       waiting.push(arrival);
       continue;
     }
-    if (flightNow && arrival.atMs > flightNow[arrival.flight]!) {
+    if (flightNow && arrival.atMs > flightNow[laneOf(t, arrival.flight)]!) {
       waiting.push(arrival);
       continue;
     }
@@ -1382,7 +1422,7 @@ function registration(t: Tournament): Tournament {
   for (const arrival of due) {
     const id = next.players.length;
     const rng = createRng((t.options.seed ^ (arrival.person * 2246822519) ^ (arrival.entry * 40503)) >>> 0);
-    const flight = splitFlights(next) ? arrival.flight : -1;
+    const flight = splitFlights(next) ? laneOf(next, arrival.flight) : -1;
     const open = groupTables(next, flight).filter((x) => x.chairs.some((c) => c === null));
     let tables = next.tables;
     const events: TourEvent[] = [];
@@ -1390,10 +1430,11 @@ function registration(t: Tournament): Tournament {
     if (open.length > 0) {
       target = [...open].sort((a, b) => occupied(a) - occupied(b) || a.id - b.id)[0]!;
     } else {
-      // Every table is full: a new one opens on the tournament clock; balancing fills it.
-      target = { ...emptyTable(tables.length, t.options.seatsPerTable, Math.max(0, flight)), clockMs: now };
+      // Every table is full: a new one opens on the clock (its lane's own on a split day, not one further on); balancing fills it.
+      const at = flight >= 0 && flightNow ? flightNow[flight]! : now;
+      target = { ...emptyTable(tables.length, t.options.seatsPerTable, Math.max(0, flight)), clockMs: at };
       tables = [...tables, target];
-      events.push({ type: "newTable", table: target.id, clockMs: now });
+      events.push({ type: "newTable", table: target.id, clockMs: at });
     }
     const chair = arrivalChair(target, rng);
     const player: TourPlayer = {
@@ -1495,7 +1536,7 @@ export const pendingEntryMs = (t: Pick<Tournament, "arrivals">, person: number) 
 export const canReEnter = (t: Tournament, person: number, flight?: number) => {
   if (!mayReEnter(t, person)) return false;
   if (t.bracket) return flight === undefined || flight === t.players[latestEntry(t, person)]!.flight + 1;
-  const f = flight ?? t.players[latestEntry(t, person)]?.flight ?? 0;
+  const f = laneOf(t, flight ?? t.players[latestEntry(t, person)]?.flight ?? 0);
   return flightClock(t, f) < closeFor(t, f);
 };
 
@@ -1517,7 +1558,8 @@ export function reEnter(t: Tournament, person: number, atMs?: number, flight?: n
   if (!canReEnter(t, person, flight)) throw new Error("Can't re-enter now");
   if (t.bracket) return enterBracket(t, person, entriesOf(t, person) + 1, t.players[latestEntry(t, person)]!.flight + 1);
   flight ??= t.players[latestEntry(t, person)]!.flight;
-  atMs = Math.max(flightClock(t, flight), Math.min(atMs ?? flightClock(t, flight), closeFor(t, flight) - 1));
+  const lane = laneOf(t, flight);
+  atMs = Math.max(flightClock(t, lane), Math.min(atMs ?? flightClock(t, lane), closeFor(t, lane) - 1));
   return organise({ ...t, arrivals: withArrival(t.arrivals, { person, entry: entriesOf(t, person) + 1, flight, atMs }) });
 }
 
@@ -1529,13 +1571,14 @@ export function reEnter(t: Tournament, person: number, atMs?: number, flight?: n
 export function registerLate(t: Tournament, person: number, atMs?: number, flight = 0): Tournament {
   if (!canRegister(t, person, flight)) throw new Error("Can't register now");
   if (t.bracket) return enterBracket(t, person, 1, flight);
-  atMs = Math.max(flightClock(t, flight), Math.min(atMs ?? flightClock(t, flight), closeFor(t, flight) - 1));
+  const lane = laneOf(t, flight);
+  atMs = Math.max(flightClock(t, lane), Math.min(atMs ?? flightClock(t, lane), closeFor(t, lane) - 1));
   return organise({ ...t, arrivals: withArrival(t.arrivals, { person, entry: 1, flight, atMs }) });
 }
 
 /** Whether someone with no entry yet may register now. */
 export const canRegister = (t: Tournament, person: number, flight = 0) =>
-  t.bracket ? entriesOf(t, person) === 0 && bracketOpen(t, flight) : t.registrationOpen && t.options.lateRegistration !== undefined && flightClock(t, flight) < closeFor(t, flight) && entriesOf(t, person) === 0;
+  t.bracket ? entriesOf(t, person) === 0 && bracketOpen(t, flight) : t.registrationOpen && t.options.lateRegistration !== undefined && flightClock(t, laneOf(t, flight)) < closeFor(t, laneOf(t, flight)) && entriesOf(t, person) === 0;
 
 /** The empty chair at a table where a newcomer posts the big blind soonest. */
 function arrivalChair(table: TableState, rng: () => number): number {
@@ -1577,7 +1620,10 @@ function movePlayer(t: Tournament, fromId: number, toId: number): Tournament {
 function newDay(t: Tournament, endMs = 0): Tournament {
   const live = activeTables(t);
   const clockMs = Math.max(endMs, ...live.map((x) => x.clockMs));
-  if (live.length === 1) {
+  // Tomorrow is a split Day 2: each group of flights is bagged and redrawn among itself.
+  const tomorrow = { options: t.options, day: t.day + 1 };
+  const lanes = splitDay2(tomorrow) ? laneCount(tomorrow) : 1;
+  if (live.length === 1 && lanes === 1) {
     const only = live[0]!;
     return {
       ...t,
@@ -1590,24 +1636,35 @@ function newDay(t: Tournament, endMs = 0): Tournament {
   const rng = createRng((t.options.seed ^ (t.day * 0x2545f491)) >>> 0);
   const everyone = shuffled(live.flatMap((x) => x.chairs.filter((c): c is number => c !== null)), rng);
   const seats = t.options.seatsPerTable;
-  const count = Math.max(1, Math.ceil(everyone.length / seats));
-  const keep = [...live].sort((a, b) => a.id - b.id).slice(0, count);
-  const newChairs = new Map<number, (number | null)[]>();
-  keep.forEach((table, k) => {
-    const mine = everyone.filter((_, i) => i % count === k);
-    const chairs = new Array<number | null>(seats).fill(null);
-    shuffled(Array.from({ length: seats }, (_, c) => c), rng)
-      .slice(0, mine.length)
-      .forEach((chair, i) => (chairs[chair] = mine[i]!));
-    newChairs.set(table.id, chairs);
-  });
-  const tables = t.tables.map((x) => {
+  const spare = [...live].sort((a, b) => a.id - b.id);
+  const newChairs = new Map<number, { chairs: (number | null)[]; lane: number }>();
+  const opened: TableState[] = [];
+  let count = 0;
+  for (let lane = 0; lane < lanes; lane++) {
+    const mine = lanes === 1 ? everyone : everyone.filter((id) => laneOf(tomorrow, t.players[id]!.flight) === lane);
+    if (mine.length === 0) continue;
+    const n = Math.max(1, Math.ceil(mine.length / seats));
+    count += n;
+    for (let k = 0; k < n; k++) {
+      const theirs = mine.filter((_, i) => i % n === k);
+      const chairs = new Array<number | null>(seats).fill(null);
+      shuffled(Array.from({ length: seats }, (_, c) => c), rng)
+        .slice(0, theirs.length)
+        .forEach((chair, i) => (chairs[chair] = theirs[i]!));
+      // Reuse a table still open; a group that needs one more than is left opens a new one.
+      let table = spare.shift();
+      if (!table) opened.push((table = { ...emptyTable(t.tables.length + opened.length, seats, lane), clockMs }));
+      newChairs.set(table.id, { chairs, lane });
+    }
+  }
+  const tables = [...t.tables, ...opened].map((x) => {
     if (x.broken) return x;
-    const chairs = newChairs.get(x.id);
+    const next = newChairs.get(x.id);
     // The last hand stays as it was (its result still on show); the new seats apply from the next deal.
-    if (chairs) return { ...x, flight: 0, chairs, buttonChair: -1, smallBlindChair: -1, bigBlindChair: -1, clockMs, handForHandHands: 0 };
+    if (next) return { ...x, flight: next.lane, chairs: next.chairs, buttonChair: -1, smallBlindChair: -1, bigBlindChair: -1, clockMs, handForHandHands: 0 };
     return { ...x, chairs: x.chairs.map(() => null), broken: true, handForHandHands: 0 };
   });
+  const keep = tables.filter((x) => !x.broken && newChairs.has(x.id));
   return {
     ...t,
     tables,
