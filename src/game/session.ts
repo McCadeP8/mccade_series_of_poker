@@ -87,6 +87,8 @@ export interface SessionOptions {
   readonly buyIn?: number;
   /** The human player's name; "You" if missing. */
   readonly heroName?: string;
+  /** Limit Hold'em: fixed bets and raises (see `HandSetup.limit`). No-Limit if missing. */
+  readonly limit?: boolean;
 }
 
 export interface Session {
@@ -352,6 +354,7 @@ export function dealNextHand(session: Session): Session {
     bigBlind: blinds.bigBlind,
     ante: blinds.ante,
     anteType: "bigBlind",
+    ...(options.limit ? { limit: true } : {}),
     seed: (options.seed + session.handNumber * 7919) >>> 0,
   });
 

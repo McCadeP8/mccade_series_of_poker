@@ -1,5 +1,5 @@
 /**
- * No-Limit betting for one hand: blinds, antes, whose turn it is, which actions
+ * No-Limit and Limit betting for one hand: blinds, antes, whose turn it is, which actions
  * are legal, and when each betting round ends.
  *
  * This module only moves chips. It knows nothing about cards, and it does not
@@ -46,7 +46,17 @@ export interface HandSetup {
    * seat after the button. Ignored heads-up. `smallBlindSeat` is then -1.
    */
   readonly deadSmallBlind?: boolean;
+  /**
+   * Fixed-limit betting (Limit Hold'em): every bet and raise is one fixed size,
+   * the small bet (the big blind) before the flop and on the flop, the big bet
+   * (two big blinds) on the turn and river, with at most a bet and three raises a
+   * street unless only two players are left in the hand.
+   */
+  readonly limit?: boolean;
 }
+
+/** A bet and three raises a street (the big blind counts as the bet before the flop). */
+export const LIMIT_CAP = 4;
 
 export interface PlayerState {
   readonly seat: number;
@@ -100,6 +110,21 @@ export interface BettingState {
   /** A big blind ante: chips in the pot that belong to no player's contribution. */
   readonly deadMoney: number;
   readonly log: readonly ActionRecord[];
+  /** Fixed-limit betting (see `HandSetup.limit`). */
+  readonly limit?: boolean;
+  /** Limit: bets and raises so far this street, the big blind counting before the flop. */
+  readonly bets?: number;
+  /**
+   * Limit: the street's bet as of the last full bet or raise. An all-in for half a
+   * bet or more counts as full (the next raise goes a full bet over it); a smaller
+   * one doesn't, and the next raise completes it (this plus one bet).
+   */
+  readonly limitBase?: number;
+}
+
+/** Limit: the one bet size on this street. */
+export function limitBetSize(state: Pick<BettingState, "street" | "bigBlind">): number {
+  return state.street === "turn" || state.street === "river" ? state.bigBlind * 2 : state.bigBlind;
 }
 
 export interface LegalActions {
@@ -184,6 +209,10 @@ function settle(state: Draft, fromSeat: number): void {
     state.street = STREETS[streetIndex + 1]!;
     state.currentBet = 0;
     state.minRaise = state.bigBlind;
+    if (state.limit) {
+      state.bets = 0;
+      state.limitBase = 0;
+    }
     for (const player of state.players) {
       player.committed = 0;
       player.actedAtBet = null;
@@ -239,6 +268,7 @@ export function startHand(setup: HandSetup): BettingState {
     toAct: null,
     deadMoney: 0,
     log: [],
+    ...(setup.limit ? { limit: true, bets: 1, limitBase: bigBlind } : {}),
   };
 
   const bigBlindPlayer = state.players[bigBlindSeat]!;
@@ -273,13 +303,29 @@ export function legalActions(state: BettingState): LegalActions | null {
   const owed = Math.max(0, state.currentBet - player.committed);
   const callAmount = Math.min(owed, player.stack);
   const maxRaiseTo = player.committed + player.stack;
+  const someoneToRaise = state.players.some((p) => p !== player && canAct(p));
+
+  if (state.limit) {
+    const base = state.limitBase ?? 0;
+    const reopened = player.actedAtBet === null || base > player.actedAtBet;
+    const capped = (state.bets ?? 0) >= LIMIT_CAP && state.players.filter((p) => !p.folded).length > 2;
+    const to = Math.min(base + limitBetSize(state), maxRaiseTo);
+    return {
+      seat: player.seat,
+      canFold: true,
+      canCheck: owed === 0,
+      callAmount,
+      canRaise: reopened && !capped && player.stack > owed && someoneToRaise,
+      minRaiseTo: to,
+      maxRaiseTo: to,
+    };
+  }
 
   // A player who has already acted may raise again only if the bet has since
   // gone up by at least a full raise. A short all-in does not reopen the betting.
   const reopened =
     player.actedAtBet === null || state.currentBet - player.actedAtBet >= state.minRaise;
   const hasChipsBeyondCall = player.stack > owed;
-  const someoneToRaise = state.players.some((p) => p !== player && canAct(p));
   const canRaise = reopened && hasChipsBeyondCall && someoneToRaise;
 
   return {
@@ -335,6 +381,15 @@ export function applyAction(state: BettingState, action: Action): BettingState {
       type = next.currentBet === 0 ? "bet" : "raise";
       const raiseSize = to - next.currentBet;
       amount = pay(player, to - player.committed);
+      if (next.limit) {
+        // Half a bet or more is a full bet (it counts toward the cap and reopens the betting).
+        if (to - next.limitBase! >= limitBetSize(next) / 2) {
+          next.limitBase = to;
+          next.bets = next.bets! + 1;
+        }
+        next.currentBet = Math.max(next.currentBet, to);
+        break;
+      }
       // An all-in for less than a full raise leaves the minimum raise unchanged.
       if (raiseSize >= next.minRaise) next.minRaise = raiseSize;
       next.currentBet = to;

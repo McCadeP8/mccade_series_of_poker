@@ -76,7 +76,20 @@ export function deleteWorld(careerKey: string): void {
 }
 
 /** Events the world plays: playable, with a date. */
-export const worldEvents = (events: readonly EventDef[]) => events.filter((e) => e.levels.length > 0 && (e.game === "NLH" || (e.game === "NLH HU" && !!e.rounds)));
+export const worldEvents = (events: readonly EventDef[]) => events.filter((e) => e.levels.length > 0 && (e.game === "NLH" || e.game === "LHE" || (e.game === "NLH HU" && !!e.rounds)));
+
+/**
+ * A saved series from before an event became playable (Limit Hold'em, say): the
+ * new events join it, fields drawn as in `newWorld` (players already drawn
+ * into the series' events at the same time are still free to play them).
+ */
+export function withNewEvents(w: World, events: readonly EventDef[], pool: readonly Player[], careerSeed: number, seedOf: (n: number) => number): World {
+  const missing = worldEvents(events).filter((e) => !w.events[e.number]);
+  if (!missing.length) return w;
+  const fields = { ...w.fields, ...Object.fromEntries(planFields(missing, pool, w.season, careerSeed)) };
+  const evs = { ...w.events, ...Object.fromEntries(missing.map((e) => [e.number, { number: e.number, seed: seedOf(e.number) }])) };
+  return { ...w, fields, events: evs };
+}
 
 /** A new series year: fields drawn, every event waiting for its start, the clock an hour before the first. */
 export function newWorld(events: readonly EventDef[], pool: readonly Player[], season: number, careerSeed: number, seedOf: (n: number) => number): World {

@@ -108,7 +108,7 @@ export interface Library {
 }
 
 /** Games the engine can play today. */
-export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU"]);
+export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU", "LHE"]);
 
 /** CSV rows as objects by header (quoted fields, commas inside quotes, CRLF or LF). */
 export function parseCsv(text: string): Record<string, string>[] {
@@ -347,6 +347,7 @@ export function eventOptions(e: EventDef): Omit<TournamentOptions, "seed" | "nam
     historyPerTable: e.expectedEntries > 200 ? 3 : undefined,
     fieldToughness: toughnessForBuyIn(e.buyIn),
     ...(e.bounty ? { bounty: e.bounty } : {}),
+    ...(e.game === "LHE" ? { limit: true } : {}),
     ...(e.flightLevelMinutes?.some((m) => m) ? { flightLevelMs: e.flightLevelMinutes.map((m) => (m ? m * 60_000 : null)) } : {}),
     ...(e.flightStarts ? { flightOffsetMs: flightOffsets(e.flightStarts) } : {}),
     ...(e.day2Groups ? { day2Groups: day2GroupOf(e.day2Groups, e.flights), day2OffsetMs: flightOffsets(e.day2Groups) } : {}),

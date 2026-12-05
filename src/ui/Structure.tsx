@@ -28,6 +28,7 @@ export function Structure({
   winners,
   dayEnds = [],
   note,
+  limit = false,
   blinds,
   units,
   ordinal,
@@ -53,6 +54,8 @@ export function Structure({
   dayEnds?: readonly { day: number; afterLevel?: number; players?: number; done: boolean }[];
   /** A line under the heading (a heads-up match: its day, round and section). */
   note?: string;
+  /** Limit Hold'em: the bet sizes (small bet / big bet) in place of the ante. */
+  limit?: boolean;
   /** Formats a blind or ante amount. */
   blinds: (amount: number, bigBlind: number) => string;
   units: (n: number) => string;
@@ -118,7 +121,7 @@ export function Structure({
             )}
             <table className="lb-table">
               <thead>
-                <tr><th>Level</th><th className="lb-num">Small blind</th><th className="lb-num">Big blind</th><th className="lb-num">Ante</th><th className="lb-num">{levelMinutes ? "Length" : "Hands"}</th></tr>
+                <tr><th>Level</th><th className="lb-num">Small blind</th><th className="lb-num">Big blind</th><th className="lb-num">{limit ? "Limits" : "Ante"}</th><th className="lb-num">{levelMinutes ? "Length" : "Hands"}</th></tr>
               </thead>
               <tbody>
                 {levels.map((level, i) => {
@@ -133,7 +136,7 @@ export function Structure({
                       </td>
                       <td className="lb-num">{blinds(level.smallBlind, level.bigBlind)}</td>
                       <td className="lb-num">{blinds(level.bigBlind, level.bigBlind)}</td>
-                      <td className="lb-num">{blinds(level.ante, level.bigBlind)}</td>
+                      <td className="lb-num">{limit ? `${blinds(level.bigBlind, level.bigBlind)} / ${blinds(level.bigBlind * 2, level.bigBlind)}` : blinds(level.ante, level.bigBlind)}</td>
                       <td className="lb-num lb-muted">
                         {i === current && timeLeft ? `${timeLeft} left` : last ? "Until the end" : levelMinutes ? `${(levels[i]!.ms ?? levelMinutes * 60_000) / 60_000} min` : handsPerLevel}
                       </td>

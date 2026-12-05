@@ -127,6 +127,8 @@ export interface TournamentOptions {
   readonly flights?: number;
   /** Bounties (dollars, on top of the prize pool): knockout or mystery. See `bounty.ts`. */
   readonly bounty?: BountyRules;
+  /** Limit Hold'em: fixed bets and raises (see `HandSetup.limit`). No-Limit if missing. */
+  readonly limit?: boolean;
   /**
    * Each flight's Day 1 level length (ms), where it differs from the structure's
    * (the WSOP's late-night flight F of the Mini Mystery Millions plays 20-minute
@@ -1068,6 +1070,7 @@ export function dealAt(t: Tournament, tableId: number): Tournament {
     ante: blinds.ante,
     anteType: "bigBlind",
     deadSmallBlind: deadSmall,
+    ...(o.limit ? { limit: true } : {}),
     seed: (o.seed + handNumber * 7919) >>> 0,
   });
   const dealt: TableState = {
@@ -1859,6 +1862,7 @@ export function tableView(t: Tournament, tableId: number, opponentNames: readonl
     payouts: t.payouts,
     buyIn: o.buyIn,
     heroName: t.players[o.heroId ?? 0]?.name,
+    ...(o.limit ? { limit: true } : {}),
   };
   // While a hand is on the table it is shown as it was dealt: players who have since
   // moved or busted stay in their chairs, and newcomers wait for the next deal.

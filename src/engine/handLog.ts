@@ -37,7 +37,8 @@ export interface HandRow {
   handNumber: number;
   /** Blind level, counting from 1. */
   level: number;
-  variant: "NLHE";
+  /** No-Limit or Limit Hold'em. */
+  variant: "NLHE" | "LHE";
   seed: number;
   playerCount: number;
   buttonSeat: number;
@@ -279,7 +280,7 @@ export function buildHandLog(hand: Hand, result: HandResult, meta: HandLogMeta):
     gameId: meta.gameId ?? "",
     handNumber: meta.handNumber ?? 1,
     level: meta.level ?? 1,
-    variant: "NLHE",
+    variant: config.limit ? "LHE" : "NLHE",
     seed: config.seed,
     playerCount: seatCount,
     buttonSeat: config.button,
@@ -316,6 +317,7 @@ export function configFromLog(log: HandLog): HandConfig {
     anteType: hand.anteType,
     anteFirst: hand.anteFirst,
     deadSmallBlind: hand.deadSmallBlind,
+    ...(hand.variant === "LHE" ? { limit: true } : {}),
     seed: hand.seed,
   };
 }

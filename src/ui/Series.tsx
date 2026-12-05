@@ -20,7 +20,7 @@ import { cantAfford, finishEvent, isBusto, pendingEvent, pendingOf, resultKey, t
 import { gridOf, type HandRow } from "../career/handRows";
 import { saveEventHands } from "../career/handStore";
 import { clockAt, fieldInit, HERO, liveSummary, seriesTimeOf, startEvent, timesOf, type FinalSummary, type LiveSummary } from "../series/world";
-import { loadWorld, newWorld, seriesOver, worldEvents, type World, type WorldEvent } from "../series/store";
+import { loadWorld, newWorld, seriesOver, withNewEvents, worldEvents, type World, type WorldEvent } from "../series/store";
 import { anyBehind, catchUpNow, currentWorld, flushWorld, kick, openWorld, patchEvent, patchWorld, setHeroClock, startCatcher, subscribeCatcher, subscribeWorld, type CatcherStatus } from "../series/catcher";
 import { clockParts, type EventTimes } from "../series/timetable";
 import type { BotStats } from "../bots/skillStats";
@@ -115,7 +115,8 @@ export function SeriesScreen({
     else
       void loadWorld(careerKey).then((w) => {
         if (!live) return;
-        const fresh = !w || w.season !== season ? newWorld(events, pool, season, careerSeed, (n) => eventSeedFor(careerSeed, season, n)) : w;
+        const seedOf = (n: number) => eventSeedFor(careerSeed, season, n);
+        const fresh = !w || w.season !== season ? newWorld(events, pool, season, careerSeed, seedOf) : withNewEvents(w, events, pool, careerSeed, seedOf);
         begin(fresh);
         if (fresh !== w) void flushWorld();
       });

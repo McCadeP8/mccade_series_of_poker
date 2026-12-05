@@ -556,8 +556,10 @@ function actionText(record: ActionRecord): string {
 }
 
 
-function ActionBar({ legal, pot, currentBet, bigBlind, onAction }: {
+function ActionBar({ legal, pot, currentBet, bigBlind, allInTo, onAction }: {
   legal: LegalActions;
+  /** Your all-in total for the street (in Limit the one raise size is usually less). */
+  allInTo: number;
   pot: number;
   /** The highest bet on this street, which a raise goes on top of. */
   currentBet: number;
@@ -597,7 +599,7 @@ function ActionBar({ legal, pot, currentBet, bigBlind, onAction }: {
         )}
         {legal.canRaise && (
           <button className="btn btn-raise" disabled={!valid} onClick={() => onAction({ type: "raise", to: amount })}>
-            {amount === legal.maxRaiseTo ? `All-in ${chips(amount)}` : `${verb} ${chips(amount)}`}
+            {amount >= allInTo ? `All-in ${chips(amount)}` : `${verb} ${chips(amount)}`}
           </button>
         )}
       </div>
@@ -608,7 +610,7 @@ function ActionBar({ legal, pot, currentBet, bigBlind, onAction }: {
             {POT_PRESETS.map(([label, fraction]) => (
               <button key={label} onClick={() => setAmount(potRaise(fraction))}>{label}</button>
             ))}
-            <button onClick={() => setAmount(legal.maxRaiseTo)}>All-in</button>
+            <button onClick={() => setAmount(legal.maxRaiseTo)}>{legal.maxRaiseTo >= allInTo ? "All-in" : "Max"}</button>
           </div>
           <input
             type="range"
@@ -1905,7 +1907,7 @@ function Game({
         <div className="tournament-info">
           <span className="info-main">
             {dayLabel}Level {session.levelIndex + 1} ·{" "}
-            {`Blinds ${plain(blinds.smallBlind)}/${plain(blinds.bigBlind)} · Ante ${plain(blinds.ante)}`}
+            {`Blinds ${plain(blinds.smallBlind)}/${plain(blinds.bigBlind)} · ${options.limit ? `Limits ${plain(blinds.bigBlind)}/${plain(blinds.bigBlind * 2)}` : `Ante ${plain(blinds.ante)}`}`}
             {blindsJustRose && <span className="blinds-up">Blinds up</span>}
           </span>
           <span>
@@ -2013,7 +2015,7 @@ function Game({
               {levelLeft === null ? "Final" : levelLeft > 0 ? formatBank(levelLeft) : "0:00"}
             </div>
             <div className="level-clock-blinds">
-              {`${plain(blinds.smallBlind)} / ${plain(blinds.bigBlind)} · ante ${plain(blinds.ante)}`}
+              {`${plain(blinds.smallBlind)} / ${plain(blinds.bigBlind)} · ${options.limit ? `limits ${plain(blinds.bigBlind)} / ${plain(blinds.bigBlind * 2)}` : `ante ${plain(blinds.ante)}`}`}
             </div>
             {upcoming && (
               <div className="level-clock-next">
@@ -2510,6 +2512,7 @@ function Game({
           projected={tour.registrationOpen && !tour.bracket}
           buyIn={options.buyIn ?? 1}
           dayEnds={tour.bracket ? [] : dayEndsPlan(tour)}
+          limit={!!tour.options.limit}
           note={
             yourMatch
               ? `${bracketStages(tour.options)[yourMatch.stage]!.label} · ${matchLabel(tour, yourMatch)} (round ${yourMatch.round} of ${tour.options.bracket!.rounds.length}) · ${plain(tour.options.bracket!.rounds[yourMatch.round - 1]!.startingStack)} chips each · every match starts again at level 1`
@@ -2696,6 +2699,7 @@ function Game({
             pot={potTotal(betting)}
             currentBet={betting.currentBet}
             bigBlind={blinds.bigBlind}
+            allInTo={betting.players[heroHandSeat]!.committed + betting.players[heroHandSeat]!.stack}
             onAction={(action) => act(session, action)}
           />
         )}
