@@ -131,12 +131,15 @@ export const STATS: { label: string; name: string; full: string; rate: (s: BotSt
 /** A specialist's reputation: known around the circuit, so shown whatever See Skill says. */
 function ExpertBadges({ player }: { player: Player }) {
   const e = expertiseOf(player);
-  if (!e.holdem && !e.omaha && !e.omahaHiLo) return null;
+  if (!e.holdem && !e.omaha && !e.omahaHiLo && !e.stud && !e.studHiLo && !e.razz) return null;
   return (
     <div className="expert-badges">
       {e.holdem && <span className="expert-badge" title="Enters more Hold'em events and plays them sharper than their everyday game">★ Hold'em expert</span>}
       {e.omaha && <span className="expert-badge expert-omaha" title="Pot-Limit Omaha and 5-card PLO: enters more of them and plays them sharper than their everyday game">★ Omaha expert</span>}
       {e.omahaHiLo && <span className="expert-badge expert-hilo" title="Omaha Hi-Lo and Big O: enters more of them and plays them sharper than their everyday game">★ Omaha Hi-Lo expert</span>}
+      {e.stud && <span className="expert-badge expert-stud" title="Seven Card Stud: enters more of it and plays it sharper than their everyday game">★ Stud expert</span>}
+      {e.studHiLo && <span className="expert-badge expert-stud" title="Seven Card Stud Hi-Lo 8 or Better: enters more of it and plays it sharper than their everyday game">★ Stud Hi-Lo expert</span>}
+      {e.razz && <span className="expert-badge expert-razz" title="Razz: enters more of it and plays it sharper than their everyday game">★ Razz expert</span>}
     </div>
   );
 }

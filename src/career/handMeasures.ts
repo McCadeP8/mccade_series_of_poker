@@ -61,7 +61,7 @@ export function equityVsKnown(hole: readonly Card[], others: readonly (readonly 
   return total / trials;
 }
 
-const BOARD_AT = { preflop: 0, flop: 3, turn: 4, river: 5 } as const;
+const BOARD_AT = { preflop: 0, flop: 3, turn: 4, river: 5, third: 0, fourth: 0, fifth: 0, sixth: 0, seventh: 0 } as const;
 /** Close calls (chance within this of the pot odds) are left out: either answer can be right. */
 const CLOSE = 0.08;
 const TRIALS = 120;
@@ -161,6 +161,8 @@ export function measureHands(obs: readonly Observation[]): MeasureCounts {
   for (const { log, seat, pressure } of obs) {
     const me = log.players.find((p) => p.seat === seat);
     if (!me) continue;
+    // Stud hands aren't measured yet: these measures read a Hold'em or Omaha board.
+    if (log.hand.variant === "STUD" || log.hand.variant === "STUD8" || log.hand.variant === "RAZZ") continue;
     const mine = log.actions.filter((a) => a.seat === seat);
     const pre = mine.filter((a) => a.street === "preflop");
     const vpip = pre.some((a) => a.action === "call" || a.action === "raise" || a.action === "bet");

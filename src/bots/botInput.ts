@@ -18,13 +18,14 @@ import { cardToString, type Card } from "../engine/cards";
 import type { Hand } from "../engine/hand";
 import { estimateEquity, findDraws, strengthNow } from "../engine/handStrength";
 import { isHiLo, type GameKind } from "../engine/games";
+import { isStud, upCards } from "../engine/stud";
 import { rankHand } from "../engine/handRank";
 import { createRng } from "../engine/rng";
 
 export const MAX_OPPONENTS = 8;
 const STREETS: readonly Street[] = ["preflop", "flop", "turn", "river"];
 const SUIT_NUM: Record<string, number> = { c: 1, d: 2, h: 3, s: 4 };
-const ACTION_NUM: Record<ActionRecord["type"], number> = { fold: 1, check: 2, call: 3, bet: 4, raise: 5 };
+const ACTION_NUM: Record<ActionRecord["type"], number> = { fold: 1, check: 2, call: 3, bet: 4, raise: 5, bringIn: 3 };
 
 /** The 22 player skills, each 0 to 100. See PLAN.md section 5. */
 export const SKILL_NAMES = [
@@ -82,6 +83,8 @@ export interface BotView {
   readonly startingStacks: readonly number[];
   /** The game (public: everyone knows what they're playing). Hold'em if missing. */
   readonly game?: GameKind;
+  /** Stud: every player's face-up cards, by hand seat (folded players' too: everyone saw them). */
+  readonly upCards?: readonly (readonly Card[])[];
 }
 
 /** The only door from a hand to a bot: copies public state and the seat's own cards. */
@@ -96,6 +99,7 @@ export function botView(hand: Hand, seat: number): BotView {
     ante: (config.ante ?? 0) > 0 && config.anteType !== "none" ? config.ante! : 0,
     startingStacks: config.stacks.slice(),
     game: config.game ?? "holdem",
+    ...(isStud(config.game) ? { upCards: hand.holeCards.map(upCards) } : {}),
   };
 }
 

@@ -109,7 +109,7 @@ export interface Library {
 }
 
 /** Games the engine can play today. */
-export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU", "LHE", "PLO", "PLO8", "O8", "BIG O", "PLO5"]);
+export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU", "LHE", "PLO", "PLO8", "O8", "BIG O", "PLO5", "STUD", "STUD8", "RAZZ"]);
 
 /** How each playable game in the sheet's `game` column is dealt and bet. */
 const GAME_RULES: Record<string, Pick<TournamentOptions, "limit" | "potLimit" | "game">> = {
@@ -119,6 +119,9 @@ const GAME_RULES: Record<string, Pick<TournamentOptions, "limit" | "potLimit" | 
   O8: { game: "omaha8", limit: true },
   "BIG O": { game: "bigO", potLimit: true },
   PLO5: { game: "omaha5", potLimit: true },
+  STUD: { game: "stud", limit: true },
+  STUD8: { game: "stud8", limit: true },
+  RAZZ: { game: "razz", limit: true },
 };
 
 /** The game an event deals (Hold'em for every game not yet playable). */

@@ -334,6 +334,8 @@ body {
 }
 .expert-badge.expert-omaha { color: #08151f; background: linear-gradient(180deg, #8fe3f2, #3fb3cf); }
 .expert-badge.expert-hilo { color: #160a1f; background: linear-gradient(180deg, #d9b3f5, #a070d6); }
+.expert-badge.expert-stud { color: #1f0d06; background: linear-gradient(180deg, #f7c3a1, #d97b4a); }
+.expert-badge.expert-razz { color: #06180c; background: linear-gradient(180deg, #a9ecbc, #4fbf75); }
 .player-card-overall { display: grid; justify-items: center; line-height: 1; }
 .player-card-overall span { font-size: 34px; font-weight: 800; color: var(--accent); }
 .player-card-overall small { font-size: 11px; color: var(--muted); }
@@ -1381,7 +1383,7 @@ body {
 .picker-cell:hover { outline: 1px solid #ffe08a; }
 .hand-history-list { margin-top: 12px; }
 .hand-list { display: grid; gap: 3px; max-height: 320px; overflow-y: auto; }
-.hand-list-row { all: unset; box-sizing: border-box; cursor: pointer; display: grid; grid-template-columns: 70px 80px 1fr 70px 90px; gap: 10px; padding: 6px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.04); font-size: 13px; font-variant-numeric: tabular-nums; }
+.hand-list-row { all: unset; box-sizing: border-box; cursor: pointer; display: grid; grid-template-columns: 70px minmax(80px, max-content) 1fr 70px 90px; gap: 10px; padding: 6px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.04); font-size: 13px; font-variant-numeric: tabular-nums; }
 .hand-list-row:hover { background: rgba(255, 224, 138, 0.1); }
 .hand-list-label { color: #ffe08a; font-weight: 700; }
 .highlight.clickable { cursor: pointer; }
@@ -1562,3 +1564,28 @@ body {
 .seat-cards-four .card .card-suit { font-size: calc(var(--card-w) * 0.4); }
 /* In the grid the back row shows only its top strip: rank and suit side by side there. */
 .hole-grid .card:not(.card-back) { flex-direction: row; gap: calc(var(--card-w) * 0.04); }
+
+/* Stud: two down, four up, one down, in a row. Up cards stand a little higher than down cards,
+   and your own down cards (which only you see) are shaded, so it's plain what the table sees. */
+.seat-cards-stud { padding-top: 8px; }
+.seat-cards-stud > .card + .card { margin-left: calc(var(--card-w) * -0.5); }
+.seat-cards-stud .stud-up { translate: 0 -8px; }
+.seat-cards-stud .stud-down:not(.card-back) { background: linear-gradient(#dfe3ea, #c9ced8); box-shadow: inset 0 0 0 2px rgba(40, 70, 140, 0.45), 0 1px 3px rgba(0, 0, 0, 0.4); }
+.seat-cards-stud.stud-hero > .card + .card { margin-left: calc(var(--card-w) * -0.45); }
+
+/* Career: Stud starting hands, one row per group, with a bar for the result. */
+.stud-starts-table td { white-space: nowrap; }
+.stud-bar { display: inline-block; width: 90px; height: 8px; margin-right: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.06); vertical-align: middle; overflow: hidden; }
+.stud-bar i { display: block; height: 100%; border-radius: 4px; }
+.stud-bar i.up { background: rgba(47, 158, 91, 0.85); }
+.stud-bar i.down { background: rgba(214, 69, 69, 0.85); }
+.career-games { margin: 0 0 10px; }
+.career-games small { opacity: 0.7; margin-left: 4px; }
+
+/* Hand viewer: Stud's down cards, and the betting street by street. */
+.viewer-cards .card-down { box-shadow: inset 0 0 0 2px rgba(40, 70, 140, 0.55); background: linear-gradient(#dfe3ea, #c9ced8); }
+.viewer-actions { display: grid; gap: 2px; max-height: 260px; overflow-y: auto; font-size: 13px; }
+.viewer-street { margin-top: 6px; color: #ffe08a; font-weight: 700; }
+.viewer-street small { color: var(--muted); font-weight: 400; margin-left: 6px; }
+.viewer-action { display: grid; grid-template-columns: 160px 1fr; gap: 10px; padding: 2px 6px; }
+.viewer-action.viewer-hero { background: rgba(255, 224, 138, 0.08); border-radius: 6px; }

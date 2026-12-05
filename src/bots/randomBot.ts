@@ -22,5 +22,6 @@ export function chooseRandomAction(legal: LegalActions, rng: Rng): Action {
 
   // Never fold when checking is free.
   if (legal.canCheck) return { type: "check" };
-  return roll > 0.75 ? { type: "fold" } : { type: "call" };
+  // Stud's bring-in can't fold.
+  return roll > 0.75 && !legal.mustBringIn ? { type: "fold" } : { type: "call" };
 }

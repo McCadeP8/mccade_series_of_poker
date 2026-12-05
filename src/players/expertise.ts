@@ -12,18 +12,25 @@
  * player's Omaha game is their own, not a copy of their Hold'em game. An
  * expert in one kind of Omaha has a strong feel for the other.
  *
+ * Stud has its own three badges: "Stud expert" (Seven Card Stud), "Stud
+ * Hi-Lo expert" and "Razz expert". They go mostly to the mixed-game regulars,
+ * so a player with one often has another. Everyone else has a Stud feel, like
+ * the Omaha feel: reading what's showing and remembering the dead cards come
+ * naturally to some players and never to others.
+ *
  * All of it comes from the player's id, overall and bankroll, so the frozen
  * pool and old saves need nothing new, and the same player is always the same.
  */
 import type { Skills } from "../bots/botInput";
 import { CENTRE, goodPlayTargets } from "../bots/skilledBot";
 import { isHiLo, type GameKind } from "../engine/games";
+import { isStud } from "../engine/stud";
 import type { Player } from "./createPlayer";
 
-export type Specialty = "holdem" | "omaha" | "omahaHiLo";
+export type Specialty = "holdem" | "omaha" | "omahaHiLo" | "stud" | "studHiLo" | "razz";
 
 /** Each specialty's name on the badge. */
-export const SPECIALTY_NAMES: Record<Specialty, string> = { holdem: "Hold'em", omaha: "Omaha", omahaHiLo: "Omaha Hi-Lo" };
+export const SPECIALTY_NAMES: Record<Specialty, string> = { holdem: "Hold'em", omaha: "Omaha", omahaHiLo: "Omaha Hi-Lo", stud: "Stud", studHiLo: "Stud Hi-Lo", razz: "Razz" };
 
 export interface Expertise {
   readonly holdem: boolean;
@@ -33,6 +40,14 @@ export interface Expertise {
   readonly omahaHiLo: boolean;
   /** -1 (lost with four cards) to 1 (takes to Omaha naturally). Experts sit near the top. */
   readonly omahaFeel: number;
+  /** Seven Card Stud. */
+  readonly stud: boolean;
+  /** Seven Card Stud Hi-Lo 8 or Better. */
+  readonly studHiLo: boolean;
+  /** Razz. */
+  readonly razz: boolean;
+  /** -1 to 1, like Omaha feel: how naturally Stud comes. Any Stud badge sits near the top. */
+  readonly studFeel: number;
 }
 
 /** A steady number in [0, 1) from a player's id and a salt. */
@@ -51,12 +66,16 @@ const sigmoid = (x: number) => 1 / (1 + Math.exp(-x));
  * standard deviations above the pool's average (43.8, spread 18.4) and
  * bankroll is how far Bankroll share sits below its average (44.5, spread
  * 19.2; a low share means a deep bankroll). Hi-Lo comes easier to an Omaha
- * expert (`omahaBonus`). See npx tsx src/cli/expertStats.ts for the shares.
+ * expert (`omahaBonus`), and each Stud badge to a player with another Stud
+ * badge (the same bonus). See npx tsx src/cli/expertStats.ts for the shares.
  */
 export const EXPERT_ODDS = {
   holdem: { base: -4.4, skill: 1.55, bankroll: 0.7, omahaBonus: 0 },
   omaha: { base: -4.75, skill: 1.45, bankroll: 0.8, omahaBonus: 0 },
   omahaHiLo: { base: -5.6, skill: 1.4, bankroll: 0.75, omahaBonus: 1.6 },
+  stud: { base: -5.5, skill: 1.5, bankroll: 0.8, omahaBonus: 0 },
+  studHiLo: { base: -5.9, skill: 1.45, bankroll: 0.8, omahaBonus: 2.2 },
+  razz: { base: -6.1, skill: 1.45, bankroll: 0.8, omahaBonus: 2.4 },
 } as const;
 
 export function expertChance(p: Pick<Player, "overall" | "skills">, game: Specialty, omahaExpert = false): number {
@@ -77,14 +96,20 @@ export function expertiseOf(p: Pick<Player, "id" | "overall" | "skills">): Exper
     // Feel: mostly luck of temperament, a little skill; experts in either Omaha are fluent.
     const raw = (hash01(p.id, 3) + hash01(p.id, 4)) - 1 + (p.overall - 43.8) / 18.4 * 0.15;
     const omahaFeel = omaha || omahaHiLo ? 0.85 + 0.15 * hash01(p.id, 5) : Math.max(-1, Math.min(1, raw));
-    e = { holdem, omaha, omahaHiLo, omahaFeel };
+    const stud = hash01(p.id, 7) < expertChance(p, "stud");
+    const studHiLo = hash01(p.id, 8) < expertChance(p, "studHiLo", stud);
+    const razz = hash01(p.id, 9) < expertChance(p, "razz", stud || studHiLo);
+    const studRaw = (hash01(p.id, 10) + hash01(p.id, 11)) - 1 + (p.overall - 43.8) / 18.4 * 0.15;
+    const studFeel = stud || studHiLo || razz ? 0.85 + 0.15 * hash01(p.id, 12) : Math.max(-1, Math.min(1, studRaw));
+    e = { holdem, omaha, omahaHiLo, omahaFeel, stud, studHiLo, razz, studFeel };
     cache.set(p, e);
   }
   return e;
 }
 
 /** Which specialty a game belongs to. */
-export const specialtyOf = (game: GameKind = "holdem"): Specialty => (game === "holdem" ? "holdem" : isHiLo(game) ? "omahaHiLo" : "omaha");
+export const specialtyOf = (game: GameKind = "holdem"): Specialty =>
+  game === "holdem" ? "holdem" : game === "stud" ? "stud" : game === "stud8" ? "studHiLo" : game === "razz" ? "razz" : isHiLo(game) ? "omahaHiLo" : "omaha";
 
 /** Whether the player is an expert in this game. */
 export const isExpertIn = (p: Pick<Player, "id" | "overall" | "skills">, game: GameKind = "holdem") => expertiseOf(p)[specialtyOf(game)];
@@ -95,6 +120,8 @@ const clampSkill = (v: number) => Math.max(1, Math.min(99, Math.round(v)));
 export const EXPERT_BOOST = { accuracy: 14, adaptability: 10, positionAwareness: 8, icmAwareness: 6, tilt: -10 } as const;
 /** How far Omaha feel moves Accuracy in Omaha for everyone else (±). */
 export const OMAHA_FEEL_ACCURACY = 9;
+/** How far Stud feel moves Accuracy in the Stud games for everyone else (±). */
+export const STUD_FEEL_ACCURACY = 10;
 /** How far an expert's style skills move toward sound play in their own game (their leaks shrink). */
 export const EXPERT_LEAK_FIX = 0.4;
 
@@ -115,9 +142,10 @@ function uncentre(name: keyof Skills, internal: number): number {
  */
 export function playSkills(p: Pick<Player, "id" | "overall" | "skills">, game: GameKind = "holdem"): Skills {
   const e = expertiseOf(p);
-  const omaha = game !== "holdem";
+  const stud = isStud(game);
+  const omaha = game !== "holdem" && !stud;
   const expert = e[specialtyOf(game)];
-  if (!expert && !omaha) return p.skills;
+  if (!expert && !omaha && !stud) return p.skills;
   const s = { ...p.skills };
   if (expert) {
     for (const [name, by] of Object.entries(EXPERT_BOOST) as [keyof typeof EXPERT_BOOST, number][]) {
@@ -129,6 +157,9 @@ export function playSkills(p: Pick<Player, "id" | "overall" | "skills">, game: G
       const sound = uncentre(name, target);
       s[name] = clampSkill(s[name] + (sound - s[name]) * EXPERT_LEAK_FIX);
     }
+  } else if (stud) {
+    // An expert in another Stud game has a strong feel (0.85 and up); everyone else their own.
+    s.accuracy = clampSkill(s.accuracy + e.studFeel * STUD_FEEL_ACCURACY);
   } else if (omaha) {
     // An expert in the other kind of Omaha has a strong feel (0.85 and up); everyone else their own.
     s.accuracy = clampSkill(s.accuracy + e.omahaFeel * OMAHA_FEEL_ACCURACY);
@@ -144,6 +175,12 @@ export function playSkills(p: Pick<Player, "id" | "overall" | "skills">, game: G
  */
 export function entryWeight(p: Pick<Player, "id" | "overall" | "skills">, game: GameKind = "holdem"): number {
   const e = expertiseOf(p);
+  if (isStud(game)) {
+    // Stud fields are mostly the mixed-game crowd: its experts come in numbers, Hold'em specialists mostly stay away.
+    if (e[specialtyOf(game)]) return 2.2;
+    if (e.stud || e.studHiLo || e.razz) return 1.6;
+    return (e.holdem ? 0.45 : 1) * (1 + 0.4 * e.studFeel);
+  }
   const anyOmaha = e.omaha || e.omahaHiLo;
   if (game === "holdem") return e.holdem ? 1.4 : anyOmaha ? 0.8 : 1;
   if (e[specialtyOf(game)]) return 1.6;

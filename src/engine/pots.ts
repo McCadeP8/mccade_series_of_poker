@@ -6,6 +6,7 @@ import type { BettingState } from "./betting";
 import type { Card } from "./cards";
 import { holeCardCount, isHiLo, rankHigh, rankLow, type GameKind, type LowHand } from "./games";
 import type { HandRank } from "./handRank";
+import { isStud, rankRazz } from "./stud";
 
 export interface Pot {
   readonly amount: number;
@@ -164,16 +165,26 @@ export function resolveHand(
     // The last player standing wins without showing a hand.
     scores = state.players.map((p) => (p.folded ? null : 0));
   } else {
-    if (board.length !== 5) throw new Error("A showdown needs all five board cards");
+    const stud = isStud(game);
+    // Stud: seven cards each, or six and the one community card when the deck ran short.
+    if (!stud && board.length !== 5) throw new Error("A showdown needs all five board cards");
     ranks = state.players.map((p) => {
       if (p.folded) return null;
       const cards = holeCards[p.seat];
-      if (!cards || cards.length !== holeCardCount(game)) {
-        throw new Error(`Seat ${p.seat} is at showdown without ${holeCardCount(game)} hole cards`);
+      const want = holeCardCount(game) - (stud ? board.length : 0);
+      if (!cards || cards.length !== want) {
+        throw new Error(`Seat ${p.seat} is at showdown without ${want} hole cards`);
       }
       return rankHigh(game, cards, board);
     });
     scores = ranks.map((rank) => rank?.score ?? null);
+    // Razz: the lowest ace-to-five hand wins (scored negated, so the best is the highest).
+    if (game === "razz") {
+      const lows = state.players.map((p) => (p.folded ? null : rankRazz([...holeCards[p.seat]!, ...board])));
+      const { results, winnings } = awardPots(pots, lows.map((l) => (l ? -l.score : null)), state.button);
+      const finalStacks = state.players.map((p) => p.stack + winnings[p.seat]! + refunds[p.seat]!);
+      return { pots: results, refunds, winnings, finalStacks, ranks, lows };
+    }
   }
 
   if (isHiLo(game) && state.status === "showdown") {

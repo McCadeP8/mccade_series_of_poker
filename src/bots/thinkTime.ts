@@ -25,7 +25,8 @@ export interface ThinkInput {
 /** Overall speed of bot thinking, tuned so play runs about 30 hands an hour. */
 const PACE = 1.8;
 
-const STREET_FACTOR = { preflop: 1, flop: 1.25, turn: 1.45, river: 1.7 } as const;
+/** Stud: third street plays like preflop, fourth like the flop, and so on (seventh like the river). */
+const STREET_FACTOR = { preflop: 1, flop: 1.25, turn: 1.45, river: 1.7, third: 1, fourth: 1.2, fifth: 1.35, sixth: 1.5, seventh: 1.7 } as const;
 
 export function thinkTime({ betting, legal, action, tempo, bankLeft, delay, rng, game }: ThinkInput): number {
   const me = betting.players[legal.seat]!;
@@ -39,7 +40,7 @@ export function thinkTime({ betting, legal, action, tempo, bankLeft, delay, rng,
   let seconds = easyFold ? 1.5 : action.type === "check" ? 2 : 2.8;
   seconds *= street;
   const pace = paceOf(game, betting.limit).think;
-  seconds *= betting.street === "preflop" ? pace.preflop : pace.postflop;
+  seconds *= betting.street === "preflop" || betting.street === "third" ? pace.preflop : pace.postflop;
   if (action.type === "raise" || action.type === "bet") seconds += 1.5;
   seconds += stake * 9; // a call for your tournament life is not instant
   if (pot > stack * 0.5 && !easyFold) seconds += 2;

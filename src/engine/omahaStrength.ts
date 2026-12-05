@@ -138,7 +138,7 @@ export function omahaFeatures(hole: readonly Card[]): number[] {
 
 /** Which weights a game uses. */
 type WeightSet = "omaha" | "omaha8" | "omaha5" | "bigO";
-const weightSet = (game: GameKind): WeightSet => (game === "holdem" ? "omaha" : game);
+const weightSet = (game: GameKind): WeightSet => (game === "omaha8" || game === "omaha5" || game === "bigO" ? game : "omaha");
 
 /**
  * Fitted weights, by game: each feature's part in a hand's share of a

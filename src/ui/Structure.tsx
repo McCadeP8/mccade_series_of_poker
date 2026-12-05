@@ -29,6 +29,7 @@ export function Structure({
   dayEnds = [],
   note,
   limit = false,
+  stud = false,
   blinds,
   units,
   ordinal,
@@ -56,6 +57,8 @@ export function Structure({
   note?: string;
   /** Limit Hold'em: the bet sizes (small bet / big bet) in place of the ante. */
   limit?: boolean;
+  /** Stud: levels are an ante, a bring-in (the small blind's place) and limits. */
+  stud?: boolean;
   /** Formats a blind or ante amount. */
   blinds: (amount: number, bigBlind: number) => string;
   units: (n: number) => string;
@@ -121,7 +124,8 @@ export function Structure({
             )}
             <table className="lb-table">
               <thead>
-                <tr><th>Level</th><th className="lb-num">Small blind</th><th className="lb-num">Big blind</th><th className="lb-num">{limit ? "Limits" : "Ante"}</th><th className="lb-num">{levelMinutes ? "Length" : "Hands"}</th></tr>
+                {stud ? <tr><th>Level</th><th className="lb-num">Ante</th><th className="lb-num">Bring-in</th><th className="lb-num">Limits</th><th className="lb-num">{levelMinutes ? "Length" : "Hands"}</th></tr> :
+                <tr><th>Level</th><th className="lb-num">Small blind</th><th className="lb-num">Big blind</th><th className="lb-num">{limit ? "Limits" : "Ante"}</th><th className="lb-num">{levelMinutes ? "Length" : "Hands"}</th></tr>}
               </thead>
               <tbody>
                 {levels.map((level, i) => {
@@ -134,8 +138,8 @@ export function Structure({
                         {i + 1}
                         {i === current && <span className="lvl-tag">Now</span>}
                       </td>
-                      <td className="lb-num">{blinds(level.smallBlind, level.bigBlind)}</td>
-                      <td className="lb-num">{blinds(level.bigBlind, level.bigBlind)}</td>
+                      <td className="lb-num">{stud ? blinds(level.ante, level.bigBlind) : blinds(level.smallBlind, level.bigBlind)}</td>
+                      <td className="lb-num">{stud ? blinds(level.smallBlind, level.bigBlind) : blinds(level.bigBlind, level.bigBlind)}</td>
                       <td className="lb-num">{limit ? `${blinds(level.bigBlind, level.bigBlind)} / ${blinds(level.bigBlind * 2, level.bigBlind)}` : blinds(level.ante, level.bigBlind)}</td>
                       <td className="lb-num lb-muted">
                         {i === current && timeLeft ? `${timeLeft} left` : last ? "Until the end" : levelMinutes ? `${(levels[i]!.ms ?? levelMinutes * 60_000) / 60_000} min` : handsPerLevel}

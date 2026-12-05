@@ -1,7 +1,8 @@
 /**
  * The games the engine deals: Hold'em, and Omaha (four hole cards, of which a
  * hand uses exactly two with exactly three from the board), high only or
- * high-low split with an eight-or-better low.
+ * high-low split with an eight-or-better low; and Seven Card Stud (`stud.ts`):
+ * high, high-low 8 or better, and Razz.
  */
 import type { Card } from "./cards";
 import { bestFive, rankHand, scoreFive, type HandRank } from "./handRank";
@@ -10,11 +11,17 @@ import { bestFive, rankHand, scoreFive, type HandRank } from "./handRank";
  * holdem: two hole cards. omaha: four, high hand only. omaha8: four, the pot
  * split high and low (8 or better). omaha5: five, high only (5-card PLO).
  * bigO: five, high and low (Big O). Every Omaha hand uses exactly two hole cards.
+ * stud: Seven Card Stud, the best five of a player's seven cards. stud8: the pot
+ * split high and low (8 or better). razz: the best ace-to-five low wins.
  */
-export type GameKind = "holdem" | "omaha" | "omaha8" | "omaha5" | "bigO";
+export type GameKind = "holdem" | "omaha" | "omaha8" | "omaha5" | "bigO" | "stud" | "stud8" | "razz";
 
-export const holeCardCount = (game: GameKind = "holdem") => (game === "holdem" ? 2 : game === "omaha5" || game === "bigO" ? 5 : 4);
-export const isHiLo = (game: GameKind = "holdem") => game === "omaha8" || game === "bigO";
+/** Cards a player holds at the end: two in Hold'em, four or five in Omaha, seven in Stud. */
+export const holeCardCount = (game: GameKind = "holdem") =>
+  game === "holdem" ? 2 : game === "omaha5" || game === "bigO" ? 5 : game === "stud" || game === "stud8" || game === "razz" ? 7 : 4;
+export const isHiLo = (game: GameKind = "holdem") => game === "omaha8" || game === "bigO" || game === "stud8";
+/** The Omaha games (exactly two hole cards in every hand). */
+export const isOmaha = (game: GameKind = "holdem") => game === "omaha" || game === "omaha8" || game === "omaha5" || game === "bigO";
 
 function pairs<T>(xs: readonly T[], k: number): T[][] {
   if (k === 0) return [[]];
@@ -34,7 +41,7 @@ export function omahaFives(hole: readonly Card[], board: readonly Card[]): Card[
 
 /** The best high hand: from all the cards in Hold'em, from two hole and three board cards in Omaha. */
 export function rankHigh(game: GameKind, hole: readonly Card[], board: readonly Card[]): HandRank {
-  if (game === "holdem" || board.length < 3) return rankHand([...hole, ...board]);
+  if (!isOmaha(game) || board.length < 3) return rankHand([...hole, ...board]);
   // Every two hole cards with every three board cards, in one reused array (this runs a lot in bots' estimates).
   let best: HandRank | null = null;
   const five: Card[] = new Array(5);
@@ -59,7 +66,7 @@ export function rankHigh(game: GameKind, hole: readonly Card[], board: readonly 
 
 /** The five cards of the best high hand, laid out as a dealer reads them. */
 export function bestHighFive(game: GameKind, hole: readonly Card[], board: readonly Card[]): Card[] {
-  if (game === "holdem") return bestFive([...hole, ...board]);
+  if (!isOmaha(game)) return bestFive([...hole, ...board]);
   const best = rankHigh(game, hole, board);
   const five = omahaFives(hole, board).find((f) => rankHand(f).score === best.score)!;
   return bestFive(five);
@@ -85,17 +92,27 @@ function lowOfFive(five: readonly Card[]): LowHand | null {
 
 /** The best eight-or-better low Omaha allows (two hole, three board), or null. Straights and flushes don't count against a low. */
 export function rankLow(game: GameKind, hole: readonly Card[], board: readonly Card[]): LowHand | null {
-  if (!isHiLo(game) || board.length < 3) return null;
+  if (!isHiLo(game)) return null;
+  // Stud Hi-Lo: any five of the player's cards (and a community seventh card, if one was dealt).
+  const all = game === "stud8" ? [...hole, ...board] : null;
+  if (!all && board.length < 3) return null;
+  if (all && all.length < 5) return null;
   let best: LowHand | null = null;
-  for (const five of omahaFives(hole, board)) {
+  for (const five of all ? anyFives(all) : omahaFives(hole, board)) {
     const low = lowOfFive(five);
     if (low && (!best || low.score < best.score)) best = low;
   }
   return best;
 }
 
+/** Every five cards of five to seven. */
+function anyFives(cards: readonly Card[]): Card[][] {
+  return pairs(cards, 5);
+}
+
 /** "8-6-4-2-A". */
-export const describeLow = (low: LowHand) => low.ranks.map((r) => (r === 1 ? "A" : String(r))).join("-");
+const LOW_LABEL: Record<number, string> = { 1: "A", 11: "J", 12: "Q", 13: "K" };
+export const describeLow = (low: LowHand) => low.ranks.map((r) => LOW_LABEL[r] ?? String(r)).join("-");
 
 /**
  * The high hand from a player's hole cards and the board, whatever the game:
@@ -145,6 +162,16 @@ export interface GamePace {
 }
 
 export function paceOf(game: GameKind = "holdem", limit = false): GamePace {
+  // Stud: up to five rounds of cards pitched one at a time, the bring-in and the
+  // opener to find each street, but fixed-limit bets: about 30 to 35 hands an hour.
+  if (game === "stud" || game === "stud8" || game === "razz") {
+    const hiLo = game === "stud8";
+    return {
+      handOverheadMs: 45_000 + (hiLo ? 4_000 : 0),
+      overheadPerPlayerMs: 900,
+      think: { preflop: 0.8, postflop: 0.6 + (hiLo ? 0.05 : 0) },
+    };
+  }
   const extraCards = holeCardCount(game) - 2;
   const hiLo = isHiLo(game);
   return {

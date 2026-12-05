@@ -12,6 +12,7 @@ import { actInHand, dealHand, finishHand, isHandOver, type Hand } from "../engin
 import { rankHand } from "../engine/handRank";
 import type { HandResult } from "../engine/pots";
 import { createRng } from "../engine/rng";
+import { isStud } from "../engine/stud";
 import { configFromLog, type HandLog } from "../engine/handLog";
 import { botView, type OpponentRead, type Skills, type TournamentInfo } from "./botInput";
 import { CALM, chooseSkilledAction, positionScore, updateMemory, type BotMemory } from "./skilledBot";
@@ -122,6 +123,12 @@ function record(stats: BotStats, hand: Hand, seat: number, action: Action, flags
     return;
   }
 
+  // Stud: third street plays the part of preflop for VPIP and raising (a bring-in isn't voluntary).
+  if (street === "third") {
+    if ((action.type === "call" && !legal.mustBringIn) || aggressive(action)) flags.vpip = true;
+    if (aggressive(action)) flags.raisedPreflop = true;
+  }
+
   // After the flop.
   const streetLog = b.log.filter((r) => r.street === street);
   const facingBet = legal.callAmount > 0;
@@ -158,6 +165,8 @@ function record(stats: BotStats, hand: Hand, seat: number, action: Action, flags
     stats.aggression.chances++;
     if (aggressive(action)) stats.aggression.taken++;
   }
+  // Stud's bluffs and bet sizes aren't measured yet (fixed limits; no board to pair).
+  if (isStud(hand.config.game)) return;
   // Bluff: no pair made with a hole card and no strong draw.
   const hole = hand.holeCards[seat]!;
   const made = rankHole(hole, hand.board);
@@ -264,7 +273,9 @@ export class StatTracker {
   endHand(hand: Hand, startStacks: readonly number[], endStacks: readonly number[]): void {
     const b = hand.betting;
     const n = this.ids.length;
-    const sawFlop = hand.board.length >= 3;
+    // Stud has no flop: reaching fourth street plays its part.
+    const studHand = isStud(hand.config.game);
+    const sawFlop = studHand ? b.log.some((r) => r.street !== "third") || b.status === "showdown" : hand.board.length >= 3;
     const showdown = b.players.filter((p) => !p.folded).length >= 2;
     this.ids.forEach((id, seat) => {
       const st = this.of(id);
@@ -288,7 +299,7 @@ export class StatTracker {
         if (f.vpip) st.vpipEarly.taken++;
       }
       // Saw the flop: did not fold before it.
-      const foldedPreflop = b.log.some((r) => r.seat === seat && r.type === "fold" && r.street === "preflop");
+      const foldedPreflop = b.log.some((r) => r.seat === seat && r.type === "fold" && r.street === (studHand ? "third" : "preflop"));
       if (sawFlop && !foldedPreflop) {
         st.wtsd.chances++;
         st.wwsf.chances++;
@@ -313,8 +324,11 @@ export function simulateTable(bots: readonly Skills[], options: SimOptions): Bot
   const memories: BotMemory[] = bots.map(() => CALM);
   for (let h = 0; h < options.hands; h++) {
     // Bots keep their seats; the button moves one seat each hand.
-    const omaha = options.game !== undefined && options.game !== "holdem";
-    let hand = dealHand({
+    const omaha = options.game !== undefined && options.game !== "holdem" && !isStud(options.game);
+    // Stud: the WSOP's proportions, an ante and a bring-in each about a third of the small bet (`bb`).
+    let hand = isStud(options.game) ? dealHand({
+      stacks: bots.map(() => stack), button: h % n, smallBlind: 3, bigBlind: bb, ante: 3, bringIn: 3, anteType: "each", limit: true, game: options.game, seed: (options.seed * 7919 + h) >>> 0,
+    }) : dealHand({
       stacks: bots.map(() => stack), button: h % n, smallBlind: bb / 2, bigBlind: bb, ante: bb, anteType: "bigBlind", seed: (options.seed * 7919 + h) >>> 0,
       ...(omaha ? { game: options.game, potLimit: !options.limit } : {}),
       ...(options.limit ? { limit: true, ante: 0 } : {}),
@@ -442,7 +456,7 @@ export function trackFromLog(into: StatTracker, log: HandLog, idOf: (tableSeat: 
   tracker.startHand(bySeat.map((p) => idOf(p.tableSeat)));
   for (const row of log.actions.slice().sort((a, b) => a.actionIndex - b.actionIndex)) {
     const action: Action =
-      row.action === "bet" || row.action === "raise" ? { type: row.action, to: row.to } : { type: row.action };
+      row.action === "bet" || row.action === "raise" ? { type: row.action, to: row.to } : row.action === "bringIn" ? { type: "call" } : { type: row.action };
     tracker.action(hand, row.seat, action);
     hand = actInHand(hand, action);
   }

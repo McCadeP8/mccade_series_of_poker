@@ -14,6 +14,8 @@ import { beatenShare, madeStrength, omahaPercentile } from "../engine/omahaStren
 import { icmCallNeed } from "../engine/icm";
 import type { Rng } from "../engine/rng";
 import { createRng } from "../engine/rng";
+import { isStud } from "../engine/stud";
+import { chooseStudAction } from "./studBot";
 import { buildBotInput, SKILL_NAMES, type BotInput, type BotView, type OpponentRead, type Skills, type TournamentInfo } from "./botInput";
 
 /** What a bot carries from hand to hand. */
@@ -168,8 +170,27 @@ export const GOOD_PLAY_OMAHA: Partial<Skills> = {
   betSizing: 35, // lower half +12, upper half -4 (pot limit: the pot is already a big bet)
 };
 
+/**
+ * Good play in the Stud games (internal scale, as `effectiveSkills` uses it):
+ * where each style skill wins most for the Stud bot (`studBot.ts`), measured
+ * with `npm run deep-peaks -- <tables> <hands> all stud 80 1500`.
+ */
+export const GOOD_PLAY_STUD: Partial<Skills> = {
+  // Measured December 5, 2026 (100 tables × 500 hands a skill, 80 BB); noisy, so only clear signals moved, part way.
+  handsPlayed: 42, // looser kept winning in all three games (best quarter +5 to +16, to the end of the range); moved part way, so good players stay near 30% of hands
+  raiseVsCall: 75, // best 87; top quarter +7, lowest -1
+  reRaise: 60, // peaks at 60
+  steal: 45, // no clear peak
+  blindDefense: 60, // best quarter at the top (+3), the rest about +1
+  foldToBets: 65, // peaks at 66
+  aggression: 90, // best 94-95 in all three games; climbs all the way (-6 to +5)
+  bluff: 45, // best 76; mild
+  showdown: 50, // peaks at 54
+};
+
 /** The good-play target for each style skill in this game at this depth (0 shallow to 1 deep). */
 export function goodPlayTargets(game: GameKind = "holdem", deep = 0): Partial<Skills> {
+  if (isStud(game)) return GOOD_PLAY_STUD;
   if (game !== "holdem") return GOOD_PLAY_OMAHA;
   const out: { -readonly [K in keyof Skills]?: number } = {};
   for (const [name, shallow] of Object.entries(GOOD_PLAY) as [keyof Skills, number][]) out[name] = shallow + ((GOOD_PLAY_DEEP[name] ?? shallow) - shallow) * deep;
@@ -374,6 +395,16 @@ export function chooseSkilledAction(
   rng: Rng,
   context: SkilledBotContext = {},
 ): Action {
+  // Stud games have their own play (`studBot.ts`).
+  if (isStud(view.game)) {
+    // Stud: skills as played (pulled toward good Stud play by Accuracy, bent by tilt), and the
+    // tournament's caution: the bubble as far as the player understands ICM, and the pay ladder.
+    const played = gambling(effectiveSkills(baseSkills, context.memory, 0, view.game), gambleFactor(baseSkills, context.tournament));
+    const t = context.tournament;
+    const ladder = t && t.placesPaid > 0 && t.playersLeft <= t.placesPaid && !t.payouts?.length ? clamp(1 - t.playersLeft / t.placesPaid) : 0;
+    const caution = (moneyPressure(t) * unit(played, "bubbleTightness") * 0.6 + ladder * 0.15) * unit(played, "icmAwareness") * 2;
+    return chooseStudAction(view, legal, played, rng, context.equityTrials ?? 40, { caution: clamp(caution) });
+  }
   // Near the end of re-entry, players who would happily buy in again gamble for a big stack.
   const gamble = gambleFactor(baseSkills, context.tournament);
   // Good play depends on stack depth: deep stacks have their own targets.

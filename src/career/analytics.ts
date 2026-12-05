@@ -13,6 +13,8 @@
  */
 import type { Card } from "../engine/cards";
 import type { Hand } from "../engine/hand";
+import { isStud } from "../engine/stud";
+import { studGroup, studKey } from "./studStarts";
 
 export interface HandCell {
   dealt: number;
@@ -57,10 +59,13 @@ export const emptyCell = (): HandCell => ({ dealt: 0, played: 0, raised: 0, won:
 export function recordHand(grid: HandGrid, hand: Hand, seat: number, startStack: number, endStack: number): void {
   const cards = hand.holeCards[seat];
   if (!cards || cards.length < 2) return;
-  const cls = handClass(cards);
+  const game = hand.config.game ?? "holdem";
+  const stud = isStud(game);
+  // Stud: kept apart from Hold'em's 169 classes by the game's name ("stud:Rolled up").
+  const cls = stud ? studKey(game, studGroup(game, cards.slice(0, 3))) : handClass(cards);
   const cell = (grid[cls] ??= emptyCell());
   const b = hand.betting;
-  const pre = b.log.filter((x) => x.seat === seat && x.street === "preflop");
+  const pre = b.log.filter((x) => x.seat === seat && x.street === (stud ? "third" : "preflop"));
   const net = endStack - startStack;
   const showdown = b.status === "showdown" && !b.players[seat]!.folded;
   cell.dealt++;
@@ -95,3 +100,6 @@ export function addGrids(...grids: readonly (HandGrid | undefined)[]): HandGrid 
 
 /** Every class added up: the whole grid as one cell. */
 export const gridTotal = (g: HandGrid): HandCell => addGrids({ all: emptyCell() }, ...Object.values(g).map((c) => ({ all: c }))).all!;
+
+/** Hold'em's part of a career grid (Stud groups are keyed "stud:..."). */
+export const holdemGrid = (g: HandGrid): HandGrid => Object.fromEntries(Object.entries(g).filter(([k]) => !k.includes(":")));

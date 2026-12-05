@@ -24,10 +24,14 @@ import {
 } from "./betting";
 import { cardToString } from "./cards";
 import { actInHand, dealHand, finishHand, type Hand, type HandConfig } from "./hand";
-import { describeHand } from "./handRank";
+import { describeHand, type HandRank } from "./handRank";
+import { describeLow, isHiLo, type GameKind, type LowHand } from "./games";
 import { strengthNow } from "./handStrength";
+import { isStud, studStrength } from "./stud";
 
-const BOARD_CARDS: Record<Street, number> = { preflop: 0, flop: 3, turn: 4, river: 5 };
+const BOARD_CARDS: Record<Street, number> = { preflop: 0, flop: 3, turn: 4, river: 5, third: 0, fourth: 0, fifth: 0, sixth: 0, seventh: 0 };
+/** Stud: cards each player holds once a street is dealt. */
+const STUD_CARDS: Partial<Record<Street, number>> = { third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7 };
 import type { HandResult } from "./pots";
 
 export interface HandRow {
@@ -47,6 +51,8 @@ export interface HandRow {
   ante: number;
   anteType: AnteType;
   anteFirst: boolean;
+  /** Stud: the bring-in (the small bet is `bigBlind`; `smallBlind` is unused). */
+  bringIn?: number;
   /** No small blind was posted (dead small blind after a player left the table). */
   deadSmallBlind?: boolean;
   /** "table.hand", e.g. "1.14": table 1's 14th hand. */
@@ -113,7 +119,8 @@ export interface ActionRow {
   street: Street;
   seat: number;
   position: string;
-  action: "fold" | "check" | "call" | "bet" | "raise";
+  /** Stud: "bringIn" is the forced bring-in on third street. */
+  action: "fold" | "check" | "call" | "bet" | "raise" | "bringIn";
   /** Chips this action added to the pot. */
   amount: number;
   /** The player's total for the street after the action. */
@@ -197,7 +204,7 @@ function effectiveStack(state: BettingState, seat: number): number {
 }
 
 function toAction(type: ActionRow["action"], to: number): Action {
-  return type === "bet" || type === "raise" ? { type: "raise", to } : { type };
+  return type === "bet" || type === "raise" ? { type: "raise", to } : type === "bringIn" ? { type: "call" } : { type };
 }
 
 /** Writes a finished hand out as its three tables. */
@@ -211,7 +218,10 @@ export function buildHandLog(hand: Hand, result: HandResult, meta: HandLogMeta):
   // Walk the betting again from the start to capture the state around each action.
   const actions: ActionRow[] = [];
   const foldedOn = new Array<Street | null>(seatCount).fill(null);
-  let state = startBetting(config);
+  // Stud: replayed through the hand (the cards say who acts first on each street).
+  const stud = isStud(config.game);
+  let replay = stud ? dealHand(config) : null;
+  let state = replay ? replay.betting : startBetting(config);
   betting.log.forEach((record, actionIndex) => {
     const before = state.players[record.seat]!;
     const toCall = legalActions(state)!.callAmount;
@@ -219,7 +229,10 @@ export function buildHandLog(hand: Hand, result: HandResult, meta: HandLogMeta):
     // Only what this player can win: chips beyond what they can match (an overshove) aren't in their pot.
     const myMax = before.totalCommitted + before.stack;
     const winnable = state.players.reduce((sum, p) => sum + Math.min(p.totalCommitted, myMax), 0) + state.deadMoney;
-    state = applyAction(state, toAction(record.type, record.to));
+    if (replay) {
+      replay = actInHand(replay, toAction(record.type, record.to));
+      state = replay.betting;
+    } else state = applyAction(state, toAction(record.type, record.to));
     const potAfter = potTotal(state);
     if (record.type === "fold") foldedOn[record.seat] = record.street;
     actions.push({
@@ -240,7 +253,9 @@ export function buildHandLog(hand: Hand, result: HandResult, meta: HandLogMeta):
       stackAfter: state.players[record.seat]!.stack,
       sprAfter: round(effectiveStack(state, record.seat) / potAfter, 2),
       playersInHand: state.players.filter((p) => !p.folded).length,
-      handStrength: strengthNow(hand.holeCards[record.seat]!, hand.board.slice(0, BOARD_CARDS[record.street])),
+      handStrength: stud
+        ? studStrength(config.game!, hand.holeCards[record.seat]!.slice(0, STUD_CARDS[record.street]))
+        : strengthNow(hand.holeCards[record.seat]!, hand.board.slice(0, BOARD_CARDS[record.street])),
     });
   });
 
@@ -270,7 +285,7 @@ export function buildHandLog(hand: Hand, result: HandResult, meta: HandLogMeta):
       allIn: player.allIn,
       wentToShowdown: showdown && !player.folded,
       wonAPot: winners.has(seat),
-      handDescription: rank ? describeHand(rank) : null,
+      handDescription: describeShown(config.game ?? "holdem", rank, result.lows?.[seat]),
       place: who?.place ?? null,
     };
   });
@@ -289,9 +304,10 @@ export function buildHandLog(hand: Hand, result: HandResult, meta: HandLogMeta):
     ante: anteType === "none" ? 0 : (config.ante ?? 0),
     anteType,
     anteFirst: config.anteFirst ?? false,
+    ...(stud ? { bringIn: betting.bringIn ?? config.bringIn } : {}),
     ...(config.deadSmallBlind ? { deadSmallBlind: true } : {}),
     board: hand.board.map(cardToString).join(" "),
-    fullBoard: [...hand.board, ...hand.deck.slice(0, 5 - hand.board.length)].map(cardToString).join(" "),
+    fullBoard: stud ? hand.board.map(cardToString).join(" ") : [...hand.board, ...hand.deck.slice(0, 5 - hand.board.length)].map(cardToString).join(" "),
     street: betting.street,
     ending: showdown ? "showdown" : "uncontested",
     totalPot: potTotal(betting),
@@ -304,7 +320,15 @@ export function buildHandLog(hand: Hand, result: HandResult, meta: HandLogMeta):
   return { hand: handRow, players, actions };
 }
 
-export type Variant = "NLHE" | "LHE" | "PLO" | "PLO8" | "LO" | "O8" | "PLO5" | "BIGO";
+/** A shown hand in words: Razz by its low, hi-lo games by both halves ("Flush, ace high; low 8-6-4-2-A"). */
+function describeShown(game: GameKind, rank: HandRank | null | undefined, low: LowHand | null | undefined): string | null {
+  if (!rank) return null;
+  if (game === "razz") return low ? `${describeLow(low)} low` : describeHand(rank);
+  if (isHiLo(game)) return `${describeHand(rank)}; ${low ? `low ${describeLow(low)}` : "no low"}`;
+  return describeHand(rank);
+}
+
+export type Variant = "NLHE" | "LHE" | "PLO" | "PLO8" | "LO" | "O8" | "PLO5" | "BIGO" | "STUD" | "STUD8" | "RAZZ";
 const VARIANTS: Record<Variant, Pick<HandConfig, "game" | "limit" | "potLimit">> = {
   NLHE: {},
   LHE: { limit: true },
@@ -314,6 +338,9 @@ const VARIANTS: Record<Variant, Pick<HandConfig, "game" | "limit" | "potLimit">>
   O8: { game: "omaha8", limit: true },
   PLO5: { game: "omaha5", potLimit: true },
   BIGO: { game: "bigO", potLimit: true },
+  STUD: { game: "stud", limit: true },
+  STUD8: { game: "stud8", limit: true },
+  RAZZ: { game: "razz", limit: true },
 };
 /** A hand's game, as the log names it. */
 export function variantOf(config: Pick<HandConfig, "game" | "limit" | "potLimit">): Variant {
@@ -336,6 +363,7 @@ export function configFromLog(log: HandLog): HandConfig {
     anteType: hand.anteType,
     anteFirst: hand.anteFirst,
     deadSmallBlind: hand.deadSmallBlind,
+    ...(hand.bringIn !== undefined ? { bringIn: hand.bringIn } : {}),
     ...setupOfVariant(hand.variant),
     seed: hand.seed,
   };

@@ -15,6 +15,7 @@ import type { GameKind } from "../engine/games";
 import { expertiseOf, isExpertIn, playSkills } from "../players/expertise";
 import { drawField, toughnessForBuyIn } from "../players/field";
 import { decodePool } from "../players/pool";
+import { isStud } from "../engine/stud";
 
 const GAME = (process.argv[2] ?? "omaha") as GameKind;
 const TABLES = Number(process.argv[3] ?? 40);
@@ -25,6 +26,12 @@ const LIMIT = process.argv[7] === "limit";
 const SEATS = 8;
 const BB = 10;
 
+/** Omaha feel in Omaha, Stud feel in Stud; 2 for an expert in a sister game. */
+const feelOf = (p: (typeof pool)[number]) => {
+  const e = expertiseOf(p);
+  if (isStud(GAME)) return e.stud || e.studHiLo || e.razz ? 2 : e.studFeel;
+  return e.omaha || e.omahaHiLo ? 2 : e.omahaFeel;
+};
 const pool = decodePool(JSON.parse(readFileSync("public/players.json", "utf8")));
 const rows: { rate: number; expert: boolean; overall: number; feel: number }[] = [];
 const started = Date.now();
@@ -40,7 +47,7 @@ for (let t = 0; t < TABLES; t++) {
       net[i] = net[i]! + s.net;
     });
   }
-  players.forEach((p, i) => rows.push({ rate: (net[i]! / BB / (HANDS * SEATS)) * 100, expert: isExpertIn(p, GAME), overall: p.overall, feel: expertiseOf(p).omaha || expertiseOf(p).omahaHiLo ? 2 : expertiseOf(p).omahaFeel }));
+  players.forEach((p, i) => rows.push({ rate: (net[i]! / BB / (HANDS * SEATS)) * 100, expert: isExpertIn(p, GAME), overall: p.overall, feel: feelOf(p) }));
 }
 
 const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / Math.max(1, xs.length);
@@ -53,8 +60,9 @@ line("experts", rows.filter((r) => r.expert).map((r) => r.rate));
 line("experts, overall 60-75", rows.filter((r) => r.expert && r.overall >= 60 && r.overall < 75).map((r) => r.rate));
 for (const [lo, hi] of [[0, 45], [45, 60], [60, 75], [75, 100]] as const) line(`others, overall ${lo}-${hi}`, rows.filter((r) => !r.expert && r.overall >= lo && r.overall < hi).map((r) => r.rate));
 if (GAME !== "holdem") {
-  line("others, Omaha feel below -0.3", rows.filter((r) => !r.expert && r.feel < -0.3).map((r) => r.rate));
-  line("others, Omaha feel -0.3 to 0.3", rows.filter((r) => !r.expert && r.feel >= -0.3 && r.feel <= 0.3).map((r) => r.rate));
-  line("others, Omaha feel above 0.3", rows.filter((r) => !r.expert && r.feel > 0.3 && r.feel <= 1).map((r) => r.rate));
-  line("experts in the other Omaha", rows.filter((r) => !r.expert && r.feel > 1).map((r) => r.rate));
+  const F = isStud(GAME) ? "Stud" : "Omaha";
+  line(`others, ${F} feel below -0.3`, rows.filter((r) => !r.expert && r.feel < -0.3).map((r) => r.rate));
+  line(`others, ${F} feel -0.3 to 0.3`, rows.filter((r) => !r.expert && r.feel >= -0.3 && r.feel <= 0.3).map((r) => r.rate));
+  line(`others, ${F} feel above 0.3`, rows.filter((r) => !r.expert && r.feel > 0.3 && r.feel <= 1).map((r) => r.rate));
+  line(`experts in a sister game`, rows.filter((r) => !r.expert && r.feel > 1).map((r) => r.rate));
 }

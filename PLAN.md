@@ -551,6 +551,43 @@ The series becomes a live world: every event runs on one series clock whether yo
     The bubble bursts when it really did: on Day 2 for every event that bagged more players than it paid (#5, #21, #26 and #65 just barely), on Day 1 for #13 and #53, which bagged fewer. #96 is the exception: it bursts on Day 1 in half the runs. Still off: #9 (a field of 160, where seeds swing ±5 points) runs high; #96 and #70 (deep PLO) run 4 points low; 6-max PLO's Day 2 runs fast. #49 can't be run: `structures.csv` has no levels for it.
 - Tests: `src/engine/omahaStrength.test.ts`, `src/players/expertise.test.ts`.
 
+- Stud (Dec 5): Seven Card Stud (#6, #23), Stud Hi-Lo (#69, #75) and Razz (#40, #48) are playable, with bots tuned against real 2026 results (below).
+  - Structures are from the 2026 WSOP PDF, stored as `small_blind` = bring-in, `big_blind` = small bet and `ante`. The big bet is twice the small bet. #69 uses #6's levels and #75 uses #23's, because the PDF text has none for them. #45 (mixed O8/Stud 8) isn't built.
+  - Engine (`stud.ts`, `betting.ts`, `hand.ts`):
+    - Antes come from everyone. Third street deals two cards down and one up; fourth to sixth one up each; seventh one down. When the deck can't give everyone a seventh card, one card goes face up in the middle for everyone.
+    - The bring-in is the lowest up card (Razz: the highest, ace low), with suit breaking ties (clubs lowest, spades highest). That player brings it in or completes and can't fold. Completing counts as the street's bet, then up to three raises.
+    - Bets are the small bet on third and fourth street and the big bet from fifth. In Stud High, an open pair on fourth street lets the first bet be small or big.
+    - From fourth street, the best hand showing acts first (Razz: the lowest). Ties go to the first seat from the dealer's left.
+    - Showdown: best five of seven; Stud Hi-Lo splits with an eight-or-better low; Razz uses an ace-to-five low with pairs counting against.
+    - Hands log and replay exactly.
+  - Bots (`studBot.ts`) weigh their chance of winning against the price, in their own style:
+    - Equity: unseen cards are dealt at random. Better players remember more folded up cards as dead (25% to 100%) and put a player who completed or raised on a better start (`startQuality` in `stud.ts`) instead of any two down cards.
+    - Third street: steals when nobody is in and no higher door card is behind; the bring-in defends against a lone steal; short stacks loosen; Stud Hi-Lo plays looser. Later streets charge for the bets still to come, bet and raise by strength, bluff on scary boards, and call down once committed.
+    - Tournament pressure (bubble, pay jumps) tightens them by ICM awareness, as in Hold'em. Good-play targets: `GOOD_PLAY_STUD` in `skilledBot.ts`, each with its measured peak.
+    - Field play (`npx tsx src/cli/studStats.ts stud 20 100`): VPIP 29–35%, about 16 decisions a hand, 15–24% of hands end on third street, 52–62% go to showdown (a bit high).
+    - Skill bands (`npx tsx src/cli/expertMatches.ts stud ...`, small bets per 100): weak −5, overall 45–60 +1.6, 60–75 +4.2, experts +3 to +7. Razz and Stud Hi-Lo are similar, but noisier at the top.
+  - Expert badges: ★ Stud, ★ Stud Hi-Lo and ★ Razz, about 2.2% of the pool each (4.3% hold any, 1.7% two or more, since a badge in one makes another likelier). Experts play their game better and enter its events more often (2.2×; 1.6× with a sister badge). Others carry a hidden "Stud feel" that nudges their accuracy and entry rate. Hold'em experts enter Stud events less. `npx tsx src/cli/expertStats.ts` prints the shares.
+  - Career page: when you've played more than one game, chips under "How you played" pick a game. A Stud game shows its starting groups (`studStarts.ts`, e.g. Rolled up, Big pair, Three to a flush; Razz by its top card) in a table you can click into, and Situations filter by those groups, "Had the bring-in" and stack in small bets. Hand rows show Razz lows and hi-lo results. The hand viewer marks down cards and now lists the betting street by street.
+  - Bluff and bet-size stats and the career scouting measures (`handMeasures.ts`) still skip Stud hands.
+  - Table:
+    - Each seat shows its cards in a row. Up cards stand higher, and your own down cards are shaded blue.
+    - The board is gone, apart from the one community card when the deck runs short.
+    - The bring-in has "Bring in" and "Complete to" and no Fold; an open pair offers two bet buttons.
+    - The header, clock, Structure sheet and hand viewer show ante, bring-in and limits; the hand log drops Hold'em positions.
+  - Pace: about 23 hands an hour at a full table for Stud and Razz, about 19 for Stud Hi-Lo (longer showdowns). No real figure found; an estimate.
+  - Real (2026, PokerNews) against simulation (`npm run event-sim`, several seeds):
+
+    | Event | Day 1 kept, real | sim | Day 2 left, real | sim | Last level, real | sim |
+    |---|---|---|---|---|---|---|
+    | #6 $1,500 Stud (359) | 17% | 17–20% | 6 | 6–8 | 30 | 29–30 |
+    | #40 Razz (519) | 20% | 19–20% | 6 | 9–11 | 34 | 33–35 |
+    | #69 Stud 8 (647) | 22.6% | 22% | 10 | 14–15 | 35 | 33–35 |
+    | #23 $10K Stud (130) | 48% | 47–54% | 11 | 10–11 | 25 | 25–28 |
+    | #48 $10K Razz (155) | ~46%? | 47–55% | | 10–12 | 27 | 29–32 |
+    | #75 $10K Stud 8 (190) | 48% | 52–53% | 13 | 13–15 | 26 | 26–32 |
+
+    Still off: $1,500 Day 2s end a few players high; $10K Day 1s run a little high; #48 runs long.
+
 **Next steps**
 1. McCade plays a full event (#10, $600 Deepstack, about 4,500 entries) and sends notes: pacing, bot play, the bubble and final table, the schedule's results for skipped events.
 2. McCade checks the estimated entries, prize pools and places paid in `events.csv`, and spot-checks a few structures against the PDF.

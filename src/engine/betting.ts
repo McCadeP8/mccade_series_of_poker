@@ -9,7 +9,13 @@
  * state and leaves its input unchanged.
  */
 
-export type Street = "preflop" | "flop" | "turn" | "river";
+/** Flop games: preflop to river. Stud: third street (two down, one up) to seventh (one down). */
+export type Street = "preflop" | "flop" | "turn" | "river" | "third" | "fourth" | "fifth" | "sixth" | "seventh";
+
+/** Stud's streets, in order. */
+export const STUD_STREETS: readonly Street[] = ["third", "fourth", "fifth", "sixth", "seventh"];
+/** Whether a street is a Stud street. */
+export const isStudStreet = (street: Street) => STUD_STREETS.includes(street);
 
 /**
  * betting     - someone still has to act (see `toAct`)
@@ -59,6 +65,16 @@ export interface HandSetup {
    * flop (WSOP rule).
    */
   readonly potLimit?: boolean;
+  /**
+   * Seven Card Stud (and Razz, Stud Hi-Lo): no blinds. Everyone antes (`ante`,
+   * any `anteType`), and on third street the player the cards pick (`bringInSeat`:
+   * the lowest up card in Stud, the highest in Razz) must either bring it in for
+   * `bringIn` or complete to the small bet (`bigBlind`); they can't fold. Limit
+   * betting: the small bet on third and fourth street, the big bet (twice it)
+   * from fifth on. From fourth street the hand (`hand.ts`) says who acts first
+   * (`openStreet`), by the cards showing. `limit` is implied; `smallBlind` is ignored.
+   */
+  readonly stud?: { readonly bringIn: number; readonly bringInSeat: number };
 }
 
 /** A bet and three raises a street (the big blind counts as the bet before the flop). */
@@ -91,7 +107,8 @@ export type Action =
 export interface ActionRecord {
   readonly seat: number;
   readonly street: Street;
-  readonly type: "fold" | "check" | "call" | "bet" | "raise";
+  /** Stud: "bringIn" is the forced bring-in on third street (completing it is a "bet"). */
+  readonly type: "fold" | "check" | "call" | "bet" | "raise" | "bringIn";
   /** Chips this action added to the pot. */
   readonly amount: number;
   /** The player's total for the street after the action. */
@@ -128,16 +145,34 @@ export interface BettingState {
    * one doesn't, and the next raise completes it (this plus one bet).
    */
   readonly limitBase?: number;
+  /** Stud (see `HandSetup.stud`). */
+  readonly stud?: boolean;
+  /** Stud: the seat that must bring it in, until they have (they can't fold). */
+  readonly bringInDue?: number;
+  /** Stud: the bring-in amount (calling it is all third street costs until someone completes). */
+  readonly bringIn?: number;
+  /**
+   * Stud High, fourth street with a pair showing: the first bet may be the small
+   * bet or the big bet; once one is made the street's raises are that size.
+   */
+  readonly openPair?: boolean;
+  /** Limit: this street's bet size once set by an open-pair bet on fourth street. */
+  readonly streetBet?: number;
 }
 
-/** Limit: the one bet size on this street. */
-export function limitBetSize(state: Pick<BettingState, "street" | "bigBlind">): number {
-  return state.street === "turn" || state.street === "river" ? state.bigBlind * 2 : state.bigBlind;
+/** Limit: the one bet size on this street (Stud: the small bet on third and fourth, the big bet after). */
+export function limitBetSize(state: Pick<BettingState, "street" | "bigBlind" | "streetBet">): number {
+  if (state.streetBet) return state.streetBet;
+  const big = state.street === "turn" || state.street === "river" || state.street === "fifth" || state.street === "sixth" || state.street === "seventh";
+  return big ? state.bigBlind * 2 : state.bigBlind;
 }
 
 export interface LegalActions {
   readonly seat: number;
+  /** Always offered, except to Stud's bring-in, who must bring it in or complete (see `mustBringIn`). */
   readonly canFold: true;
+  /** Stud: this player must bring it in ("call") or complete ("raise"); folding is refused. */
+  readonly mustBringIn?: true;
   readonly canCheck: boolean;
   /** Chips needed to call; 0 when there is nothing to call. May be the whole stack. */
   readonly callAmount: number;
@@ -156,6 +191,7 @@ type Draft = Mutable<Omit<BettingState, "players" | "log">> & {
 };
 
 const STREETS: readonly Street[] = ["preflop", "flop", "turn", "river"];
+const streetsOf = (state: Pick<BettingState, "stud">) => (state.stud ? STUD_STREETS : STREETS);
 
 function isChipCount(value: number): boolean {
   return Number.isInteger(value) && value >= 0;
@@ -208,19 +244,22 @@ function settle(state: Draft, fromSeat: number): void {
     }
     // The betting round is over. With one or no players able to bet, or after
     // the river, there is no more betting in this hand.
-    const streetIndex = STREETS.indexOf(state.street);
-    if (streetIndex === STREETS.length - 1 || state.players.filter(canAct).length <= 1) {
+    const streets = streetsOf(state);
+    const streetIndex = streets.indexOf(state.street);
+    if (streetIndex === streets.length - 1 || state.players.filter(canAct).length <= 1) {
       state.status = "showdown";
       state.toAct = null;
       return;
     }
-    state.street = STREETS[streetIndex + 1]!;
+    state.street = streets[streetIndex + 1]!;
     state.currentBet = 0;
     state.minRaise = state.bigBlind;
     if (state.limit) {
       state.bets = 0;
       state.limitBase = 0;
     }
+    delete state.openPair;
+    delete state.streetBet;
     for (const player of state.players) {
       player.committed = 0;
       player.actedAtBet = null;
@@ -232,6 +271,7 @@ function settle(state: Draft, fromSeat: number): void {
 
 /** Posts antes and blinds and returns the state with the first player to act. */
 export function startHand(setup: HandSetup): BettingState {
+  if (setup.stud) return startStud(setup, setup.stud);
   const { stacks, button, smallBlind, bigBlind } = setup;
   const ante = setup.ante ?? 0;
   const anteType: AnteType = ante > 0 ? (setup.anteType ?? "bigBlind") : "none";
@@ -300,6 +340,80 @@ export function startHand(setup: HandSetup): BettingState {
   return state;
 }
 
+/** Stud: antes from everyone, then the bring-in seat to act (bring it in or complete). */
+function startStud(setup: HandSetup, stud: NonNullable<HandSetup["stud"]>): BettingState {
+  const { stacks, button, bigBlind } = setup;
+  const ante = setup.ante ?? 0;
+  const count = stacks.length;
+  if (count < 2) throw new Error("A hand needs at least two players");
+  if (!stacks.every((stack) => isChipCount(stack) && stack > 0)) throw new Error("Every stack must be a whole number above zero");
+  if (!Number.isInteger(button) || button < 0 || button >= count) throw new Error(`Button seat ${button} is not at the table`);
+  if (!isChipCount(bigBlind) || bigBlind <= 0 || !isChipCount(stud.bringIn) || stud.bringIn <= 0 || stud.bringIn > bigBlind) {
+    throw new Error("Stud needs a bring-in of at least 1 and at most the small bet");
+  }
+  const state: Draft = {
+    players: stacks.map((stack, seat) => ({ seat, stack, committed: 0, totalCommitted: 0, folded: false, allIn: false, actedAtBet: null })),
+    button,
+    smallBlindSeat: -1,
+    bigBlindSeat: stud.bringInSeat,
+    bigBlind,
+    street: "third",
+    status: "betting",
+    // Calling costs the bring-in until someone completes to the small bet.
+    currentBet: stud.bringIn,
+    minRaise: bigBlind,
+    toAct: null,
+    deadMoney: 0,
+    log: [],
+    limit: true,
+    bets: 0,
+    limitBase: 0,
+    stud: true,
+    bringIn: stud.bringIn,
+  };
+  for (const player of state.players) pay(player, ante, false);
+  const bringer = state.players[stud.bringInSeat];
+  if (!bringer || !canAct(bringer)) {
+    // Nobody able to bring it in (all in on the ante): third street opens unbet, left of the button.
+    state.currentBet = 0;
+    settle(state, button);
+    return state;
+  }
+  state.bringInDue = bringer.seat;
+  state.toAct = bringer.seat;
+  // Everyone else all in on the ante: nothing to bet.
+  if (!state.players.some((p) => p !== bringer && canAct(p))) {
+    delete state.bringInDue;
+    state.currentBet = 0;
+    settle(state, bringer.seat);
+  }
+  return state;
+}
+
+/**
+ * Stud, from fourth street: the cards say who acts first (`opener`: the best
+ * hand showing, the lowest in Razz). If they can't act (all in), the next player
+ * who can does. `openPair`: Stud High's open pair on fourth street (see
+ * `BettingState.openPair`). Call it as each new street is dealt.
+ */
+export function openStreet(state: BettingState, opener: number, openPair = false): BettingState {
+  if (state.status !== "betting" || !state.stud) return state;
+  const next: Draft = { ...state, players: state.players.map((p) => ({ ...p })), log: state.log.slice() };
+  const count = next.players.length;
+  let toAct: number | null = null;
+  for (let step = 0; step < count; step++) {
+    const player = next.players[(opener + step) % count]!;
+    if (needsToAct(next, player)) {
+      toAct = player.seat;
+      break;
+    }
+  }
+  if (toAct === null) return state;
+  next.toAct = toAct;
+  if (openPair && next.street === "fourth") next.openPair = true;
+  return next;
+}
+
 /** Total chips in the middle, including bets from the current street. */
 export function potTotal(state: BettingState): number {
   return state.players.reduce((sum, p) => sum + p.totalCommitted, state.deadMoney);
@@ -324,14 +438,19 @@ export function legalActions(state: BettingState): LegalActions | null {
     const reopened = player.actedAtBet === null || base > player.actedAtBet;
     const capped = (state.bets ?? 0) >= LIMIT_CAP && state.players.filter((p) => !p.folded).length > 2;
     const to = Math.min(base + limitBetSize(state), maxRaiseTo);
+    // Stud High's open pair on fourth street: the first bet may be the big bet.
+    const top = state.openPair && !state.streetBet && (state.bets ?? 0) === 0 ? Math.min(base + state.bigBlind * 2, maxRaiseTo) : to;
+    // The bring-in: posting it is the "call"; it can't fold, and completing is the raise.
+    const bringing = state.bringInDue === player.seat;
     return {
       seat: player.seat,
       canFold: true,
+      ...(bringing ? { mustBringIn: true } : {}),
       canCheck: owed === 0,
       callAmount,
-      canRaise: reopened && !capped && player.stack > owed && someoneToRaise,
+      canRaise: (reopened || bringing) && !capped && player.stack > owed && someoneToRaise,
       minRaiseTo: to,
-      maxRaiseTo: to,
+      maxRaiseTo: top,
     };
   }
 
@@ -373,6 +492,7 @@ export function applyAction(state: BettingState, action: Action): BettingState {
 
   switch (action.type) {
     case "fold":
+      if (legal.mustBringIn) throw new Error("The bring-in can't fold: bring it in or complete");
       player.folded = true;
       type = "fold";
       break;
@@ -385,7 +505,7 @@ export function applyAction(state: BettingState, action: Action): BettingState {
     case "call":
       if (legal.callAmount === 0) throw new Error("There is nothing to call");
       amount = pay(player, legal.callAmount);
-      type = "call";
+      type = legal.mustBringIn ? "bringIn" : "call";
       break;
 
     case "bet":
@@ -395,10 +515,16 @@ export function applyAction(state: BettingState, action: Action): BettingState {
       if (!Number.isInteger(to)) throw new Error("Bet size must be a whole number");
       if (to > legal.maxRaiseTo) throw new Error(`Cannot bet ${to}: only ${legal.maxRaiseTo} available`);
       if (to < legal.minRaiseTo) throw new Error(`Cannot bet ${to}: the minimum is ${legal.minRaiseTo}`);
-      type = next.currentBet === 0 ? "bet" : "raise";
+      if (next.limit && legal.maxRaiseTo > legal.minRaiseTo && to !== legal.minRaiseTo && to !== legal.maxRaiseTo) {
+        throw new Error(`Cannot bet ${to}: it is ${legal.minRaiseTo} or ${legal.maxRaiseTo}`);
+      }
+      // Stud: completing the bring-in (or bringing in a completion) is the street's first bet.
+      type = next.currentBet === 0 || (next.stud && next.street === "third" && (next.bets ?? 0) === 0) ? "bet" : "raise";
       const raiseSize = to - next.currentBet;
       amount = pay(player, to - player.committed);
       if (next.limit) {
+        // An open-pair bet sets the street's size.
+        if (next.openPair && !next.streetBet && (next.bets ?? 0) === 0) next.streetBet = to - next.limitBase! >= next.bigBlind * 2 ? next.bigBlind * 2 : next.bigBlind;
         // Half a bet or more is a full bet (it counts toward the cap and reopens the betting).
         if (to - next.limitBase! >= limitBetSize(next) / 2) {
           next.limitBase = to;
@@ -415,6 +541,7 @@ export function applyAction(state: BettingState, action: Action): BettingState {
   }
 
   player.actedAtBet = next.currentBet;
+  if (next.bringInDue === player.seat) delete next.bringInDue;
   next.log.push({
     seat: player.seat,
     street,

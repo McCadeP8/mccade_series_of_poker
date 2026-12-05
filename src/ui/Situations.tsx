@@ -7,6 +7,9 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { classAt, GRID_RANKS, type HandGrid } from "../career/analytics";
 import { HandViewer } from "./HandViewer";
+import type { GameKind } from "../engine/games";
+import { isStud } from "../engine/stud";
+import { STUD_GROUPS } from "../career/studStarts";
 import { createPortal } from "react-dom";
 import {
   anyFilter,
@@ -126,7 +129,8 @@ function HandPicker({ chosen, rows, onChange }: { chosen: readonly string[]; row
   );
 }
 
-function Filters({ rows, filter, setFilter, handText, setHandText }: { rows: readonly HandRow[]; filter: RowFilter; setFilter: (f: RowFilter) => void; handText: string; setHandText: (t: string) => void }) {
+function Filters({ rows, filter, setFilter, handText, setHandText, game }: { rows: readonly HandRow[]; filter: RowFilter; setFilter: (f: RowFilter) => void; handText: string; setHandText: (t: string) => void; game?: GameKind | null }) {
+  const stud = !!game && isStud(game);
   const sizes = [...new Set(rows.map((r) => r.players))].sort((a, b) => a - b);
   // At one table size, its positions in acting order; at any size, every position you've played from.
   const ORDER = ["UTG", "UTG+1", "UTG+2", "UTG+3", "UTG+4", "UTG+5", "HJ", "CO", "BTN", "SB", "BB", "BTN/SB"];
@@ -156,6 +160,35 @@ function Filters({ rows, filter, setFilter, handText, setHandText }: { rows: rea
           ))}
         </select>
       </label>
+      {stud ? (
+        <div className="sit-wide">
+          <span className="sit-label">Starting hands (your first three cards) {filter.classes.length ? `(${filter.classes.join(", ")})` : "(any)"}</span>
+          <div className="sit-chips" role="group" aria-label="Starting hands">
+            {STUD_GROUPS[game as "stud" | "stud8" | "razz"].map((g) => {
+              const on = filter.classes.includes(g);
+              const n = rows.filter((r) => r.cls === g).length;
+              return (
+                <button key={g} className={`sit-chip${on ? " on" : ""}`} aria-pressed={on} title={`${n} hands`} onClick={() => setFilter({ ...filter, classes: on ? filter.classes.filter((x) => x !== g) : [...filter.classes, g] })}>
+                  {g}
+                  <small>{n}</small>
+                </button>
+              );
+            })}
+            <button
+              className={`sit-chip${filter.positions.includes("Bring-in") ? " on" : ""}`}
+              onClick={() => setFilter({ ...filter, positions: filter.positions.includes("Bring-in") ? [] : ["Bring-in"] })}
+              title="Hands where you had the bring-in"
+            >
+              Had the bring-in
+            </button>
+            {(filter.classes.length > 0 || filter.positions.length > 0) && (
+              <button className="sit-chip sit-chip-clear" onClick={() => setFilter({ ...filter, classes: [], positions: [] })}>
+                Any
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (<>
       <div className="sit-wide">
         <span className="sit-label">Positions {filter.positions.length ? `(${filter.positions.length} chosen)` : "(any)"}</span>
         <div className="sit-chips" role="group" aria-label="Positions">
@@ -212,9 +245,10 @@ function Filters({ rows, filter, setFilter, handText, setHandText }: { rows: rea
         </div>
         {pickerOpen && <HandPicker chosen={filter.classes} rows={rows} onChange={(classes) => (setHandText(""), setFilter({ ...filter, classes }))} />}
       </div>
+      </>)}
       <label className="sit-bb">
         <span>
-          Stack: {filter.minBb} to {topBb >= maxBb ? `${maxBb}+` : topBb} big blinds
+          Stack: {filter.minBb} to {topBb >= maxBb ? `${maxBb}+` : topBb} {stud ? "small bets" : "big blinds"}
         </span>
         <RangeSlider min={0} max={maxBb} from={filter.minBb} to={topBb} onChange={(from, to) => setFilter({ ...filter, minBb: from, maxBb: to >= maxBb ? Infinity : to })} />
       </label>
@@ -239,8 +273,10 @@ function Tile({ label, value, detail, tone }: { label: string; value: string; de
   );
 }
 
-/** How you did in the hands that match. */
-function Summary({ rows }: { rows: readonly HandRow[] }) {
+/** How you did in the hands that match (Stud: third street for "played", results in small bets). */
+export function Summary({ rows, game }: { rows: readonly HandRow[]; game?: GameKind | null }) {
+  const stud = !!game && isStud(game);
+  const unit = stud ? "small bets" : "big blinds";
   const n = rows.length;
   const played = rows.filter((r) => r.played).length;
   const raised = rows.filter((r) => r.raised).length;
@@ -251,12 +287,13 @@ function Summary({ rows }: { rows: readonly HandRow[] }) {
   return (
     <div className="career-tiles">
       <Tile label="Hands" value={count(n)} />
-      <Tile label="Played" value={pct(played, n)} detail={`${count(played)} of ${count(n)}`} />
-      <Tile label="Raised preflop" value={pct(raised, n)} detail={`${count(raised)} of ${count(n)}`} />
+      <Tile label={stud ? "Played on third street" : "Played"} value={pct(played, n)} detail={`${count(played)} of ${count(n)}`} />
+      <Tile label={stud ? "Completed or raised on third" : "Raised preflop"} value={pct(raised, n)} detail={`${count(raised)} of ${count(n)}`} />
       <Tile label="Won" value={pct(wins, n)} detail={`${count(wins)} of ${count(n)}`} />
+      {stud && <Tile label="Went to showdown" value={pct(sds.length, played)} detail={`${count(sds.length)} of ${count(played)} played`} />}
       <Tile label="Showdowns won" value={pct(sdWon, sds.length)} detail={`${count(sdWon)} of ${count(sds.length)}`} />
-      <Tile label="Result" value={bbText(net)} tone={net >= 0 ? "up" : "down"} detail="each hand in its own big blinds" />
-      <Tile label="BB per 100 hands" value={n ? ((net / n) * 100).toFixed(1) : "–"} tone={net >= 0 ? "up" : "down"} />
+      <Tile label="Result" value={stud ? `${net >= 0 ? "+" : "−"}${Math.abs(net).toLocaleString("en-US", { maximumFractionDigits: 1 })} SB` : bbText(net)} tone={net >= 0 ? "up" : "down"} detail={`each hand in its own ${unit}`} />
+      <Tile label={stud ? "Small bets per 100 hands" : "BB per 100 hands"} value={n ? ((net / n) * 100).toFixed(1) : "–"} tone={net >= 0 ? "up" : "down"} />
     </div>
   );
 }
@@ -265,8 +302,11 @@ function Summary({ rows }: { rows: readonly HandRow[] }) {
 export function Situations({
   rows,
   renderGrid,
+  game,
 }: {
   rows: readonly HandRow[];
+  /** One game (its own filters and units), or null/undefined for every game together. */
+  game?: GameKind | null;
   renderGrid: (grid: HandGrid, onFilterHand: (cls: string) => void, handsOf: (cls: string) => HandRow[], openHand: (row: HandRow) => void) => ReactNode;
 }) {
   const [filter, setFilter] = useState<RowFilter>(anyFilter());
@@ -276,11 +316,11 @@ export function Situations({
   const grid = useMemo(() => gridOf(matching), [matching]);
   return (
     <>
-      <Filters rows={rows} filter={filter} setFilter={setFilter} handText={handText} setHandText={setHandText} />
+      <Filters rows={rows} filter={filter} setFilter={setFilter} handText={handText} setHandText={setHandText} game={game} />
       <p className="career-note">
         {count(matching.length)} of {count(rows.length)} hands match.
       </p>
-      <Summary rows={matching} />
+      <Summary rows={matching} game={game} />
       {renderGrid(
         grid,
         (cls) => {
@@ -327,7 +367,8 @@ export function HandList({ rows, onOpen }: { rows: readonly HandRow[]; onOpen: (
           <span className="hand-list-label">{r.label}</span>
           <span>{r.cards}</span>
           <span>
-            {r.position} · {r.players}-max
+            {r.position ? `${r.position} · ` : ""}
+            {r.players}-handed
           </span>
           <span>{Math.round(stackBb(r))} BB</span>
           <span className={netBb(r) > 0 ? "finish-up" : netBb(r) < 0 ? "finish-down" : ""}>{netBb(r) === 0 ? "±0" : bbText(netBb(r))}</span>
@@ -444,7 +485,8 @@ function Highlight({ title, row, children, onOpen }: { title: string; row: HandR
         <>
           <div className="highlight-main">{children}</div>
           <div className="highlight-sub">
-            Hand {row.label} · {row.cards} · {row.position}, {row.players}-handed · Level {row.level}
+            Hand {row.label} · {row.cards} · {row.position ? `${row.position}, ` : ""}
+            {row.players}-handed · Level {row.level}
           </div>
         </>
       ) : (

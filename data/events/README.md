@@ -55,7 +55,7 @@ Amounts, depending on the game:
 |---|---|
 | No-limit / pot-limit (Hold'em, Omaha) | `small_blind`, `big_blind`, `ante` (the big blind ante; blank if none) |
 | Limit flop games (Limit Hold'em, Omaha Hi-Lo) | `small_bet`, `big_bet` (blinds are half and all of the small bet unless you fill `small_blind` / `big_blind`) |
-| Stud games (Stud, Stud 8, Razz) | `ante`, `bring_in`, `small_bet`, `big_bet` |
+| Stud games (Stud, Stud 8, Razz) | `ante`, `bring_in`, `small_bet`, `big_bet` (in `structures.csv` today: `small_blind` = bring-in, `big_blind` = small bet, `ante` = ante; the big bet is twice the small bet) |
 | Draw games | `small_blind`, `big_blind` for no-limit; `small_bet`, `big_bet` for limit |
 
 Mixed events: give each level **one row per game** with the same level number, and the game's name in `game`, in rotation order (see the H.O.R.S.E. example). Leave `game` blank for single-game sheets.

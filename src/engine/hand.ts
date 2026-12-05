@@ -7,7 +7,9 @@
  */
 import {
   applyAction,
+  openStreet,
   startHand as startBetting,
+  STUD_STREETS,
   type Action,
   type BettingState,
   type HandSetup,
@@ -17,26 +19,34 @@ import { createDeck, deal, shuffle, type Card } from "./cards";
 import { holeCardCount, type GameKind } from "./games";
 import { resolveHand, type HandResult } from "./pots";
 import { createRng } from "./rng";
+import { bringInSeat, hasOpenPair, isStud, openerSeat } from "./stud";
 
 export interface HandConfig extends HandSetup {
   /** Decides the shuffle. */
   readonly seed: number;
   /** Hold'em (two hole cards) if missing; Omaha deals four. */
   readonly game?: GameKind;
+  /** Stud: the bring-in amount (the small bet is `bigBlind`; antes from everyone, `anteType` "each"). Missing: `smallBlind`, as tournament levels give it. */
+  readonly bringIn?: number;
 }
 
 export interface Hand {
   readonly config: HandConfig;
   readonly betting: BettingState;
-  /** The hole cards, by seat: two in Hold'em, four in Omaha. */
+  /**
+   * The hole cards, by seat: two in Hold'em, four in Omaha. Stud: every card a
+   * player has been dealt, in order (two down, four up, one down: `isUpCard`).
+   */
   readonly holeCards: readonly (readonly Card[])[];
-  /** Community cards dealt so far. */
+  /** Community cards dealt so far. Stud: none, or the one seventh-street card when the deck runs short. */
   readonly board: readonly Card[];
   /** Cards still in the deck, top first. */
   readonly deck: readonly Card[];
 }
 
-const BOARD_CARDS: Record<Street, number> = { preflop: 0, flop: 3, turn: 4, river: 5 };
+const BOARD_CARDS: Record<Street, number> = { preflop: 0, flop: 3, turn: 4, river: 5, third: 0, fourth: 0, fifth: 0, sixth: 0, seventh: 0 };
+/** Stud: cards each player holds once a street is dealt. */
+const STUD_CARDS: Partial<Record<Street, number>> = { third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7 };
 
 /** Deals board cards to match where the betting has got to. */
 function dealBoard(betting: BettingState, board: readonly Card[], deck: readonly Card[]) {
@@ -51,6 +61,7 @@ function dealBoard(betting: BettingState, board: readonly Card[], deck: readonly
 
 /** Shuffles, posts blinds and antes, and deals the hole cards (two each in Hold'em, four in Omaha). */
 export function dealHand(config: HandConfig): Hand {
+  if (isStud(config.game)) return dealStud(config);
   const betting = startBetting(config);
   const deck = shuffle(createDeck(), createRng(config.seed));
   const seatCount = config.stacks.length;
@@ -71,7 +82,66 @@ export function dealHand(config: HandConfig): Hand {
 /** Applies the action of the player to act, dealing the next street when a round ends. */
 export function actInHand(hand: Hand, action: Action): Hand {
   const betting = applyAction(hand.betting, action);
+  if (isStud(hand.config.game)) return studDealt(hand, betting);
   return { ...hand, betting, ...dealBoard(betting, hand.board, hand.deck) };
+}
+
+/** Seats from the dealer's left round to the button: Stud deals each street in this order. */
+const fromButtonLeft = (button: number, count: number) => Array.from({ length: count }, (_, i) => (button + 1 + i) % count);
+
+/**
+ * Stud: shuffles, deals third street (two down, one up each), finds the
+ * bring-in (lowest up card in Stud, highest in Razz, among players with chips
+ * left after the ante) and posts antes.
+ */
+function dealStud(config: HandConfig): Hand {
+  const deck = shuffle(createDeck(), createRng(config.seed));
+  const count = config.stacks.length;
+  const holeCards: Card[][] = config.stacks.map(() => []);
+  for (let round = 0; round < 3; round++) for (const seat of fromButtonLeft(config.button, count)) holeCards[seat]!.push(...deal(deck, 1));
+  const ante = config.ante ?? 0;
+  const game = config.game!;
+  // Tournament levels carry the bring-in as the small blind (the small bet as the big blind).
+  const asked = config.bringIn ?? (config.smallBlind > 0 ? config.smallBlind : Math.round(config.bigBlind / 3));
+  const bringIn = Math.max(1, Math.min(asked, config.bigBlind));
+  const seat = bringInSeat(game, holeCards.map((h) => h[2]!), (s) => config.stacks[s]! > ante);
+  // Stud's own rules, whatever the caller's blind-game settings: antes from everyone, fixed limits, no dead blind.
+  const studConfig: HandConfig = { ...config, anteType: "each", limit: true, potLimit: undefined, deadSmallBlind: undefined, bringIn };
+  const betting = startBetting({ ...studConfig, stud: { bringIn, bringInSeat: Math.max(0, seat) } });
+  return studDealt({ config: studConfig, betting, holeCards, board: [], deck }, betting, true);
+}
+
+/**
+ * Stud, after an action: deals each street the betting has moved to (to the
+ * players still in, one card each; all of them when the hand runs out all in),
+ * then opens the new street at the best hand showing (the lowest in Razz).
+ */
+function studDealt(hand: Hand, betting: BettingState, fresh = false): Hand {
+  const game = hand.config.game!;
+  const count = betting.players.length;
+  const live = (seat: number) => !betting.players[seat]!.folded;
+  const target = betting.status === "showdown" ? 7 : betting.status === "uncontested" ? 0 : STUD_CARDS[betting.street]!;
+  const holeCards = hand.holeCards.map((h) => h.slice());
+  const deck = hand.deck.slice();
+  let board = hand.board;
+  const order = fromButtonLeft(betting.button, count).filter(live);
+  // Cards each player has (a community seventh card counts for everyone).
+  const dealtTo = Math.max(...order.map((s) => holeCards[s]!.length)) + board.length;
+  for (let cards = dealtTo + 1; cards <= target; cards++) {
+    // Seventh street with too few cards left for everyone: one card face up in the middle, for all.
+    if (cards === 7 && deck.length < order.length) {
+      board = [...board, ...deal(deck, 1)];
+      continue;
+    }
+    for (const seat of order) holeCards[seat]!.push(...deal(deck, 1));
+  }
+  let next = betting;
+  const newStreet = fresh || betting.street !== hand.betting.street;
+  if (!fresh && newStreet && betting.status === "betting" && STUD_STREETS.indexOf(betting.street) >= 1) {
+    const opener = openerSeat(game, holeCards, betting.button, live);
+    next = openStreet(betting, opener, game === "stud" && betting.street === "fourth" && hasOpenPair(holeCards, live));
+  }
+  return { ...hand, betting: next, holeCards, board, deck };
 }
 
 export function isHandOver(hand: Hand): boolean {

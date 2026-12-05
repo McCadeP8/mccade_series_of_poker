@@ -17,6 +17,7 @@ import structuresCsv from "../../data/events/structures.csv?raw";
 import headsUpCsv from "../../data/events/heads_up.csv?raw";
 import { gridHoleCards, sortHoleCards } from "./sortCards";
 import { bestHighFive, describeLow } from "../engine/games";
+import { isStud, isUpCard } from "../engine/stud";
 import { eventOptions as libraryEventOptions, parseCsv, PLAYABLE_GAMES, readLibrary } from "../events/library";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { botView } from "../bots/botInput";
@@ -155,7 +156,7 @@ const BOT_SHOWN_MS = [250, 750] as const;
 const POT_PRESETS: [string, number][] = [["25%", 0.25], ["33%", 1 / 3], ["50%", 0.5], ["75%", 0.75], ["100%", 1]];
 /** All-in runout pacing, in milliseconds. */
 const RUNOUT = { allInPause: 5000, betweenFlopCards: 1000, beforeTurn: 5000, beforeRiver: 8000, afterRiver: 1500 };
-const BOARD_CARDS = { preflop: 0, flop: 3, turn: 4, river: 5 } as const;
+const BOARD_CARDS = { preflop: 0, flop: 3, turn: 4, river: 5, third: 0, fourth: 0, fifth: 0, sixth: 0, seventh: 0 } as const;
 /** Dealing: the gap between cards going out, in ms. */
 const DEAL_STEP = 150;
 /** Board cards: the burn goes first, then each card this long after the last. */
@@ -233,7 +234,8 @@ function handLogLines(session: Session, withResult = true): LogLine[] {
   const lines: LogLine[] = [{ key: `h${n}`, text: `Hand ${session.handLabel ?? n}${times}`, kind: "hand", hand: n }];
   const positions = positionNames(hand.betting.players.length, hand.betting.button);
   const nameOf = (seat: number) => session.players[session.seats[seat]!]!.name;
-  const who = (seat: number) => `${positions[seat]} ${nameOf(seat)}`;
+  // Stud has no blinds or fixed positions: who acts first goes by the cards.
+  const who = (seat: number) => (isStud(hand.config.game) ? nameOf(seat) : `${positions[seat]} ${nameOf(seat)}`);
   let street = "";
   hand.betting.log.forEach((record, index) => {
     if (record.street !== street) {
@@ -249,16 +251,17 @@ function handLogLines(session: Session, withResult = true): LogLine[] {
     if (hand.board.length > 0) lines.push({ key: `${n}b`, text: `Board: ${hand.board.map(cardText).join(" ")}` });
     lines.push({ key: `${n}r`, text: "Result", kind: "street" });
     // At a showdown, lay the hands out: each player's best five cards, winners first.
-    if (hand.betting.status === "showdown" && hand.board.length === 5) {
+    if (hand.betting.status === "showdown" && (hand.board.length === 5 || isStud(hand.config.game))) {
+      const razz = hand.config.game === "razz";
       const winning = new Set(result.pots.flatMap((pot) => [...pot.winners, ...(pot.lowWinners ?? [])]));
       const shown = hand.betting.players
         .map((p, seat) => ({ seat, rank: result.ranks[seat] }))
         .filter((x) => !hand.betting.players[x.seat]!.folded && x.rank)
-        .sort((x, y) => Number(winning.has(y.seat)) - Number(winning.has(x.seat)) || y.rank!.score - x.rank!.score);
+        .sort((x, y) => Number(winning.has(y.seat)) - Number(winning.has(x.seat)) || (razz ? result.lows![x.seat]!.score - result.lows![y.seat]!.score : y.rank!.score - x.rank!.score));
       shown.forEach(({ seat, rank }, i) => {
-        const five = bestHighFive(hand.config.game ?? "holdem", hand.holeCards[seat]!, hand.board).map(cardText).join(" ");
         const low = result.lows?.[seat];
-        const what = `${describeHand(rank!)}${result.lows ? `; ${low ? `low ${describeLow(low)}` : "no low"}` : ""}`;
+        const five = (razz ? low!.cards : bestHighFive(hand.config.game ?? "holdem", hand.holeCards[seat]!, hand.board)).map(cardText).join(" ");
+        const what = razz ? `${describeLow(low!)} low` : `${describeHand(rank!)}${result.lows ? `; ${low ? `low ${describeLow(low)}` : "no low"}` : ""}`;
         const verb = winning.has(seat) ? "won with" : i > 0 && winning.size > 0 ? "over" : "showed";
         const text = winning.has(seat) ? `${who(seat)} won with ${five} (${what})` : `${verb} ${who(seat)} ${five} (${what})`;
         lines.push({ key: `${n}sd${seat}`, text, kind: winning.has(seat) ? "win" : undefined });
@@ -572,15 +575,22 @@ function actionText(record: ActionRecord): string {
     case "call":
       return `Call ${chips(record.amount)}${allIn}`;
     case "bet":
-      return `Bet ${chips(record.to)}${allIn}`;
+      // Stud's third street: the first bet completes the bring-in to the small bet.
+      return `${record.street === "third" ? "Complete to" : "Bet"} ${chips(record.to)}${allIn}`;
     case "raise":
       return `Raise to ${chips(record.to)}${allIn}`;
+    case "bringIn":
+      return `Bring-in ${chips(record.amount)}${allIn}`;
   }
 }
 
 
-function ActionBar({ legal, pot, currentBet, bigBlind, allInTo, onAction }: {
+function ActionBar({ legal, pot, currentBet, bigBlind, allInTo, limit, complete, onAction }: {
   legal: LegalActions;
+  /** Fixed-limit betting: a raise is one size (Stud's open pair: a small or a big bet). */
+  limit?: boolean;
+  /** Stud's third street, still at the bring-in: a raise completes to the small bet. */
+  complete?: boolean;
   /** Your all-in total for the street (in Limit the one raise size is usually less). */
   allInTo: number;
   pot: number;
@@ -601,7 +611,9 @@ function ActionBar({ legal, pot, currentBet, bigBlind, allInTo, onAction }: {
   // A pot-sized raise: match the bet, then raise by the size of the pot that makes.
   const potRaise = (fraction: number) => clamp(currentBet + fraction * (pot + legal.callAmount));
   const valid = Number.isInteger(amount) && amount >= legal.minRaiseTo && amount <= legal.maxRaiseTo;
-  const verb = legal.canCheck ? "Bet" : "Raise to";
+  const verb = complete ? "Complete to" : legal.canCheck ? "Bet" : "Raise to";
+  // Stud High's open pair: the first bet on fourth street is a small or a big bet, two buttons.
+  const twoSizes = limit && legal.canRaise && legal.minRaiseTo < legal.maxRaiseTo && legal.maxRaiseTo < allInTo;
   // Enter in the amount box bets or raises that amount, as if the button were clicked.
   const submitOnEnter = (event: { key: string; preventDefault: () => void }) => {
     if (event.key !== "Enter" || !legal.canRaise) return;
@@ -612,21 +624,27 @@ function ActionBar({ legal, pot, currentBet, bigBlind, allInTo, onAction }: {
   return (
     <div className="action-bar">
       <div className="action-buttons">
-        <button className="btn btn-fold" onClick={() => onAction({ type: "fold" })}>Fold</button>
+        {/* The Stud bring-in can't fold: bring it in or complete. */}
+        {!legal.mustBringIn && <button className="btn btn-fold" onClick={() => onAction({ type: "fold" })}>Fold</button>}
         {legal.canCheck ? (
           <button className="btn btn-call" onClick={() => onAction({ type: "check" })}>Check</button>
         ) : (
           <button className="btn btn-call" onClick={() => onAction({ type: "call" })}>
-            Call {chips(legal.callAmount)}
+            {legal.mustBringIn ? "Bring in" : "Call"} {chips(legal.callAmount)}
           </button>
         )}
-        {legal.canRaise && (
+        {twoSizes ? (
+          <>
+            <button className="btn btn-raise" onClick={() => onAction({ type: "raise", to: legal.minRaiseTo })}>{verb} {chips(legal.minRaiseTo)}</button>
+            <button className="btn btn-raise" onClick={() => onAction({ type: "raise", to: legal.maxRaiseTo })}>{verb} {chips(legal.maxRaiseTo)}</button>
+          </>
+        ) : legal.canRaise && (
           <button className="btn btn-raise" disabled={!valid} onClick={() => onAction({ type: "raise", to: amount })}>
             {amount >= allInTo ? `All-in ${chips(amount)}` : `${verb} ${chips(amount)}`}
           </button>
         )}
       </div>
-      {legal.canRaise && legal.minRaiseTo < legal.maxRaiseTo && (
+      {legal.canRaise && legal.minRaiseTo < legal.maxRaiseTo && !twoSizes && (
         <div className="sizing">
           <div className="presets">
             <button onClick={() => setAmount(legal.minRaiseTo)}>Min</button>
@@ -1272,12 +1290,14 @@ function Game({
   // All-in before the river: the rest of the board comes out slowly. Cards are
   // tabled at once; after a pause the flop comes one card a second, then the
   // turn, then the river, each after a longer wait.
+  const stud = isStud(hand.config.game);
   const runoutFrom = useMemo(() => {
-    if (!result || betting.status !== "showdown") return null;
+    // Stud has no board to run out: the cards to come are dealt to the players at once.
+    if (!result || betting.status !== "showdown" || stud) return null;
     const last = betting.log[betting.log.length - 1];
     const shownAtEnd = last ? BOARD_CARDS[last.street] : 0;
     return shownAtEnd < 5 ? shownAtEnd : null;
-  }, [result, betting]);
+  }, [result, betting, stud]);
   const [runout, setRunout] = useState({ hand: 0, shown: 0, done: true });
   useEffect(() => {
     if (runoutFrom === null) return;
@@ -1775,7 +1795,9 @@ function Game({
   // After a showdown: the five cards that won the main pot (each winner's, if it was split).
   const cardKey = (c: Card) => `${c.rank}${c.suit}`;
   const winningCards = new Set<string>(
-    showdown && hand.board.length === 5
+    showdown && hand.config.game === "razz"
+      ? (shownResult!.pots[0]?.winners ?? []).flatMap((seat) => shownResult!.lows![seat]!.cards.map(cardKey))
+      : showdown && (hand.board.length === 5 || stud)
       ? [
           ...(shownResult!.pots[0]?.winners ?? []).flatMap((seat) => bestHighFive(hand.config.game ?? "holdem", hand.holeCards[seat]!, hand.board).map(cardKey)),
           ...(shownResult!.pots[0]?.lowWinners ?? []).flatMap((seat) => shownResult!.lows![seat]!.cards.map(cardKey)),
@@ -1790,7 +1812,7 @@ function Game({
 
   // ---- Animation bookkeeping ----
   const potY = table.cy + 77;
-  const burns = boardShown.length >= 5 ? 3 : boardShown.length >= 4 ? 2 : boardShown.length >= 3 ? 1 : 0;
+  const burns = stud ? 0 : boardShown.length >= 5 ? 3 : boardShown.length >= 4 ? 2 : boardShown.length >= 3 ? 1 : 0;
   // In a runout from preflop the flop comes a card a second, so its cards don't stagger.
   const flopTogether = !(runoutFrom !== null && runoutFrom < 3);
   const streetKey = `${session.handNumber}-${betting.street}-${result ? "end" : "live"}`;
@@ -1944,12 +1966,14 @@ function Game({
         <div className="tournament-info">
           <span className="info-main">
             {dayLabel}Level {session.levelIndex + 1} ·{" "}
-            {`Blinds ${plain(blinds.smallBlind)}/${plain(blinds.bigBlind)} · ${options.limit ? `Limits ${plain(blinds.bigBlind)}/${plain(blinds.bigBlind * 2)}` : `Ante ${plain(blinds.ante)}`}`}
-            {blindsJustRose && <span className="blinds-up">Blinds up</span>}
+            {isStud(options.game)
+              ? `Ante ${plain(blinds.ante)} · Bring-in ${plain(blinds.smallBlind)} · Limits ${plain(blinds.bigBlind)}/${plain(blinds.bigBlind * 2)}`
+              : `Blinds ${plain(blinds.smallBlind)}/${plain(blinds.bigBlind)} · ${options.limit ? `Limits ${plain(blinds.bigBlind)}/${plain(blinds.bigBlind * 2)}` : `Ante ${plain(blinds.ante)}`}`}
+            {blindsJustRose && <span className="blinds-up">{isStud(options.game) ? "Limits up" : "Blinds up"}</span>}
           </span>
           <span>
             {upcoming
-              ? `Next: ${plain(upcoming.smallBlind)}/${plain(upcoming.bigBlind)} ${
+              ? `Next: ${isStud(options.game) ? `limits ${plain(upcoming.bigBlind)}/${plain(upcoming.bigBlind * 2)}` : `${plain(upcoming.smallBlind)}/${plain(upcoming.bigBlind)}`} ${
                   levelLeft !== null
                     ? levelLeft > 0
                       ? `in ${formatBank(levelLeft)}`
@@ -2053,12 +2077,14 @@ function Game({
               {levelLeft === null ? "Final" : levelLeft > 0 ? formatBank(levelLeft) : "0:00"}
             </div>
             <div className="level-clock-blinds">
-              {`${plain(blinds.smallBlind)} / ${plain(blinds.bigBlind)} · ${options.limit ? `limits ${plain(blinds.bigBlind)} / ${plain(blinds.bigBlind * 2)}` : `ante ${plain(blinds.ante)}`}`}
+              {isStud(options.game)
+                ? `${plain(blinds.bigBlind)} / ${plain(blinds.bigBlind * 2)} · ante ${plain(blinds.ante)} · bring-in ${plain(blinds.smallBlind)}`
+                : `${plain(blinds.smallBlind)} / ${plain(blinds.bigBlind)} · ${options.limit ? `limits ${plain(blinds.bigBlind)} / ${plain(blinds.bigBlind * 2)}` : `ante ${plain(blinds.ante)}`}`}
             </div>
             {upcoming && (
               <div className="level-clock-next">
                 {levelLeft === 0 ? "Up next hand: " : "Next: "}
-                {`${plain(upcoming.smallBlind)} / ${plain(upcoming.bigBlind)}`}
+                {isStud(options.game) ? `${plain(upcoming.bigBlind)} / ${plain(upcoming.bigBlind * 2)}` : `${plain(upcoming.smallBlind)} / ${plain(upcoming.bigBlind)}`}
               </div>
             )}
             {lateRegLeft !== null && (
@@ -2099,7 +2125,8 @@ function Game({
                       <CardView key={`${session.handNumber}-burn${k}`} small className="burn-in" style={{ "--burn-offset": `${k * 3}px` } as CSSProperties} />
                     ))}
                   </div>
-                  {[0, 1, 2, 3, 4].map((index) => {
+                  {/* Stud: no board, only the one community card when the deck runs short on seventh street. */}
+                  {(stud ? boardShown.map((_, i) => i) : [0, 1, 2, 3, 4]).map((index) => {
                     const card = boardShown[index];
                     if (!card) return <span key={index} className="card card-empty" />;
                     // The flop's three cards land one after another, after the burn.
@@ -2153,8 +2180,8 @@ function Game({
             ].join(" ");
             const markers = [
               tableSeat === session.button ? "D" : "",
-              handSeat >= 0 && handSeat === betting.smallBlindSeat ? "SB" : "",
-              handSeat >= 0 && handSeat === betting.bigBlindSeat ? "BB" : "",
+              !stud && handSeat >= 0 && handSeat === betting.smallBlindSeat ? "SB" : "",
+              !stud && handSeat >= 0 && handSeat === betting.bigBlindSeat ? "BB" : "",
             ].filter(Boolean);
             const angle = playerAngle(tableSeat);
             const seatPoint = pointOnTable(table, angle, insets.seat);
@@ -2199,7 +2226,9 @@ function Game({
             // What the plate says under the name: a finishing place, a shown hand, or the last action.
             const plateLine = out
               ? `Out · ${ordinal(place)}`
-              : rank
+              : rank && hand.config.game === "razz"
+                ? `${describeLow(result!.lows![handSeat]!)} low`
+                : rank
                 ? `${describeHand(rank)}${result!.lows?.[handSeat] ? ` · ${describeLow(result!.lows[handSeat]!)}` : ""}`
                 : action
                   ? actionText(action)
@@ -2210,6 +2239,37 @@ function Game({
             return (
               <div key={tableSeat}>
                 <div className={classes} style={at(seatPoint)}>
+                  {stud ? (
+                    <div className={`seat-cards seat-cards-four seat-cards-stud${tableSeat === HERO ? " stud-hero" : ""}`}>
+                      {dealtIn &&
+                        hand.holeCards[handSeat]!.map((c, round) => {
+                          // Up cards (third to sixth) face up for everyone; down cards only to you, or at a showdown.
+                          const faceUp = isUpCard(round) || reveal;
+                          // Each street goes round the players still in from the dealer's left, a card at a time.
+                          const n = session.seats.length;
+                          const from = session.seats.indexOf(session.button);
+                          const offset = (s: number) => (s - from - 1 + n) % n;
+                          const order =
+                            round < 3
+                              ? round * n + offset(handSeat)
+                              : hand.holeCards.filter((h, s) => h.length > round && offset(s) < offset(handSeat)).length;
+                          const style = {
+                            "--dx": `${table.cx - seatPoint.x}px`,
+                            "--dy": `${table.cy - seatPoint.y}px`,
+                            "--deal-delay": `${order * (round < 3 ? (DEAL_STEP * 2) / 3 : DEAL_STEP)}ms`,
+                          } as CSSProperties;
+                          return (
+                            <CardView
+                              key={`${session.handNumber}-${round}`}
+                              card={faceUp ? c : undefined}
+                              small={tableSeat !== HERO}
+                              className={(state!.folded ? "deal-in muck" : "deal-in") + (isUpCard(round) ? " stud-up" : " stud-down") + highlight(faceUp ? c : undefined, tableSeat)}
+                              style={style}
+                            />
+                          );
+                        })}
+                    </div>
+                  ) : (
                   <div
                     className={`seat-cards${holeCount > 2 ? " seat-cards-four" : ""}${holeCount > 2 && tableSeat === HERO && display.sortCards ? " hole-grid" : ""}`}
                     style={{ "--cols": Math.max(2, holeCount - 2) } as CSSProperties}
@@ -2269,6 +2329,7 @@ function Game({
                         );
                       })}
                   </div>
+                  )}
                   <div
                     className={`plate${tableSeat === HERO ? " plate-hero" : ""}${canOpen ? " plate-clickable" : ""}`}
                     style={profile ? ({ "--main": profile.colors.main, "--accent": profile.colors.accent } as CSSProperties) : (plateStyle(HERO_PLAYER) as CSSProperties)}
@@ -2595,6 +2656,7 @@ function Game({
           buyIn={options.buyIn ?? 1}
           dayEnds={tour.bracket ? [] : dayEndsPlan(tour)}
           limit={!!tour.options.limit}
+          stud={isStud(tour.options.game)}
           note={
             yourMatch
               ? `${bracketStages(tour.options)[yourMatch.stage]!.label} · ${matchLabel(tour, yourMatch)} (round ${yourMatch.round} of ${tour.options.bracket!.rounds.length}) · ${plain(tour.options.bracket!.rounds[yourMatch.round - 1]!.startingStack)} chips each · every match starts again at level 1`
@@ -2781,6 +2843,8 @@ function Game({
             pot={potTotal(betting)}
             currentBet={betting.currentBet}
             bigBlind={blinds.bigBlind}
+            limit={betting.limit}
+            complete={stud && betting.street === "third" && betting.currentBet < betting.bigBlind}
             allInTo={betting.players[heroHandSeat]!.committed + betting.players[heroHandSeat]!.stack}
             onAction={(action) => act(session, action)}
           />

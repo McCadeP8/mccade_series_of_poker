@@ -17,3 +17,8 @@ for (const [lo, hi] of [[0, 30], [30, 45], [45, 60], [60, 75], [75, 85], [85, 10
 const plain = (x: (typeof ex)[number]) => !x.e.omaha && !x.e.omahaHiLo;
 const feel = ex.filter(plain).map((x) => x.e.omahaFeel);
 console.log(`Omaha feel (no Omaha badge): mean ${(feel.reduce((a, b) => a + b, 0) / feel.length).toFixed(2)}, below -0.5 ${share((x) => plain(x) && x.e.omahaFeel < -0.5)}, above 0.5 ${share((x) => plain(x) && x.e.omahaFeel > 0.5)}`);
+const anyStud = (x: (typeof ex)[number]) => x.e.stud || x.e.studHiLo || x.e.razz;
+console.log(
+  `Stud experts ${share((x) => x.e.stud)}, Stud Hi-Lo ${share((x) => x.e.studHiLo)}, Razz ${share((x) => x.e.razz)}; any Stud ${share(anyStud)}, two or more ${share((x) => [x.e.stud, x.e.studHiLo, x.e.razz].filter(Boolean).length >= 2)}; ` +
+    `average overall: Stud experts ${(ex.filter(anyStud).reduce((a, x) => a + x.p.overall, 0) / Math.max(1, ex.filter(anyStud).length)).toFixed(1)}, pool ${(ex.reduce((a, x) => a + x.p.overall, 0) / ex.length).toFixed(1)}`,
+);

@@ -67,3 +67,23 @@ describe("expert badges", () => {
     expect(entryWeight(pool.find(omahaIn)!, "omaha")).toBeGreaterThan(1);
   });
 });
+
+describe("Stud badges", () => {
+  it("go to about 2% each for Stud, Stud Hi-Lo and Razz, often to the same players, and draw them to their events", () => {
+    for (const k of ["stud", "studHiLo", "razz"] as const) {
+      const share = pool.filter((p) => expertiseOf(p)[k]).length / pool.length;
+      expect(share).toBeGreaterThan(0.012);
+      expect(share).toBeLessThan(0.03);
+    }
+    const razz = pool.filter((p) => expertiseOf(p).razz);
+    expect(razz.filter((p) => expertiseOf(p).stud || expertiseOf(p).studHiLo).length / razz.length).toBeGreaterThan(0.3);
+    const expert = pool.find((p) => expertiseOf(p).razz && !expertiseOf(p).stud)!;
+    expect(isExpertIn(expert, "razz")).toBe(true);
+    expect(isExpertIn(expert, "stud")).toBe(false);
+    expect(entryWeight(expert, "razz")).toBeGreaterThan(entryWeight(expert, "stud"));
+    expect(playSkills(expert, "razz").accuracy).toBeGreaterThan(expert.skills.accuracy);
+    // Everyone else brings a Stud feel of their own.
+    const others = pool.filter((p) => !expertiseOf(p).stud && !expertiseOf(p).studHiLo && !expertiseOf(p).razz).slice(0, 300);
+    expect(others.filter((p) => playSkills(p, "stud").accuracy !== p.skills.accuracy).length).toBeGreaterThan(200);
+  });
+});
