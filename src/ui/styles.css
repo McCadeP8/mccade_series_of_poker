@@ -1537,7 +1537,7 @@ body {
 .seat-cards-four { gap: 0; }
 .seat-cards-four > .card + .card { margin-left: calc(var(--card-w) * -0.42); }
 /* Sort Cards in Omaha: a 2x2 grid. The back row sits above, showing the top of each card; the front row (the two your hand uses) overlaps it. */
-.seat-cards.hole-grid { position: relative; display: block; width: calc(var(--card-w) * 2 + 4px); height: calc(var(--card-w) * (1.4 + 0.52)); min-height: 0; }
+.seat-cards.hole-grid { position: relative; display: block; width: calc(var(--cols, 2) * (var(--card-w) + 4px) - 4px); height: calc(var(--card-w) * (1.4 + 0.52)); min-height: 0; }
 .grid-slot {
   position: absolute;
   left: calc(var(--col) * (var(--card-w) + 4px));

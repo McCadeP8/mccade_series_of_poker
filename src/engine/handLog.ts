@@ -304,7 +304,7 @@ export function buildHandLog(hand: Hand, result: HandResult, meta: HandLogMeta):
   return { hand: handRow, players, actions };
 }
 
-export type Variant = "NLHE" | "LHE" | "PLO" | "PLO8" | "LO" | "O8";
+export type Variant = "NLHE" | "LHE" | "PLO" | "PLO8" | "LO" | "O8" | "PLO5" | "BIGO";
 const VARIANTS: Record<Variant, Pick<HandConfig, "game" | "limit" | "potLimit">> = {
   NLHE: {},
   LHE: { limit: true },
@@ -312,6 +312,8 @@ const VARIANTS: Record<Variant, Pick<HandConfig, "game" | "limit" | "potLimit">>
   PLO8: { game: "omaha8", potLimit: true },
   LO: { game: "omaha", limit: true },
   O8: { game: "omaha8", limit: true },
+  PLO5: { game: "omaha5", potLimit: true },
+  BIGO: { game: "bigO", potLimit: true },
 };
 /** A hand's game, as the log names it. */
 export function variantOf(config: Pick<HandConfig, "game" | "limit" | "potLimit">): Variant {

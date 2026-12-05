@@ -6,11 +6,15 @@
 import type { Card } from "./cards";
 import { bestFive, rankHand, type HandRank } from "./handRank";
 
-/** holdem: two hole cards. omaha: four, high hand only. omaha8: four, the pot split high and low (8 or better). */
-export type GameKind = "holdem" | "omaha" | "omaha8";
+/**
+ * holdem: two hole cards. omaha: four, high hand only. omaha8: four, the pot
+ * split high and low (8 or better). omaha5: five, high only (5-card PLO).
+ * bigO: five, high and low (Big O). Every Omaha hand uses exactly two hole cards.
+ */
+export type GameKind = "holdem" | "omaha" | "omaha8" | "omaha5" | "bigO";
 
-export const holeCardCount = (game: GameKind = "holdem") => (game === "holdem" ? 2 : 4);
-export const isHiLo = (game: GameKind = "holdem") => game === "omaha8";
+export const holeCardCount = (game: GameKind = "holdem") => (game === "holdem" ? 2 : game === "omaha5" || game === "bigO" ? 5 : 4);
+export const isHiLo = (game: GameKind = "holdem") => game === "omaha8" || game === "bigO";
 
 function pairs<T>(xs: readonly T[], k: number): T[][] {
   if (k === 0) return [[]];

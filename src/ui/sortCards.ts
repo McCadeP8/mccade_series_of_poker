@@ -9,7 +9,6 @@
 import type { Card } from "../engine/cards";
 import { bestHighFive } from "../engine/games";
 import { rankHand } from "../engine/handRank";
-import { preflopStrength } from "../engine/handStrength";
 
 export interface CardLayout {
   /** Which dealt card (0 or 1) goes in each place, left to right. */
@@ -61,33 +60,27 @@ export function sortHoleCards(hole: readonly Card[], board: readonly Card[]): Ca
 export interface CardGrid {
   /** Dealt-card indexes in the front row (the two your hand is using), higher first. */
   readonly front: readonly [number, number];
-  /** The other two, in the back row, higher first. */
-  readonly back: readonly [number, number];
+  /** The others (two in Omaha, three in Big O and 5-card PLO), in the back row, higher first. */
+  readonly back: readonly number[];
 }
 
 /**
  * Omaha's four cards as a 2x2 grid: in front, the two your best high hand
- * uses (exactly two in Omaha); before the flop, the best two-card holding
- * among them. The other two sit behind.
+ * uses (exactly two in Omaha); before the flop, the highest pair, else the two highest cards.
+ * The other two sit behind.
  */
 export function gridHoleCards(hole: readonly Card[], board: readonly Card[]): CardGrid {
-  const all = [0, 1, 2, 3];
+  const all = hole.map((_, i) => i);
   let front: number[];
   if (board.length >= 3) {
     const five = bestHighFive("omaha", hole, board);
     front = all.filter((i) => five.includes(hole[i]!));
   } else {
-    let best = -1;
-    front = [0, 1];
-    for (let a = 0; a < 4; a++)
-      for (let b = a + 1; b < 4; b++) {
-        const s = preflopStrength([hole[a]!, hole[b]!]);
-        if (s > best) {
-          best = s;
-          front = [a, b];
-        }
-      }
+    // Before the flop: the highest pair (T-T from K-T-T-2), else the two highest cards (K-8 from K-8-5-2).
+    const high = all.slice().sort((x, y) => hole[y]!.rank - hole[x]!.rank || x - y);
+    const pairAt = high.findIndex((i, k) => k > 0 && hole[high[k - 1]!]!.rank === hole[i]!.rank);
+    front = pairAt > 0 ? [high[pairAt - 1]!, high[pairAt]!] : high.slice(0, 2);
   }
-  const byRank = (xs: number[]) => xs.slice().sort((x, y) => hole[y]!.rank - hole[x]!.rank || x - y) as [number, number];
-  return { front: byRank(front), back: byRank(all.filter((i) => !front.includes(i))) };
+  const byRank = (xs: number[]) => xs.slice().sort((x, y) => hole[y]!.rank - hole[x]!.rank || x - y);
+  return { front: byRank(front) as [number, number], back: byRank(all.filter((i) => !front.includes(i))) };
 }

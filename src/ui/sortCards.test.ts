@@ -38,12 +38,22 @@ describe("Sort Cards", () => {
 });
 
 describe("Sort Cards in Omaha", () => {
-  it("puts the best two-card holding in front before the flop", () => {
+  it("puts the two highest cards in front before the flop", () => {
+    // McCade's K-8-5-2: K and 8 in front, whatever the suits.
+    expect(gridHoleCards(cards("5h Kd 2h 8h"), [])).toEqual({ front: [1, 3], back: [0, 2] });
+    // A pair goes in front: K-T-T-2 shows T-T, with K-2 behind.
+    expect(gridHoleCards(cards("Kd Tc Th 2s"), [])).toEqual({ front: [1, 2], back: [0, 3] });
     // Aces in front; the 7 and 2 behind.
     expect(gridHoleCards(cards("7c Ad 2h As"), [])).toEqual({ front: [1, 3], back: [0, 2] });
   });
   it("puts the two cards the best hand uses in front after the flop", () => {
     // Board 9-T-J: the Q-K make the straight; the aces go behind.
     expect(gridHoleCards(cards("Ad As Qh Kc"), cards("9s Td Jc"))).toEqual({ front: [3, 2], back: [0, 1] });
+  });
+
+  it("sorts five cards (Big O, 5-card PLO) as the two in use in front and three behind", () => {
+    expect(gridHoleCards(cards("3c Ad 9h As 7d"), [])).toEqual({ front: [1, 3], back: [2, 4, 0] });
+    // Board 9-T-J: the Q-K make the straight.
+    expect(gridHoleCards(cards("Ad As Qh Kc 2d"), cards("9s Td Jc"))).toEqual({ front: [3, 2], back: [0, 1, 4] });
   });
 });

@@ -30,6 +30,9 @@ describe("Omaha hands", () => {
     const seven = rankLow("omaha8", cards("7c 5d Kh Ks"), cards("2s 3h 4d Qc Jd"))!;
     const eight = rankLow("omaha8", cards("8c Ad Kh Ks"), cards("2s 3h 4d Qc Jd"))!;
     expect(seven.score).toBeLessThan(eight.score);
+    // Big O: five hole cards, still exactly two of them.
+    expect(describeLow(rankLow("bigO", cards("Ac 2d Kh Ks 3c"), cards("4s 6h 8d Qc Jd"))!)).toBe("8-6-4-2-A");
+    expect(rankHigh("omaha5", cards("As Ks Qc Jh 2d"), cards("2s 5s 8s 9d Td")).name).toBe("Flush");
     // No low in plain Omaha.
     expect(rankLow("omaha", cards("Ac 2d Kh Ks"), cards("3s 6h 8d Qc Jd"))).toBeNull();
   });

@@ -108,7 +108,7 @@ export interface Library {
 }
 
 /** Games the engine can play today. */
-export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU", "LHE", "PLO", "PLO8", "O8"]);
+export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU", "LHE", "PLO", "PLO8", "O8", "BIG O", "PLO5"]);
 
 /** How each playable game in the sheet's `game` column is dealt and bet. */
 const GAME_RULES: Record<string, Pick<TournamentOptions, "limit" | "potLimit" | "game">> = {
@@ -116,6 +116,8 @@ const GAME_RULES: Record<string, Pick<TournamentOptions, "limit" | "potLimit" | 
   PLO: { game: "omaha", potLimit: true },
   PLO8: { game: "omaha8", potLimit: true },
   O8: { game: "omaha8", limit: true },
+  "BIG O": { game: "bigO", potLimit: true },
+  PLO5: { game: "omaha5", potLimit: true },
 };
 
 /** CSV rows as objects by header (quoted fields, commas inside quotes, CRLF or LF). */

@@ -2122,6 +2122,8 @@ function Game({
             // Cards are tabled at a showdown, and as soon as an all-in runout starts.
             const reveal = dealtIn && (tableSeat === HERO || ((showdown || runningOut) && !state!.folded));
             const holeCount = hand.holeCards[handSeat]?.length ?? 2;
+            // Omaha's four or five cards go out faster, so a deal takes about as long as Hold'em's two.
+            const dealStep = (DEAL_STEP * 2) / holeCount;
             const allInNow = dealtIn && state!.allIn && !state!.folded && !shownResult;
             const rank = showdown && dealtIn ? result!.ranks[handSeat] : null;
             const place = placeOf(session, tableSeat);
@@ -2198,7 +2200,10 @@ function Game({
             return (
               <div key={tableSeat}>
                 <div className={classes} style={at(seatPoint)}>
-                  <div className={`seat-cards${holeCount > 2 ? " seat-cards-four" : ""}${holeCount > 2 && tableSeat === HERO && display.sortCards ? " hole-grid" : ""}`}>
+                  <div
+                    className={`seat-cards${holeCount > 2 ? " seat-cards-four" : ""}${holeCount > 2 && tableSeat === HERO && display.sortCards ? " hole-grid" : ""}`}
+                    style={{ "--cols": Math.max(2, holeCount - 2) } as CSSProperties}
+                  >
                     {dealtIn &&
                       Array.from({ length: holeCount }, (_, round) => {
                         // Dealt one at a time from the small blind round, flying in from the middle;
@@ -2208,7 +2213,7 @@ function Game({
                         const style = {
                           "--dx": `${table.cx - seatPoint.x}px`,
                           "--dy": `${table.cy - seatPoint.y}px`,
-                          "--deal-delay": `${order * DEAL_STEP}ms`,
+                          "--deal-delay": `${order * dealStep}ms`,
                         } as CSSProperties;
                         const card = (
                           <CardView
@@ -2221,13 +2226,15 @@ function Game({
                         );
                         if (tableSeat !== HERO || !display.sortCards) return card;
                         // Sort Cards: each card slides to its place (once all are dealt).
-                        if (round === holeCount - 1) heroLandsMs.current = order * DEAL_STEP + DEAL_LAND_MS;
+                        if (round === holeCount - 1) heroLandsMs.current = order * dealStep + DEAL_LAND_MS;
                         if (holeCount > 2) {
                           // Omaha: a 2x2 grid, the two cards your hand uses in front, the other two behind and above.
                           const grid = sortedHand === session.handNumber ? gridHoleCards(hand.holeCards[handSeat]!, boardShown) : null;
-                          const front = grid ? grid.front.indexOf(round) : -1;
-                          const col = grid ? (front >= 0 ? front : grid.back.indexOf(round)) : round % 2;
-                          const row = grid ? (front >= 0 ? 1 : 0) : round < 2 ? 0 : 1;
+                          // Five cards: three behind, the two in front centred under them.
+                          const backCount = holeCount - 2;
+                          const front = grid ? grid.front.indexOf(round) : round >= backCount ? round - backCount : -1;
+                          const col = front >= 0 ? front + (backCount - 2) / 2 : grid ? grid.back.indexOf(round) : round;
+                          const row = front >= 0 ? 1 : 0;
                           return (
                             <span
                               key={`${session.handNumber}-${round}`}

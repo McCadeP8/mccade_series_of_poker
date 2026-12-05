@@ -37,4 +37,24 @@ describe("Omaha events", () => {
       expect(t.players.filter((p) => p.stack > 0)).toHaveLength(1);
     });
   }
+
+  it("reads Big O (#22, #42) and 5-card PLO (#53) and plays them with five cards each", () => {
+    for (const [n, game] of [[22, "bigO"], [42, "bigO"], [53, "omaha5"]] as const) {
+      const e = lib.events.find((x) => x.number === n)!;
+      expect(lib.problems.filter((p) => p.startsWith(`Event ${n}:`))).toEqual([]);
+      expect(eventOptions(e)).toMatchObject({ game, potLimit: true });
+    }
+    for (const n of [22, 53]) {
+      const e = lib.events.find((x) => x.number === n)!;
+      const rng = createRng(n);
+      const decide: Decider = (t, tableId, legal) => {
+        expect(t.tables[tableId]!.hand!.holeCards[legal.seat]).toHaveLength(5);
+        return { action: chooseRandomAction(legal, rng), ms: 3000 };
+      };
+      const options = { ...eventOptions(e), lateRegistration: undefined, reEntry: undefined, flights: 1, dayLevels: undefined, days: undefined, playerCount: 16, seed: n, names: Array.from({ length: 16 }, (_, i) => `P${i}`), heroId: null };
+      const t = playOut(newTournament(options), decide);
+      expect(t.players.reduce((s, p) => s + p.stack, 0)).toBe(16 * e.startingStack);
+      expect(t.players.filter((p) => p.stack > 0)).toHaveLength(1);
+    }
+  });
 });
