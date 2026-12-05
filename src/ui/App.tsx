@@ -15,6 +15,8 @@ import type { EventDef } from "../events/library";
 import eventsCsv from "../../data/events/events.csv?raw";
 import structuresCsv from "../../data/events/structures.csv?raw";
 import headsUpCsv from "../../data/events/heads_up.csv?raw";
+import { gridHoleCards, sortHoleCards } from "./sortCards";
+import { bestHighFive, describeLow } from "../engine/games";
 import { eventOptions as libraryEventOptions, parseCsv, PLAYABLE_GAMES, readLibrary } from "../events/library";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { botView } from "../bots/botInput";
@@ -122,9 +124,14 @@ let HERO_COLORS = { main: DEFAULT_PROFILE.primary, accent: DEFAULT_PROFILE.secon
  * Chip Mode - chips on the table with no amount labels; off shows amounts instead of chips.
  * BB Mode - every amount in big blinds (to one decimal), and bets are entered in big blinds.
  * 4-Color - a four-colour deck: spades black, hearts red, diamonds blue, clubs green.
+ * Sort Cards - your hole cards higher first, and from the turn the one that plays first, the idle one lower (`sortCards.ts`).
  */
-type OptionName = "seeSkill" | "seeStats" | "chipMode" | "bbMode" | "fourColor" | "sound" | "fastBots";
-const OPTION_DEFAULTS: Record<OptionName, boolean> = { seeSkill: true, seeStats: true, chipMode: false, bbMode: false, fourColor: false, sound: true, fastBots: true };
+type OptionName = "seeSkill" | "seeStats" | "chipMode" | "bbMode" | "fourColor" | "sortCards" | "sound" | "fastBots";
+const OPTION_DEFAULTS: Record<OptionName, boolean> = { seeSkill: true, seeStats: true, chipMode: false, bbMode: false, fourColor: false, sortCards: true, sound: true, fastBots: true };
+/** Sort Cards: how long a card takes to land when dealt (the deal-in animation), before your two are sorted. */
+const DEAL_LAND_MS = 450;
+/** Sort Cards: from the turn, the cards move once the new board card has landed. */
+const SORT_AFTER_BOARD_MS = 800;
 function readOption(name: OptionName): boolean {
   try {
     const saved = localStorage.getItem(name);
@@ -241,15 +248,17 @@ function handLogLines(session: Session, withResult = true): LogLine[] {
     lines.push({ key: `${n}r`, text: "Result", kind: "street" });
     // At a showdown, lay the hands out: each player's best five cards, winners first.
     if (hand.betting.status === "showdown" && hand.board.length === 5) {
-      const winning = new Set(result.pots.flatMap((pot) => pot.winners));
+      const winning = new Set(result.pots.flatMap((pot) => [...pot.winners, ...(pot.lowWinners ?? [])]));
       const shown = hand.betting.players
         .map((p, seat) => ({ seat, rank: result.ranks[seat] }))
         .filter((x) => !hand.betting.players[x.seat]!.folded && x.rank)
         .sort((x, y) => Number(winning.has(y.seat)) - Number(winning.has(x.seat)) || y.rank!.score - x.rank!.score);
       shown.forEach(({ seat, rank }, i) => {
-        const five = bestFive([...hand.holeCards[seat]!, ...hand.board]).map(cardText).join(" ");
+        const five = bestHighFive(hand.config.game ?? "holdem", hand.holeCards[seat]!, hand.board).map(cardText).join(" ");
+        const low = result.lows?.[seat];
+        const what = `${describeHand(rank!)}${result.lows ? `; ${low ? `low ${describeLow(low)}` : "no low"}` : ""}`;
         const verb = winning.has(seat) ? "won with" : i > 0 && winning.size > 0 ? "over" : "showed";
-        const text = winning.has(seat) ? `${who(seat)} won with ${five} (${describeHand(rank!)})` : `${verb} ${who(seat)} ${five} (${describeHand(rank!)})`;
+        const text = winning.has(seat) ? `${who(seat)} won with ${five} (${what})` : `${verb} ${who(seat)} ${five} (${what})`;
         lines.push({ key: `${n}sd${seat}`, text, kind: winning.has(seat) ? "win" : undefined });
       });
     }
@@ -257,6 +266,12 @@ function handLogLines(session: Session, withResult = true): LogLine[] {
       const names = pot.winners.map(nameOf).join(" and ");
       const label = index === 0 ? "Main pot" : `Side pot ${index}`;
       const verb = pot.winners.length > 1 ? "split by" : "won by";
+      if (pot.lowWinners) {
+        // Hi-lo: half to the high hand, half to the low (the odd chip goes high).
+        const low = Math.floor(pot.amount / 2);
+        lines.push({ key: `${n}p${index}`, text: `${label} ${chips(pot.amount)}: high ${chips(pot.amount - low)} ${verb} ${names}, low ${chips(low)} ${pot.lowWinners.length > 1 ? "split by" : "won by"} ${pot.lowWinners.map(nameOf).join(" and ")}` });
+        return;
+      }
       lines.push({ key: `${n}p${index}`, text: `${label} ${chips(pot.amount)} ${verb} ${names}` });
     });
     result.refunds.forEach((amount, seat) => {
@@ -1049,11 +1064,20 @@ function Game({
     chipMode: readOption("chipMode"),
     bbMode: readOption("bbMode"),
     fourColor: readOption("fourColor"),
+    sortCards: readOption("sortCards"),
     sound: readOption("sound"),
     fastBots: readOption("fastBots"),
   }));
   setSoundOn(display.sound);
   useEffect(() => unlockOnGesture(), []);
+  /** Sort Cards: the hand whose hole cards are sorted (once both have landed); when your second card lands. */
+  const [sortedHand, setSortedHand] = useState(-1);
+  const heroLandsMs = useRef(DEAL_STEP * 2 + DEAL_LAND_MS);
+  useEffect(() => {
+    const n = session.handNumber;
+    const timer = window.setTimeout(() => setSortedHand(n), heroLandsMs.current);
+    return () => window.clearTimeout(timer);
+  }, [session.handNumber]);
   chipMode = display.chipMode;
   bbMode = display.bbMode;
   currentBb = session.hand?.betting.bigBlind ?? currentLevel(session).bigBlind;
@@ -1736,13 +1760,16 @@ function Game({
   for (const record of betting.log) {
     if (record.street === betting.street || record.type === "fold") lastAction.set(record.seat, record);
   }
-  const winners = new Set(shownResult?.pots.flatMap((pot) => pot.winners.map((seat) => session.seats[seat]!)));
+  const winners = new Set(shownResult?.pots.flatMap((pot) => [...pot.winners, ...(pot.lowWinners ?? [])].map((seat) => session.seats[seat]!)));
   const showdown = shownResult !== null && betting.status === "showdown";
   // After a showdown: the five cards that won the main pot (each winner's, if it was split).
   const cardKey = (c: Card) => `${c.rank}${c.suit}`;
   const winningCards = new Set<string>(
     showdown && hand.board.length === 5
-      ? (shownResult!.pots[0]?.winners ?? []).flatMap((seat) => bestFive([...hand.holeCards[seat]!, ...hand.board]).map(cardKey))
+      ? [
+          ...(shownResult!.pots[0]?.winners ?? []).flatMap((seat) => bestHighFive(hand.config.game ?? "holdem", hand.holeCards[seat]!, hand.board).map(cardKey)),
+          ...(shownResult!.pots[0]?.lowWinners ?? []).flatMap((seat) => shownResult!.lows![seat]!.cards.map(cardKey)),
+        ]
       : [],
   );
   const highlight = (card: Card | undefined, owner: "board" | number) => {
@@ -1991,6 +2018,7 @@ function Game({
               ["chipMode", "Chip Mode"],
               ["bbMode", "BB Mode"],
               ["fourColor", "4-Color"],
+              ["sortCards", "Sort Cards"],
               ["fastBots", "Fast Bots"],
               ["sound", "Sound"],
             ] as [OptionName, string][]).map(([name, label]) => (
@@ -2093,6 +2121,7 @@ function Game({
             const action = dealtIn ? lastAction.get(handSeat) : undefined;
             // Cards are tabled at a showdown, and as soon as an all-in runout starts.
             const reveal = dealtIn && (tableSeat === HERO || ((showdown || runningOut) && !state!.folded));
+            const holeCount = hand.holeCards[handSeat]?.length ?? 2;
             const allInNow = dealtIn && state!.allIn && !state!.folded && !shownResult;
             const rank = showdown && dealtIn ? result!.ranks[handSeat] : null;
             const place = placeOf(session, tableSeat);
@@ -2159,7 +2188,7 @@ function Game({
             const plateLine = out
               ? `Out · ${ordinal(place)}`
               : rank
-                ? describeHand(rank)
+                ? `${describeHand(rank)}${result!.lows?.[handSeat] ? ` · ${describeLow(result!.lows[handSeat]!)}` : ""}`
                 : action
                   ? actionText(action)
                   : stack === 0 && dealtIn
@@ -2169,9 +2198,9 @@ function Game({
             return (
               <div key={tableSeat}>
                 <div className={classes} style={at(seatPoint)}>
-                  <div className="seat-cards">
+                  <div className={`seat-cards${holeCount > 2 ? " seat-cards-four" : ""}${holeCount > 2 && tableSeat === HERO && display.sortCards ? " hole-grid" : ""}`}>
                     {dealtIn &&
-                      [0, 1].map((round) => {
+                      Array.from({ length: holeCount }, (_, round) => {
                         // Dealt one at a time from the small blind round, flying in from the middle;
                         // on a fold the cards slide back toward the middle and vanish.
                         const n = session.seats.length;
@@ -2181,7 +2210,7 @@ function Game({
                           "--dy": `${table.cy - seatPoint.y}px`,
                           "--deal-delay": `${order * DEAL_STEP}ms`,
                         } as CSSProperties;
-                        return (
+                        const card = (
                           <CardView
                             key={`${session.handNumber}-${round}`}
                             card={reveal ? hand.holeCards[handSeat]![round] : undefined}
@@ -2189,6 +2218,37 @@ function Game({
                             className={(state!.folded ? "deal-in muck" : "deal-in") + highlight(reveal ? hand.holeCards[handSeat]![round] : undefined, tableSeat)}
                             style={style}
                           />
+                        );
+                        if (tableSeat !== HERO || !display.sortCards) return card;
+                        // Sort Cards: each card slides to its place (once all are dealt).
+                        if (round === holeCount - 1) heroLandsMs.current = order * DEAL_STEP + DEAL_LAND_MS;
+                        if (holeCount > 2) {
+                          // Omaha: a 2x2 grid, the two cards your hand uses in front, the other two behind and above.
+                          const grid = sortedHand === session.handNumber ? gridHoleCards(hand.holeCards[handSeat]!, boardShown) : null;
+                          const front = grid ? grid.front.indexOf(round) : -1;
+                          const col = grid ? (front >= 0 ? front : grid.back.indexOf(round)) : round % 2;
+                          const row = grid ? (front >= 0 ? 1 : 0) : round < 2 ? 0 : 1;
+                          return (
+                            <span
+                              key={`${session.handNumber}-${round}`}
+                              className={`grid-slot${row === 1 ? " grid-front" : ""}`}
+                              style={{ "--col": col, "--row": row, transitionDelay: boardShown.length >= 3 ? `${SORT_AFTER_BOARD_MS}ms` : "0ms" } as CSSProperties}
+                            >
+                              {card}
+                            </span>
+                          );
+                        }
+                        const layout = sortedHand === session.handNumber ? sortHoleCards(hand.holeCards[handSeat]!, boardShown) : null;
+                        const shift = layout ? layout.order.indexOf(round) - round : 0;
+                        const idle = !!layout?.idle[round] && !state!.folded;
+                        return (
+                          <span
+                            key={`${session.handNumber}-${round}`}
+                            className="sort-slot"
+                            style={{ translate: `calc(${shift} * (100% + 4px)) ${idle ? "10px" : "0px"}`, transitionDelay: boardShown.length >= 4 ? `${SORT_AFTER_BOARD_MS}ms` : "0ms" }}
+                          >
+                            {card}
+                          </span>
                         );
                       })}
                   </div>

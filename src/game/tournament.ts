@@ -15,6 +15,7 @@
  * `tableView` gives one table as a single-table `Session`, which the game
  * screen already knows how to draw.
  */
+import type { GameKind } from "../engine/games";
 import { wsopBands, wsopPayouts } from "./payouts";
 import { reEntryChance } from "../bots/skilledBot";
 import type { Skills } from "../bots/botInput";
@@ -25,7 +26,7 @@ import { buildHandLog, type HandLog } from "../engine/handLog";
 import type { HandResult } from "../engine/pots";
 import { createRng } from "../engine/rng";
 import { bountyValue, drawEnvelope, knockedOutBy, mysteryEnvelopes, splitBounty, type BountyPaid, type BountyRules, type BountyState } from "./bounty";
-import { DEFAULT_LEVELS, levelIndexAt, levelNumberAt, levelStartMs, type BlindLevel, type Session, type SessionOptions } from "./session";
+import { DEFAULT_LEVELS, gameSetup, levelIndexAt, levelNumberAt, levelStartMs, type BlindLevel, type Session, type SessionOptions } from "./session";
 
 export interface TournamentOptions {
   readonly seed: number;
@@ -127,8 +128,12 @@ export interface TournamentOptions {
   readonly flights?: number;
   /** Bounties (dollars, on top of the prize pool): knockout or mystery. See `bounty.ts`. */
   readonly bounty?: BountyRules;
-  /** Limit Hold'em: fixed bets and raises (see `HandSetup.limit`). No-Limit if missing. */
+  /** Limit: fixed bets and raises (see `HandSetup.limit`). No-Limit if missing (and not `potLimit`). */
   readonly limit?: boolean;
+  /** Pot-limit betting (see `HandSetup.potLimit`). */
+  readonly potLimit?: boolean;
+  /** The game dealt: Hold'em if missing, or Omaha (four hole cards; `omaha8` splits the pot high and low). */
+  readonly game?: GameKind;
   /**
    * Each flight's Day 1 level length (ms), where it differs from the structure's
    * (the WSOP's late-night flight F of the Mini Mystery Millions plays 20-minute
@@ -1070,7 +1075,7 @@ export function dealAt(t: Tournament, tableId: number): Tournament {
     ante: blinds.ante,
     anteType: "bigBlind",
     deadSmallBlind: deadSmall,
-    ...(o.limit ? { limit: true } : {}),
+    ...gameSetup(o),
     seed: (o.seed + handNumber * 7919) >>> 0,
   });
   const dealt: TableState = {
@@ -1862,7 +1867,7 @@ export function tableView(t: Tournament, tableId: number, opponentNames: readonl
     payouts: t.payouts,
     buyIn: o.buyIn,
     heroName: t.players[o.heroId ?? 0]?.name,
-    ...(o.limit ? { limit: true } : {}),
+    ...gameSetup(o),
   };
   // While a hand is on the table it is shown as it was dealt: players who have since
   // moved or busted stay in their chairs, and newcomers wait for the next deal.

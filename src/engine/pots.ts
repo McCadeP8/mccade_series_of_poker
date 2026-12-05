@@ -4,7 +4,8 @@
  */
 import type { BettingState } from "./betting";
 import type { Card } from "./cards";
-import { rankHand, type HandRank } from "./handRank";
+import { holeCardCount, isHiLo, rankHigh, rankLow, type GameKind, type LowHand } from "./games";
+import type { HandRank } from "./handRank";
 
 export interface Pot {
   readonly amount: number;
@@ -20,7 +21,10 @@ export interface PotBreakdown {
 }
 
 export interface PotResult extends Pot {
+  /** The high hand's winners (in Hold'em and Omaha high, the pot's). */
   readonly winners: readonly number[];
+  /** Hi-lo: the low half's winners; missing when nobody qualified for low (the high hand scooped). */
+  readonly lowWinners?: readonly number[];
 }
 
 export interface HandResult {
@@ -33,6 +37,8 @@ export interface HandResult {
   readonly finalStacks: readonly number[];
   /** Each showdown hand, by seat. Null for folded players and uncontested hands. */
   readonly ranks: readonly (HandRank | null)[];
+  /** Hi-lo: each showdown low, by seat (null without one). */
+  readonly lows?: readonly (LowHand | null)[];
 }
 
 /**
@@ -145,6 +151,7 @@ export function resolveHand(
   state: BettingState,
   holeCards: readonly (readonly Card[] | null | undefined)[],
   board: readonly Card[],
+  game: GameKind = "holdem",
 ): HandResult {
   if (state.status === "betting") {
     throw new Error("Cannot resolve a hand while betting is still going on");
@@ -161,12 +168,19 @@ export function resolveHand(
     ranks = state.players.map((p) => {
       if (p.folded) return null;
       const cards = holeCards[p.seat];
-      if (!cards || cards.length !== 2) {
-        throw new Error(`Seat ${p.seat} is at showdown without two hole cards`);
+      if (!cards || cards.length !== holeCardCount(game)) {
+        throw new Error(`Seat ${p.seat} is at showdown without ${holeCardCount(game)} hole cards`);
       }
-      return rankHand([...cards, ...board]);
+      return rankHigh(game, cards, board);
     });
     scores = ranks.map((rank) => rank?.score ?? null);
+  }
+
+  if (isHiLo(game) && state.status === "showdown") {
+    const lows = state.players.map((p) => (p.folded ? null : rankLow(game, holeCards[p.seat]!, board)));
+    const { results, winnings } = awardHiLo(pots, scores, lows, state.button);
+    const finalStacks = state.players.map((p) => p.stack + winnings[p.seat]! + refunds[p.seat]!);
+    return { pots: results, refunds, winnings, finalStacks, ranks, lows };
   }
 
   const { results, winnings } = awardPots(pots, scores, state.button);
@@ -174,4 +188,35 @@ export function resolveHand(
     (p) => p.stack + winnings[p.seat]! + refunds[p.seat]!,
   );
   return { pots: results, refunds, winnings, finalStacks, ranks };
+}
+
+/**
+ * Hi-lo: each pot is split in half between the best high hand and the best
+ * qualifying low (the odd chip to the high half); with no low among the pot's
+ * players, the high hand takes it all. A player can win both halves.
+ */
+export function awardHiLo(
+  pots: readonly Pot[],
+  scores: readonly (number | null)[],
+  lows: readonly (LowHand | null)[],
+  button: number,
+): { results: PotResult[]; winnings: number[] } {
+  const winnings = scores.map(() => 0);
+  const results = pots.map((pot) => {
+    const eligibleLows = pot.eligible.filter((seat) => lows[seat]);
+    if (eligibleLows.length === 0) {
+      const { results: [r], winnings: w } = awardPots([pot], scores, button);
+      w.forEach((x, i) => (winnings[i]! += x));
+      return r!;
+    }
+    const lowHalf = Math.floor(pot.amount / 2);
+    const high = awardPots([{ ...pot, amount: pot.amount - lowHalf }], scores, button);
+    // Lower low scores win: score them negated so the best is the highest.
+    const lowScores = scores.map((_, seat) => (lows[seat] ? -lows[seat]!.score : null));
+    const low = awardPots([{ amount: lowHalf, eligible: eligibleLows }], lowScores, button);
+    high.winnings.forEach((x, i) => (winnings[i]! += x));
+    low.winnings.forEach((x, i) => (winnings[i]! += x));
+    return { ...pot, winners: high.results[0]!.winners, lowWinners: low.results[0]!.winners };
+  });
+  return { results, winnings };
 }

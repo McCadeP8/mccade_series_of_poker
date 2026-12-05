@@ -1529,3 +1529,27 @@ body {
 .bracket-note { font-size: 11px; opacity: 0.6; text-align: right; }
 .bracket-empty { opacity: 0.75; font-style: italic; }
 .structure-note { margin-top: 2px; color: #ffe08a; }
+
+/* Sort Cards: your hole cards slide to their places; one not in your best hand sits lower. */
+.sort-slot { display: flex; transition: translate 0.35s ease; }
+
+/* Omaha: four hole cards overlap in a row (each shows its rank and suit down the left). */
+.seat-cards-four { gap: 0; }
+.seat-cards-four > .card + .card { margin-left: calc(var(--card-w) * -0.42); }
+/* Sort Cards in Omaha: a 2x2 grid. The back row sits above, showing the top of each card; the front row (the two your hand uses) overlaps it. */
+.seat-cards.hole-grid { position: relative; display: block; width: calc(var(--card-w) * 2 + 4px); height: calc(var(--card-w) * (1.4 + 0.52)); min-height: 0; }
+.grid-slot {
+  position: absolute;
+  left: calc(var(--col) * (var(--card-w) + 4px));
+  top: calc(var(--row) * var(--card-w) * 0.52);
+  z-index: 1;
+  display: flex;
+  transition: left 0.35s ease, top 0.35s ease;
+}
+.grid-slot.grid-front { z-index: 2; }
+/* Four-card hands: rank and suit in the top-left corner, so they show where the cards overlap. */
+.seat-cards-four .card:not(.card-back) { justify-content: flex-start; align-items: flex-start; padding: calc(var(--card-w) * 0.08) 0 0 calc(var(--card-w) * 0.08); }
+.seat-cards-four .card .card-rank { font-size: calc(var(--card-w) * 0.42); }
+.seat-cards-four .card .card-suit { font-size: calc(var(--card-w) * 0.4); }
+/* In the grid the back row shows only its top strip: rank and suit side by side there. */
+.hole-grid .card:not(.card-back) { flex-direction: row; gap: calc(var(--card-w) * 0.04); }

@@ -6,6 +6,7 @@
  * Stacks are reset to the same size every hand, so the stats measure style
  * rather than how a tournament happened to go.
  */
+import { rankHole } from "../engine/games";
 import { legalActions, potTotal, type Action, type BettingState } from "../engine/betting";
 import { actInHand, dealHand, finishHand, isHandOver, type Hand } from "../engine/hand";
 import { rankHand } from "../engine/handRank";
@@ -159,7 +160,7 @@ function record(stats: BotStats, hand: Hand, seat: number, action: Action, flags
   }
   // Bluff: no pair made with a hole card and no strong draw.
   const hole = hand.holeCards[seat]!;
-  const made = rankHand([...hole, ...hand.board]);
+  const made = rankHole(hole, hand.board);
   const boardOnly = hand.board.length >= 5 ? rankHand(hand.board).category : 0;
   if (made.category === 0 || (made.category <= boardOnly && made.category <= 2)) {
     const ranks = hole.map((c) => c.rank);

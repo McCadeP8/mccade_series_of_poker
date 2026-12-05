@@ -8,6 +8,7 @@
  * event, when the money and the final table came, the days) is read from the
  * tournament's own record of events when it ends.
  */
+import { rankHole } from "../engine/games";
 import type { Card } from "../engine/cards";
 import { cardFromString, createDeck } from "../engine/cards";
 import { describeHand, rankHand } from "../engine/handRank";
@@ -72,7 +73,7 @@ function equities(holes: readonly Card[][], board: readonly Card[], trials: numb
       [deck[i], deck[j]] = [deck[j]!, deck[i]!];
     }
     const full = [...board, ...deck.slice(0, need)];
-    const scores = holes.map((h) => rankHand([...h, ...full]).score);
+    const scores = holes.map((h) => rankHole(h, full).score);
     const best = Math.max(...scores);
     const winners = scores.filter((s) => s === best).length;
     scores.forEach((s, i) => {
@@ -95,7 +96,7 @@ export function highlightsFrom(logs: readonly HandLog[], prior: Highlights = NO_
     const pot = log.players.reduce((s, p) => s + p.committed, 0) + (h.ante ?? 0);
     const shown = log.players.filter((p) => p.wentToShowdown && p.holeCards);
     const board = cards(h.fullBoard || h.board);
-    const made = (p: (typeof log.players)[number]) => (p.wentToShowdown && p.holeCards && board.length === 5 ? rankHand([...cards(p.holeCards), ...board]) : null);
+    const made = (p: (typeof log.players)[number]) => (p.wentToShowdown && p.holeCards && board.length === 5 ? rankHole(cards(p.holeCards), board) : null);
     const base = (score: number, players: HighlightPlayer[]): HandHighlight => ({
       label: h.label ?? String(h.handNumber),
       level: h.level,

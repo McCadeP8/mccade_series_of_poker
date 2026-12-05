@@ -39,7 +39,7 @@ describe("event library", () => {
   });
 
   it("lists problems instead of guessing", () => {
-    const bad = readLibrary("event,name,game,buy_in,table_max,starting_stack,prizes,expected_entries,places_paid,rebuys,days,late_reg_close_level\n7,Bad,PLO,x,9,5000,1,1,1,1,10,9\n", "event,level,minutes,small_blind,big_blind,ante\n");
+    const bad = readLibrary("event,name,game,buy_in,table_max,starting_stack,prizes,expected_entries,places_paid,rebuys,days,late_reg_close_level\n7,Bad,STUD,x,9,5000,1,1,1,1,10,9\n", "event,level,minutes,small_blind,big_blind,ante\n");
     expect(bad.problems.some((p) => p.includes("buy_in"))).toBe(true);
     expect(bad.problems.some((p) => p.includes("days"))).toBe(true);
     expect(bad.problems.some((p) => p.includes("no structure"))).toBe(true);

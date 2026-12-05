@@ -1,3 +1,4 @@
+import { PLAYABLE_GAMES } from "../events/library";
 import { bigGet, bigRemove, bigSet } from "../game/bigStore";
 /**
  * The live series as it's kept between visits, one per career: the series
@@ -76,7 +77,7 @@ export function deleteWorld(careerKey: string): void {
 }
 
 /** Events the world plays: playable, with a date. */
-export const worldEvents = (events: readonly EventDef[]) => events.filter((e) => e.levels.length > 0 && (e.game === "NLH" || e.game === "LHE" || (e.game === "NLH HU" && !!e.rounds)));
+export const worldEvents = (events: readonly EventDef[]) => events.filter((e) => e.levels.length > 0 && (e.game === "NLH HU" ? !!e.rounds : PLAYABLE_GAMES.has(e.game)));
 
 /**
  * A saved series from before an event became playable (Limit Hold'em, say): the

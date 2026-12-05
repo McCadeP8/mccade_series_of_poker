@@ -12,6 +12,7 @@
  * clockwise, and so on. Missing opponents (short tables) are filled with zeros,
  * so the row always has the same columns in the same order.
  */
+import { rankHole } from "../engine/games";
 import { legalActions, potTotal, type ActionRecord, type BettingState, type Street } from "../engine/betting";
 import { cardToString, type Card } from "../engine/cards";
 import type { Hand } from "../engine/hand";
@@ -162,7 +163,7 @@ export function buildBotInput(view: BotView, context: BotInputContext = {}): Bot
   // My hand (6)
   const opponentsIn = betting.players.filter((p) => p.seat !== seat && !p.folded).length;
   const draws = findDraws(hole, board);
-  put("handCategory", board.length >= 3 ? rankHand([...hole, ...board]).category : c1.rank === c2.rank ? 1 : 0);
+  put("handCategory", board.length >= 3 ? rankHole(hole, board).category : c1.rank === c2.rank ? 1 : 0);
   put("strengthNow", strengthNow(hole, board));
   put("flushDraw", draws.flushDraw);
   put("straightDraw", draws.straightDraw);

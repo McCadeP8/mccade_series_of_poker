@@ -14,18 +14,21 @@ import {
   type Street,
 } from "./betting";
 import { createDeck, deal, shuffle, type Card } from "./cards";
+import { holeCardCount, type GameKind } from "./games";
 import { resolveHand, type HandResult } from "./pots";
 import { createRng } from "./rng";
 
 export interface HandConfig extends HandSetup {
   /** Decides the shuffle. */
   readonly seed: number;
+  /** Hold'em (two hole cards) if missing; Omaha deals four. */
+  readonly game?: GameKind;
 }
 
 export interface Hand {
   readonly config: HandConfig;
   readonly betting: BettingState;
-  /** Two hole cards per seat. */
+  /** The hole cards, by seat: two in Hold'em, four in Omaha. */
   readonly holeCards: readonly (readonly Card[])[];
   /** Community cards dealt so far. */
   readonly board: readonly Card[];
@@ -46,15 +49,15 @@ function dealBoard(betting: BettingState, board: readonly Card[], deck: readonly
   return { board: [...board, ...dealt], deck: remaining };
 }
 
-/** Shuffles, posts blinds and antes, and deals two cards to every seat. */
+/** Shuffles, posts blinds and antes, and deals the hole cards (two each in Hold'em, four in Omaha). */
 export function dealHand(config: HandConfig): Hand {
   const betting = startBetting(config);
   const deck = shuffle(createDeck(), createRng(config.seed));
   const seatCount = config.stacks.length;
 
-  // One card at a time, starting with the small blind, twice round the table.
+  // One card at a time, starting with the small blind, once round the table for each card.
   const holeCards: Card[][] = config.stacks.map(() => []);
-  for (let round = 0; round < 2; round++) {
+  for (let round = 0; round < holeCardCount(config.game); round++) {
     for (let offset = 0; offset < seatCount; offset++) {
       const first = betting.smallBlindSeat >= 0 ? betting.smallBlindSeat : (betting.button + 1) % seatCount;
       const seat = (first + offset) % seatCount;
@@ -77,5 +80,5 @@ export function isHandOver(hand: Hand): boolean {
 
 /** Pays out a finished hand. */
 export function finishHand(hand: Hand): HandResult {
-  return resolveHand(hand.betting, hand.holeCards, hand.board);
+  return resolveHand(hand.betting, hand.holeCards, hand.board, hand.config.game);
 }

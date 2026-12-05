@@ -37,8 +37,8 @@ export interface HandRow {
   handNumber: number;
   /** Blind level, counting from 1. */
   level: number;
-  /** No-Limit or Limit Hold'em. */
-  variant: "NLHE" | "LHE";
+  /** The game: No-Limit or Limit Hold'em, Pot-Limit or Limit Omaha (high, or hi-lo 8 or better). */
+  variant: Variant;
   seed: number;
   playerCount: number;
   buttonSeat: number;
@@ -280,7 +280,7 @@ export function buildHandLog(hand: Hand, result: HandResult, meta: HandLogMeta):
     gameId: meta.gameId ?? "",
     handNumber: meta.handNumber ?? 1,
     level: meta.level ?? 1,
-    variant: config.limit ? "LHE" : "NLHE",
+    variant: variantOf(config),
     seed: config.seed,
     playerCount: seatCount,
     buttonSeat: config.button,
@@ -304,6 +304,23 @@ export function buildHandLog(hand: Hand, result: HandResult, meta: HandLogMeta):
   return { hand: handRow, players, actions };
 }
 
+export type Variant = "NLHE" | "LHE" | "PLO" | "PLO8" | "LO" | "O8";
+const VARIANTS: Record<Variant, Pick<HandConfig, "game" | "limit" | "potLimit">> = {
+  NLHE: {},
+  LHE: { limit: true },
+  PLO: { game: "omaha", potLimit: true },
+  PLO8: { game: "omaha8", potLimit: true },
+  LO: { game: "omaha", limit: true },
+  O8: { game: "omaha8", limit: true },
+};
+/** A hand's game, as the log names it. */
+export function variantOf(config: Pick<HandConfig, "game" | "limit" | "potLimit">): Variant {
+  const game = config.game ?? "holdem";
+  const found = (Object.keys(VARIANTS) as Variant[]).find((v) => (VARIANTS[v].game ?? "holdem") === game && !!VARIANTS[v].limit === !!config.limit && !!VARIANTS[v].potLimit === (!!config.potLimit && !config.limit));
+  return found ?? "NLHE";
+}
+const setupOfVariant = (v: Variant) => VARIANTS[v] ?? {};
+
 /** The setup a logged hand was dealt from. */
 export function configFromLog(log: HandLog): HandConfig {
   const { hand } = log;
@@ -317,7 +334,7 @@ export function configFromLog(log: HandLog): HandConfig {
     anteType: hand.anteType,
     anteFirst: hand.anteFirst,
     deadSmallBlind: hand.deadSmallBlind,
-    ...(hand.variant === "LHE" ? { limit: true } : {}),
+    ...setupOfVariant(hand.variant),
     seed: hand.seed,
   };
 }

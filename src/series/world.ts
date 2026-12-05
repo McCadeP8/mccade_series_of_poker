@@ -13,6 +13,7 @@
  *   done.
  * - `liveSummary` / `finalSummary`: what the schedule's tiles show.
  */
+import { rankHole } from "../engine/games";
 import type { EventDef } from "../events/library";
 import { eventOptions } from "../events/library";
 import type { Player } from "../players/createPlayer";
@@ -260,7 +261,7 @@ export function finalSummary(t: Tournament): FinalSummary {
   if (log) {
     const me = log.players.find((p) => p.tableSeat === winner.id);
     const board = log.hand.board ? log.hand.board.split(" ").map(cardFromString) : [];
-    const made = me?.holeCards && board.length >= 3 ? describeHand(rankHand([...me.holeCards.split(" ").map(cardFromString), ...board])) : null;
+    const made = me?.holeCards && board.length >= 3 ? describeHand(rankHole(me.holeCards.split(" ").map(cardFromString), board)) : null;
     winningHand = {
       label: log.hand.label ?? String(log.hand.handNumber),
       cards: me?.holeCards ?? "",

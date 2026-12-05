@@ -1,5 +1,5 @@
 /**
- * No-Limit and Limit betting for one hand: blinds, antes, whose turn it is, which actions
+ * No-Limit, Pot-Limit and Limit betting for one hand: blinds, antes, whose turn it is, which actions
  * are legal, and when each betting round ends.
  *
  * This module only moves chips. It knows nothing about cards, and it does not
@@ -53,6 +53,12 @@ export interface HandSetup {
    * street unless only two players are left in the hand.
    */
   readonly limit?: boolean;
+  /**
+   * Pot-limit betting (Pot-Limit Omaha): a raise may be at most the size of the
+   * pot after calling. A big blind ante only counts toward the pot after the
+   * flop (WSOP rule).
+   */
+  readonly potLimit?: boolean;
 }
 
 /** A bet and three raises a street (the big blind counts as the bet before the flop). */
@@ -112,6 +118,8 @@ export interface BettingState {
   readonly log: readonly ActionRecord[];
   /** Fixed-limit betting (see `HandSetup.limit`). */
   readonly limit?: boolean;
+  /** Pot-limit betting (see `HandSetup.potLimit`). */
+  readonly potLimit?: boolean;
   /** Limit: bets and raises so far this street, the big blind counting before the flop. */
   readonly bets?: number;
   /**
@@ -269,6 +277,7 @@ export function startHand(setup: HandSetup): BettingState {
     deadMoney: 0,
     log: [],
     ...(setup.limit ? { limit: true, bets: 1, limitBase: bigBlind } : {}),
+    ...(setup.potLimit && !setup.limit ? { potLimit: true } : {}),
   };
 
   const bigBlindPlayer = state.players[bigBlindSeat]!;
@@ -294,6 +303,11 @@ export function startHand(setup: HandSetup): BettingState {
 /** Total chips in the middle, including bets from the current street. */
 export function potTotal(state: BettingState): number {
   return state.players.reduce((sum, p) => sum + p.totalCommitted, state.deadMoney);
+}
+
+/** Pot limit: the pot a raise is measured against (a big blind ante counts only after the flop). */
+function potForRaise(state: BettingState): number {
+  return potTotal(state) - (state.street === "preflop" ? state.deadMoney : 0);
 }
 
 /** What the player to act may do, or null when nobody is to act. */
@@ -328,14 +342,17 @@ export function legalActions(state: BettingState): LegalActions | null {
   const hasChipsBeyondCall = player.stack > owed;
   const canRaise = reopened && hasChipsBeyondCall && someoneToRaise;
 
+  // Pot limit: call, then raise by the pot that makes (every chip in the middle, the call included).
+  const potMax = state.potLimit ? state.currentBet + potForRaise(state) + owed : Infinity;
+  const top = Math.min(maxRaiseTo, potMax);
   return {
     seat: player.seat,
     canFold: true,
     canCheck: owed === 0,
     callAmount,
     canRaise,
-    minRaiseTo: Math.min(state.currentBet + state.minRaise, maxRaiseTo),
-    maxRaiseTo,
+    minRaiseTo: Math.min(state.currentBet + state.minRaise, top),
+    maxRaiseTo: top,
   };
 }
 

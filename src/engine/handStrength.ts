@@ -3,6 +3,7 @@
  * own two hole cards and the board, never from anyone else's cards.
  */
 import { createDeck, type Card } from "./cards";
+import { rankHole } from "./games";
 import { rankHand } from "./handRank";
 import type { Rng } from "./rng";
 
@@ -13,6 +14,13 @@ const cardKey = (card: Card) => card.rank * 4 + "cdhs".indexOf(card.suit);
  * formula: high card, pair bonus, suited bonus, gap penalty.
  */
 export function preflopStrength(hole: readonly Card[]): number {
+  // Omaha: the average of the two best two-card holdings in the hand.
+  if (hole.length > 2) {
+    const scores: number[] = [];
+    for (let i = 0; i < hole.length; i++) for (let j = i + 1; j < hole.length; j++) scores.push(preflopStrength([hole[i]!, hole[j]!]));
+    scores.sort((x, y) => y - x);
+    return Number(((scores[0]! + scores[1]!) / 2).toFixed(4));
+  }
   const [a, b] = hole.map((c) => c.rank).sort((x, y) => y - x) as [number, number];
   const highPoints = (rank: number) => (rank === 14 ? 10 : rank === 13 ? 8 : rank === 12 ? 7 : rank === 11 ? 6 : rank / 2);
   let points = highPoints(a);
@@ -34,7 +42,7 @@ export function preflopStrength(hole: readonly Card[]): number {
  */
 export function strengthNow(hole: readonly Card[], board: readonly Card[]): number {
   if (board.length < 3) return preflopStrength(hole);
-  const rank = rankHand([...hole, ...board]);
+  const rank = rankHole(hole, board);
   const top = (rank.tiebreak[0] ?? 2) - 2; // 0..12
   return Number(((rank.category + top / 13) / 9).toFixed(4));
 }
@@ -80,12 +88,12 @@ export function findDraws(hole: readonly Card[], board: readonly Card[]): Draws 
   const straightDraw: 0 | 1 | 2 = completing >= 2 ? 2 : completing === 1 ? 1 : 0;
 
   const seen = new Set(cards.map(cardKey));
-  const now = rankHand(cards).category;
+  const now = rankHole(hole, board).category;
   let outs = 0;
   for (const card of createDeck()) {
     if (seen.has(cardKey(card))) continue;
     // A card that only improves the board for everyone (board pairs) still counts here.
-    if (rankHand([...cards, card]).category > now) outs++;
+    if (rankHole(hole, [...board, card]).category > now) outs++;
   }
   return { flushDraw, straightDraw, outs };
 }
@@ -105,7 +113,8 @@ export function estimateEquity(
   if (opponents < 1 || trials < 1) return 1;
   const seen = new Set([...hole, ...board].map(cardKey));
   const unseen = createDeck().filter((c) => !seen.has(cardKey(c)));
-  const need = 5 - board.length + opponents * 2;
+  const k = hole.length; // two hole cards in Hold'em, four in Omaha
+  const need = 5 - board.length + opponents * k;
   let total = 0;
   for (let t = 0; t < trials; t++) {
     // Partial Fisher-Yates: draw only the cards needed.
@@ -116,12 +125,12 @@ export function estimateEquity(
       unseen[j] = tmp;
     }
     const fullBoard = [...board, ...unseen.slice(0, 5 - board.length)];
-    const mine = rankHand([...hole, ...fullBoard]).score;
+    const mine = rankHole(hole, fullBoard).score;
     let best = true;
     let ties = 1;
     for (let o = 0; o < opponents; o++) {
-      const start = 5 - board.length + o * 2;
-      const theirs = rankHand([unseen[start]!, unseen[start + 1]!, ...fullBoard]).score;
+      const start = 5 - board.length + o * k;
+      const theirs = rankHole(unseen.slice(start, start + k), fullBoard).score;
       if (theirs > mine) {
         best = false;
         break;
@@ -147,6 +156,8 @@ export function estimateEquityVsRanges(
   rng: Rng,
 ): number {
   if (accepts.length === 0 || trials < 1) return 1;
+  // Ranges are of two-card holdings: in Omaha, random hands.
+  if (hole.length > 2) return estimateEquity(hole, board, accepts.length, trials, rng);
   const seen = new Set([...hole, ...board].map(cardKey));
   const unseen = createDeck().filter((c) => !seen.has(cardKey(c)));
   let total = 0;

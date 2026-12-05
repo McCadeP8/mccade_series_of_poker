@@ -18,6 +18,7 @@
  * - Shove point: of your raises before the flop with 25 big blinds or fewer,
  *   the share that are all-in.
  */
+import { rankHole } from "../engine/games";
 import type { HandLog } from "../engine/handLog";
 import { cardFromString, createDeck, type Card } from "../engine/cards";
 import { rankHand } from "../engine/handRank";
@@ -44,11 +45,11 @@ export function equityVsKnown(hole: readonly Card[], others: readonly (readonly 
       deck[j] = tmp;
     }
     const full = [...board, ...deck.slice(0, need)];
-    const mine = rankHand([...hole, ...full]).score;
+    const mine = rankHole(hole, full).score;
     let best = true;
     let ties = 1;
     for (const h of others) {
-      const theirs = rankHand([...h, ...full]).score;
+      const theirs = rankHole(h, full).score;
       if (theirs > mine) {
         best = false;
         break;

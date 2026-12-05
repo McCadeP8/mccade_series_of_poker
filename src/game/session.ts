@@ -9,12 +9,18 @@
  * Levels rise after a set number of hands. The tournament clock (build plan
  * step 13) will replace that with time.
  */
+import type { GameKind } from "../engine/games";
 import type { TournamentInfo } from "../bots/botInput";
 import type { Action } from "../engine/betting";
 import { actInHand, dealHand, finishHand, isHandOver, type Hand } from "../engine/hand";
 import { buildHandLog, type HandLog } from "../engine/handLog";
 import type { HandResult } from "../engine/pots";
 import { createRng } from "../engine/rng";
+
+/** The game and betting a hand is dealt with, from the event's options (only what's set, so Hold'em hands stay as they were). */
+export function gameSetup(o: { readonly limit?: boolean; readonly potLimit?: boolean; readonly game?: GameKind }): { limit?: true; potLimit?: true; game?: GameKind } {
+  return { ...(o.limit ? { limit: true } : {}), ...(o.potLimit && !o.limit ? { potLimit: true } : {}), ...(o.game && o.game !== "holdem" ? { game: o.game } : {}) };
+}
 
 export interface BlindLevel {
   readonly smallBlind: number;
@@ -87,8 +93,12 @@ export interface SessionOptions {
   readonly buyIn?: number;
   /** The human player's name; "You" if missing. */
   readonly heroName?: string;
-  /** Limit Hold'em: fixed bets and raises (see `HandSetup.limit`). No-Limit if missing. */
+  /** Limit: fixed bets and raises (see `HandSetup.limit`). No-Limit if missing (and not `potLimit`). */
   readonly limit?: boolean;
+  /** Pot-limit betting (see `HandSetup.potLimit`). */
+  readonly potLimit?: boolean;
+  /** The game dealt: Hold'em if missing, or Omaha (four hole cards; `omaha8` splits the pot high and low). */
+  readonly game?: GameKind;
 }
 
 export interface Session {
@@ -354,7 +364,7 @@ export function dealNextHand(session: Session): Session {
     bigBlind: blinds.bigBlind,
     ante: blinds.ante,
     anteType: "bigBlind",
-    ...(options.limit ? { limit: true } : {}),
+    ...gameSetup(options),
     seed: (options.seed + session.handNumber * 7919) >>> 0,
   });
 

@@ -108,7 +108,15 @@ export interface Library {
 }
 
 /** Games the engine can play today. */
-export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU", "LHE"]);
+export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU", "LHE", "PLO", "PLO8", "O8"]);
+
+/** How each playable game in the sheet's `game` column is dealt and bet. */
+const GAME_RULES: Record<string, Pick<TournamentOptions, "limit" | "potLimit" | "game">> = {
+  LHE: { limit: true },
+  PLO: { game: "omaha", potLimit: true },
+  PLO8: { game: "omaha8", potLimit: true },
+  O8: { game: "omaha8", limit: true },
+};
 
 /** CSV rows as objects by header (quoted fields, commas inside quotes, CRLF or LF). */
 export function parseCsv(text: string): Record<string, string>[] {
@@ -347,7 +355,7 @@ export function eventOptions(e: EventDef): Omit<TournamentOptions, "seed" | "nam
     historyPerTable: e.expectedEntries > 200 ? 3 : undefined,
     fieldToughness: toughnessForBuyIn(e.buyIn),
     ...(e.bounty ? { bounty: e.bounty } : {}),
-    ...(e.game === "LHE" ? { limit: true } : {}),
+    ...(GAME_RULES[e.game] ?? {}),
     ...(e.flightLevelMinutes?.some((m) => m) ? { flightLevelMs: e.flightLevelMinutes.map((m) => (m ? m * 60_000 : null)) } : {}),
     ...(e.flightStarts ? { flightOffsetMs: flightOffsets(e.flightStarts) } : {}),
     ...(e.day2Groups ? { day2Groups: day2GroupOf(e.day2Groups, e.flights), day2OffsetMs: flightOffsets(e.day2Groups) } : {}),
