@@ -24,7 +24,7 @@ import { decodePool } from "../players/pool";
 
 const NUMBER = Number(process.argv[2] ?? 2);
 const RUNS = Number(process.argv[3] ?? 2);
-const library = readLibrary(readFileSync("data/events/events.csv", "utf8"), readFileSync("data/events/structures.csv", "utf8"));
+const library = readLibrary(readFileSync("data/events/events.csv", "utf8"), readFileSync("data/events/structures.csv", "utf8"), readFileSync("data/events/heads_up.csv", "utf8"));
 const event = library.events.find((e) => e.number === NUMBER)!;
 const pool = decodePool(JSON.parse(readFileSync("public/players.json", "utf8")));
 const base = eventOptions(event);

@@ -3,7 +3,8 @@
  * with the real event: entries (re-entries included), places paid, prize pool,
  * and how each day went.
  *
- * Run: npm run event-sim -- <event number> [runs]
+ * Run: npm run event-sim -- <event number> [runs] [first seed] [--scale=0.1]
+ *   --scale: a smaller copy of the event (entries, places paid and prizes times this), for quick checks of big fields
  */
 import { readFileSync } from "node:fs";
 import { botView } from "../bots/botInput";
@@ -22,10 +23,13 @@ const NUMBER = Number(process.argv[2] ?? 2);
 const RUNS = Number(process.argv[3] ?? 3);
 const FIRST_SEED = Number(process.argv[4] ?? 5000);
 
-const library = readLibrary(readFileSync("data/events/events.csv", "utf8"), readFileSync("data/events/structures.csv", "utf8"));
+const library = readLibrary(readFileSync("data/events/events.csv", "utf8"), readFileSync("data/events/structures.csv", "utf8"), readFileSync("data/events/heads_up.csv", "utf8"));
 for (const p of library.problems) console.log(`! ${p}`);
-const event = library.events.find((e) => e.number === NUMBER);
-if (!event) throw new Error(`No event ${NUMBER} in the library`);
+const SCALE = Number(process.argv.find((a) => a.startsWith("--scale="))?.split("=")[1] ?? 1);
+const found = library.events.find((e) => e.number === NUMBER);
+if (!found) throw new Error(`No event ${NUMBER} in the library`);
+const event =
+  SCALE === 1 ? found : { ...found, expectedEntries: Math.round(found.expectedEntries * SCALE), placesPaid: Math.max(9, Math.round(found.placesPaid * SCALE)), prizes: found.prizes * SCALE };
 const pool = decodePool(JSON.parse(readFileSync("public/players.json", "utf8")));
 const base = eventOptions(event);
 const money = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
@@ -182,6 +186,14 @@ for (let run = 0; run < RUNS; run++) {
     }
     console.log(`  Day 1 busts by depth: ${byDepth.join(", ")}; by third of the day: ${byThird.join(", ")}`);
     console.log(`  Day 1 busts (${day1.length}): ${[...d1.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([k, v]) => `${k} ${((v / day1.length) * 100).toFixed(0)}%`).join(", ")}`);
+  }
+  // Day 2 busts the same way, for deep multi-day events.
+  const day2End = t.events.filter((e) => e.type === "dayEnd")[1]?.clockMs;
+  if (day1End !== undefined && day2End !== undefined) {
+    const day2 = lateBusts.filter((b) => b.clockMs > day1End && b.clockMs <= day2End);
+    const d2 = new Map<string, number>();
+    for (const b of day2) d2.set(`${depth(b.bb)} ${b.how}`, (d2.get(`${depth(b.bb)} ${b.how}`) ?? 0) + 1);
+    console.log(`  Day 2 busts (${day2.length}): ${[...d2.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([k, v]) => `${k} ${((v / Math.max(1, day2.length)) * 100).toFixed(0)}%`).join(", ")}`);
   }
   console.log(`  Hands an hour by players dealt: ${[...bySize.entries()].sort((x, y) => y[0] - x[0]).map(([n, [h, ms]]) => `${n}: ${(h / (ms / 3_600_000)).toFixed(0)}`).join(", ")}`);
   if (t.bounties) {

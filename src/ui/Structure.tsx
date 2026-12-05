@@ -137,6 +137,7 @@ export function Structure({
                       <td className="lb-rank">
                         {i + 1}
                         {i === current && <span className="lvl-tag">Now</span>}
+                        {level.estimated && <span className="lvl-est" title="Past the end of the printed structure sheet: continued along the usual ladder">est.</span>}
                       </td>
                       <td className="lb-num">{stud ? blinds(level.ante, level.bigBlind) : blinds(level.smallBlind, level.bigBlind)}</td>
                       <td className="lb-num">{stud ? blinds(level.smallBlind, level.bigBlind) : blinds(level.bigBlind, level.bigBlind)}</td>

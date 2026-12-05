@@ -12,7 +12,7 @@ describe("Limit Hold'em events", () => {
     for (const n of [30, 38]) {
       const e = lib.events.find((x) => x.number === n)!;
       expect(e.game).toBe("LHE");
-      expect(e.levels).toHaveLength(34);
+      expect(e.levels.filter((l) => !l.estimated)).toHaveLength(34); // the printed sheet; the ladder continues past it
       expect(eventOptions(e).limit).toBe(true);
       expect(eventOptions(e).seatsPerTable).toBe(7);
       expect(lib.problems.filter((p) => p.startsWith(`Event ${n}`))).toEqual([]);

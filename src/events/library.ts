@@ -300,7 +300,7 @@ export function readLibrary(eventsCsv: string, structuresCsv: string, headsUpCsv
       flights,
       dayStart: r.day_start ?? "",
       startTime: /^\d{1,2}:\d{2}$/.test((r.start_time ?? "").trim()) ? r.start_time!.trim() : "11:00",
-      levels: levels.map((l) => l.level_),
+      levels: rounds ? levels.map((l) => l.level_) : extendLevels(levels.map((l) => l.level_)),
       ...(bounty ? { bounty } : {}),
       ...(flightStarts ? { flightStarts } : {}),
       ...(flightLevelMinutes ? { flightLevelMinutes } : {}),
@@ -414,3 +414,42 @@ function bracketOptions(e: EventDef, rounds: readonly BracketRound[]): Omit<Tour
   };
 }
 
+
+/** Big blinds on the usual tournament ladder: 1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8 times a power of ten. */
+const LADDER_STEPS = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8];
+/** Every sheet runs at least this many levels: past the end of the printed sheet the ladder continues. */
+export const MIN_LEVELS = 80;
+
+/** A number rounded to two significant figures (5,500 or 160,000, not 163,840). */
+const twoFigures = (n: number) => {
+  if (n <= 0) return 0;
+  const p = 10 ** Math.max(0, Math.floor(Math.log10(n)) - 1);
+  return Math.round(n / p) * p;
+};
+
+/**
+ * A structure sheet continued past its last printed level, so a tournament that
+ * outlasts the sheet keeps climbing instead of repeating its last level forever.
+ * Several 2026 sheets stop before the level the real event ended in (#10 prints 39
+ * levels and ended in level 44; #72 prints 36 and ended in 48). Each new level takes
+ * the next big blind on the ladder and scales the small blind (or bring-in) and the
+ * ante with it, so each game keeps its own proportions; it keeps the last level's
+ * length. Marked `estimated`.
+ */
+export function extendLevels(levels: readonly BlindLevel[], upTo = MIN_LEVELS): BlindLevel[] {
+  const out = [...levels];
+  const last = levels[levels.length - 1];
+  if (!last || last.bigBlind <= 0) return out;
+  const next = (bb: number) => {
+    const p = 10 ** Math.floor(Math.log10(bb));
+    for (const k of [...LADDER_STEPS, 10]) if (k * p > bb * 1.0001) return twoFigures(k * p);
+    return bb * 2;
+  };
+  let bb = last.bigBlind;
+  while (out.length < upTo) {
+    bb = next(bb);
+    const f = bb / last.bigBlind;
+    out.push({ smallBlind: twoFigures(last.smallBlind * f), bigBlind: bb, ante: twoFigures(last.ante * f), ...(last.ms !== undefined ? { ms: last.ms } : {}), estimated: true });
+  }
+  return out;
+}

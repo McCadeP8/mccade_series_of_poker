@@ -29,6 +29,8 @@ export interface BlindLevel {
   readonly ante: number;
   /** This level's length in tournament ms, if it differs from the event's `levelMs` (real structure sheets). */
   readonly ms?: number;
+  /** Past the end of the structure sheet: continued along the usual ladder (`extendLevels`), not printed by the WSOP. */
+  readonly estimated?: boolean;
 }
 
 /** `startMs`: when level 1 starts on the clock (default 0; a heads-up match's blinds restart at its own start). */

@@ -220,6 +220,16 @@ function effectiveBigBlinds(view: BotView): number {
  * skill is stretched so 1 and 99 stay at the ends and 50 lands on a sensible
  * middle (chosen from peak sweeps: `npm run skill-peaks`).
  */
+/**
+ * The shove point's top in big blinds when the field is deep: a bot with
+ * Shove point 100 plays all-in or fold from this many big blinds down. It was
+ * 21, which had 10-20 BB stacks in deep fields jamming away: deep, low buy-in
+ * Day 1s (#50, #61) kept 18% against a real 25-26%. 15 kept the calibrated
+ * events where they were and moved those toward real (December 5, 2026).
+ */
+const SHOVE_TOP = 15;
+/** Omaha keeps the old top: its events were fitted with it (#33, $10K PLO8, kept 45% on Day 1 with 15 against a real 39%). */
+const OMAHA_SHOVE_TOP = 21;
 export const CENTRE: Partial<Skills> = {
   handsPlayed: 25,
   raiseVsCall: 45,
@@ -539,10 +549,12 @@ const OMAHA_FIVE_BET_AT = 0.988;
  * real events (December 4, 2026).
  */
 const OMAHA_WIDEN = 0.1;
+/** Six or fewer dealt: Omaha players don't widen on top of the short table's own widening (6-max PLO busted too fast). */
+const SHORT_HANDED = 6;
 /** Hi-lo: the share above a fair one that makes a hand strong, as a part of high-only margins. */
 const HI_LO_MARGIN = 0.65;
 /** How much of Hold'em's big-pot and stack caution carries over to Omaha. */
-const OMAHA_BIG_POT = 0.55;
+const OMAHA_BIG_POT = 0.8;
 
 /** Each extra street bet: the made-hand floor rises this much, and the bluff share shrinks by this factor. */
 const BARREL_MADE = 0.1;
@@ -554,6 +566,16 @@ const BARREL_BLUFF = 0.4;
  * equity by `BIG_POT` × this; calling stations (high Showdown) feel it least.
  */
 const BIG_POT = 0.45;
+/**
+ * Deep stacks make big pots scarier still: `BIG_POT` grows by this share at full
+ * depth (`depthWeight`: 0 at 60 BB effective, 1 at 180+). Real deep fields rarely
+ * stack off early: the 2026 Main Event kept 76% of its Day 1 fields (2-hour
+ * levels, 300 BB); the bots kept 63% without this, about 70% with it, while
+ * events that also play shallow (#2, #26) stayed near their real Day 1s. Not
+ * in hi-lo, where half the pot is often safe: deep $10K PLO8 and Big O (#33, #42)
+ * then kept too many.
+ */
+const DEEP_POT = 1.5;
 const bigPotFactor = (potChips: number, bigBlind: number) => clamp(Math.log2(Math.max(1, potChips / Math.max(1, bigBlind)) / 25) / 3);
 
 interface Ctx {
@@ -586,19 +608,29 @@ interface Ctx {
  * not desperate, and it folds and waits, so real $1,500 events keep about 16%
  * of their entries on Day 1 against 10% when bots played every short stack as
  * a push-or-fold emergency. Deep events (60-80 BB averages at the bag) barely
- * feel it, which is right: they already matched.
+ * feel it, which is right: they already matched. Patience fades again in a
+ * crammed field (`CRAMMED`).
  */
 function shortField(ctx: Ctx): number {
   const t = ctx.tournament;
   const bb = ctx.input.bigBlind!;
   if (!t || !bb) return 0;
-  return clamp((65 - t.averageStack / bb) / 30);
+  const avg = t.averageStack / bb;
+  return clamp((65 - avg) / 30) * (1 - CRAMMED * clamp((CRAMMED_AT - avg) / (CRAMMED_AT - 10)));
 }
+/**
+ * A crammed field (average stack under `CRAMMED_AT` BB) can't wait: the blinds
+ * take a stack faster than patience pays, so it fades, by `CRAMMED` at an average
+ * of 10 BB. 22-level single Day 1s (#25, #81, #10) bagged twice the real share
+ * with averages near 10 BB, everyone folding to the next level.
+ */
+const CRAMMED = 1;
+const CRAMMED_AT = 26;
 
 /**
  * Patience in a short field (`shortField`), by game, each at full strength: the
  * extra equity a call of a short all-in needs; the shove point's top in big
- * blinds (from 21); and the tournament-life premium (`lifePremium`). Omaha needs
+ * blinds (from `SHOVE_TOP`); and the tournament-life premium (`lifePremium`). Omaha needs
  * more: its short stacks bust mostly after the flop, where hands run close.
  * Fitted with `npm run event-sim` to real 2026 Day 1 survival (PLAN.md).
  */
@@ -664,7 +696,7 @@ function preflopAction(ctx: Ctx): Action {
   // Omaha: hands run close before the flop, so everyone plays more of them:
   // tight players most (a 15% Hold'em range becomes about 22%), loose players
   // little (they already play most hands; 50% becomes about 52%).
-  if (ctx.omaha) range = Math.min(1, range + OMAHA_WIDEN * (1 - range) ** 2);
+  if (ctx.omaha && players > SHORT_HANDED) range = Math.min(1, range + OMAHA_WIDEN * (1 - range) ** 2);
   // The bubble and how much the buy-in matters tighten everything.
   const fearFactor = 1 - clamp(ctx.fear, -0.3, 0.6) * 0.6;
   range *= fearFactor;
@@ -683,7 +715,8 @@ function preflopAction(ctx: Ctx): Action {
 
   // Short stack: below its shove point it plays all-in or fold.
   // In a short field it waits longer before going all-in or fold (`shortField`).
-  const shoveBb = 4 + s("shovePoint") * (21 - (21 - patience(ctx).shoveTopBb) * shortField(ctx));
+  const top = ctx.omaha ? OMAHA_SHOVE_TOP : SHOVE_TOP;
+  const shoveBb = 4 + s("shovePoint") * (top - (top - patience(ctx).shoveTopBb) * shortField(ctx));
   if (input.stackBb! <= shoveBb && legal.canRaise) {
     const shoveRange = clamp(range * (raises === 0 ? 1.6 : 0.9) * (1 - clamp(ctx.fear, 0, 0.6) * 0.5));
     if (strength >= 1 - shoveRange) return { type: "raise", to: legal.maxRaiseTo };
@@ -824,7 +857,7 @@ function postflopAction(ctx: Ctx): Action {
   // How big the pot would be after a call, in big blinds: big pots want big hands.
   // Omaha's equities run closer (a wrap or a nut draw is often a favourite against a
   // set), so big pots are played with more hands: stacks go in on the flop far more often.
-  const bigPot = BIG_POT * bigPotFactor(pot + legal.callAmount, input.bigBlind!) * (1 - 0.6 * s("showdown")) * (ctx.omaha ? OMAHA_BIG_POT : 1);
+  const bigPot = BIG_POT * (1 + (ctx.hiLo ? 0 : DEEP_POT) * depthWeight(effectiveBigBlinds(view))) * bigPotFactor(pot + legal.callAmount, input.bigBlind!) * (1 - 0.6 * s("showdown")) * (ctx.omaha ? OMAHA_BIG_POT : 1);
 
   // How good a bluffing spot this is: few opponents, position, a scary board, draws.
   const scaryBoard = input.boardMaxSuit! >= 3 || input.boardPaired === 1 || input.boardHighCard! >= 13 ? 1.2 : 1;

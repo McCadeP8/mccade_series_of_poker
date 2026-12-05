@@ -588,6 +588,54 @@ The series becomes a live world: every event runs on one series clock whether yo
 
     Still off: $1,500 Day 2s end a few players high; $10K Day 1s run a little high; #48 runs long.
 
+**The 35 "playable with a catch" events (December 5, 2026)**: simmed against real 2026 day-by-day counts (PokerNews) and fixed where the gap wasn't chance.
+- Blind sheets ran out. 20 of the 2026 sheets stop before the level the real event ended in (#10 prints 39 levels and ended in 44; #72 prints 36 and ended in 48), and the last level repeated forever (sims finished in levels 58 to 113). `extendLevels` in `library.ts` now continues every sheet to 80 levels along the usual ladder (big blinds 1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8 × 10ⁿ, small blind or bring-in and ante scaled with it, the last level's length), marked `estimated` and shown "est." in the Structure sheet. Heads-up brackets keep their own ladders.
+- Crammed fields (`CRAMMED`, `CRAMMED_AT` in `skilledBot.ts`): short-field patience fades when the average stack falls under 26 BB, gone at 10 BB. 22-level single Day 1s bagged averages near 10 BB and twice the real share, everyone folding to the next level.
+- Shove point top 15 BB in Hold'em (`SHOVE_TOP`, was 21; Omaha keeps 21, `OMAHA_SHOVE_TOP`): 10-20 BB stacks in deep fields stopped jamming away. Calibrated events held (#2, #26, #65, #13, #59) and deep low buy-in Day 1s moved toward real.
+- Deep-stack big-pot caution (`DEEP_POT` 1.5, high-only games): big pots need more the deeper the effective stack. Main Event Day 1 kept 63%, now about 68% (real 76%).
+- Omaha: `OMAHA_BIG_POT` 0.55 → 0.8 (#70 $10K PLO 30-33% → 34-38%, real 37%); no Omaha widening with six or fewer dealt (`SHORT_HANDED`; #96 6-max PLO 14% → 18%, real 18%).
+- `npm run event-sim -- N runs seed --scale=0.1` plays a smaller copy of a big field (entries, places paid and prizes scaled) in a minute: Day 1 shares match the full size. It also prints Day 2 busts by depth, and now loads `heads_up.csv` (#7 crashed before).
+- Tried and dropped: a Hold'em tournament-life floor when deep, half-strength deep good-play targets, a separate huge-pot term (none moved deep Day 2s).
+- Final check (two seeds; big fields at --scale, so their Day 2 counts are scaled up here and end levels aren't comparable):
+
+  | Event | Day 1 real | Day 1 sim | Later real | Later sim | Last level real / sim |
+  |---|---|---|---|---|---|
+  | #10 $600 Deepstack | 5.0% | 6% | | | |
+  | #25 $500 Freezeout | 4.0% | 4-5% | | | |
+  | #43 $800 8-max | 5.9% | 6-7% | | | |
+  | #81 $800 Summer Celebration | 5.0% | 5-6% | | | |
+  | #93 $1,500 Closer | 11.3% | 13% | | | |
+  | #95 $500 Summer Saver | 13.5% | 15% | | | |
+  | #59 $500 Salute | 15% | 15% | Day 2: 35 | (scaled) | |
+  | #78 $600 Deepstack Champ. | 10.7% | 12-13% | Day 3: 5 | 5 | |
+  | #72 Mini Main | 7.4% | 8% | | | |
+  | #86 Ultra Stack | 7.6% (1b) | 8-9% | | | |
+  | #1 Mini Mystery Millions | 3.9% | 3-4% | | | |
+  | #63 Mystery Millions | 5.4% | 6% | | | |
+  | #89 $3K Mid-Stakes | 30% | 29-34% | Day 2: 135-167 | 120-140 | |
+  | #34 Colossus | | 21-23% | Day 3 field 303 | about 235 | |
+  | #50 Millionaire Maker | 26% | 21-23% | Day 3 field 424 | about 280 | |
+  | #18 Monster Stack | about 30% | 35% | Day 3 field 660 | about 340 | |
+  | #46 Seniors | | 17-20% | Day 3 field 239 | about 107 | |
+  | #61 Super Seniors | 25% | 18-19% | Day 2: 103 | about 53 | |
+  | #82 Main Event | 76% | 67-69% | after Day 2 36%, Day 3 15% | 22-23%, 7-8% | |
+  | #5 $5K PLO | 17% | 16-18% | | | |
+  | #21 PLO8 | 16% | 15% | | | |
+  | #70 $10K PLO | 37% | 34-35% | | | |
+  | #96 6-max PLO | 18% | 18% | Day 2: 18 | 7-9 | |
+  | #33 $10K PLO8 | 39% | 40-41% | | | |
+  | #4 limit O8 | 22% | 22-23% | | | |
+  | #9 $10K limit O8 | 48% | 58-61% | | | 25 / 27-29 |
+  | #42 $10K Big O | 36% | 42-43% | | | |
+  | #31 $1,500 Super Turbo Bounty | | | | | 40 / 41 |
+  | #44 $10K Super Turbo Bounty | | | | | 34 / 34-37 |
+  | #84 $5K Super Turbo Bounty | | | | | 38 / 38-39 |
+  | #51 $10K Mystery Bounty | | | | | 32 / 30-35 |
+  | #87 $1K Mystery Bounty PLO | | | | | 41 / 41-42 |
+
+  Calibrated events after all this: #2 35-36% (real 34), Day 2 20 (24); #26 17-18% (16.5), Day 2 12-13 (12); #65 16% (15.7); #13 7-8% (7.3); #32 29-31% (30).
+- Still off: deep, long-level days lose players too fast after Day 1. The Main's Day 2 and 3 keep about two thirds of the real share; the 60-minute multi-flight events (#18, #46, #50, #61) end Day 2 with about half to two thirds of the real players. Bot style changes (life premium, deep targets, big-pot caution) barely move it, so the next suspect is pace or the flights' Day 2s (real ones play apart, ours merge). #9 and #42 ($10K hi-lo) keep 6-12 points too many on Day 1. Bounty notices and the review's bounty section still unseen in the browser.
+
 **Next steps**
 1. McCade plays a full event (#10, $600 Deepstack, about 4,500 entries) and sends notes: pacing, bot play, the bubble and final table, the schedule's results for skipped events.
 2. McCade checks the estimated entries, prize pools and places paid in `events.csv`, and spot-checks a few structures against the PDF.
@@ -604,7 +652,7 @@ The series becomes a live world: every event runs on one series clock whether yo
 
 - Big fields: a 1,000-player event is playable (`?event=1000`) and was checked in the browser through its first hands and timed in Node at full size (catch-up between hands 0.1–0.3 s). Not yet played start to finish in the browser. The "out on" hands and the history rebuild were fixed in step 14e.
 - Career mode known limits: a seat left with no save to return to (for example a new event started on the same browser by another player) is closed as "Left unfinished"; lifetime stats count only hands you were dealt; a resumed hand that was saved mid-hand starts its stat flags over (it may miss one or two of that hand's stat chances).
-- Blind levels run out at big fields: the last level repeats until the end (a 3,000-player event runs about 86 hours). WSOP structures from McCade will fix this.
+- Blind levels past the printed sheet are extrapolated (`extendLevels`, marked "est."), not real WSOP levels.
 - Special formats each change how a tournament runs, not only its numbers. Not built: heads-up brackets, tag team, shootouts, and a person playing a second flight after busting one.
 - Big skips: skipping a whole day while a 10,000+ field is on Day 1 takes many minutes in the browser (the popup shows progress).
 - "WSOP" is a trademark: fine for a personal project, matters if this goes public.

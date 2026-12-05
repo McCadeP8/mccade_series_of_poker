@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { levelStartMs } from "../game/session";
 import { newTournament, totalEntries } from "../game/tournament";
-import { eventOptions, parseCsv, readLibrary } from "./library";
+import { eventOptions, extendLevels, MIN_LEVELS, parseCsv, readLibrary } from "./library";
 
 const library = readLibrary(readFileSync("data/events/events.csv", "utf8"), readFileSync("data/events/structures.csv", "utf8"));
 
@@ -23,6 +23,29 @@ describe("event library", () => {
     expect(e.levels[0]).toEqual({ smallBlind: 10, bigBlind: 20, ante: 20, ms: 60 * 60_000 });
     expect(e.days).toEqual([{ levels: 10 }, { levels: 10 }, { playersLeft: 5 }]);
     expect(library.problems.filter((p) => p.startsWith("Event 2:"))).toEqual([]);
+  });
+
+  it("continues every sheet past its last printed level along the usual ladder, so no event repeats its last level forever", () => {
+    // #72's sheet prints 36 levels; the real event ended in level 48.
+    const e = library.events.find((x) => x.number === 72)!;
+    expect(e.levels.length).toBe(MIN_LEVELS);
+    const printed = e.levels.filter((l) => !l.estimated);
+    expect(printed.length).toBe(36);
+    const next = e.levels[36]!;
+    expect(next.estimated).toBe(true);
+    expect(next.bigBlind).toBeGreaterThan(printed[35]!.bigBlind);
+    expect(next.ms).toBe(printed[35]!.ms);
+    for (let i = 37; i < e.levels.length; i++) expect(e.levels[i]!.bigBlind).toBeGreaterThan(e.levels[i - 1]!.bigBlind);
+  });
+
+  it("extends a ladder in round numbers, keeping the game's own proportions of small blind (or bring-in) and ante", () => {
+    const nl = extendLevels([{ smallBlind: 30000, bigBlind: 60000, ante: 60000, ms: 1 }], 5);
+    expect(nl.map((l) => l.bigBlind)).toEqual([60000, 80000, 100000, 120000, 150000]);
+    expect(nl[1]).toEqual({ smallBlind: 40000, bigBlind: 80000, ante: 80000, ms: 1, estimated: true });
+    // Stud: ante and bring-in a fixed share of the small bet.
+    const stud = extendLevels([{ smallBlind: 3000, bigBlind: 10000, ante: 1500 }], 3);
+    expect(stud[1]).toEqual({ smallBlind: 3600, bigBlind: 12000, ante: 1800, estimated: true });
+    expect(stud[2]!.bigBlind).toBe(15000);
   });
 
   it("turns an event into a tournament: late registration runs through its level, the real prize share and places paid", () => {

@@ -105,10 +105,10 @@ describe("skills seen in bot-only play", () => {
 
 describe("tournament skills", () => {
   it("shoves a short stack sooner with a higher shove point", () => {
-    const early = firstInRate(withSkills({ shovePoint: 90 }), shoves, 18);
-    const late = firstInRate(withSkills({ shovePoint: 10 }), shoves, 18);
+    const early = firstInRate(withSkills({ shovePoint: 90 }), shoves, 15);
+    const late = firstInRate(withSkills({ shovePoint: 10 }), shoves, 15);
     expect(early).toBeGreaterThan(0.1);
-    expect(late).toBe(0); // 18 big blinds is above its shove point
+    expect(late).toBe(0); // 15 big blinds is above its shove point
   });
 
   it("tightens up on the bubble by Bubble tightness", () => {
