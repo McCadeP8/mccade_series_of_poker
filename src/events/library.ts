@@ -11,6 +11,7 @@ import type { BountyRules } from "../game/bounty";
  * table max, days, flights, late registration, re-entries, real prize pool and
  * places paid, and a field drawn to match its expected entries.
  */
+import { paceOf, type GameKind } from "../engine/games";
 import { toughnessForBuyIn } from "../players/field";
 import type { BlindLevel } from "../game/session";
 import { levelStartMs } from "../game/session";
@@ -119,6 +120,9 @@ const GAME_RULES: Record<string, Pick<TournamentOptions, "limit" | "potLimit" | 
   "BIG O": { game: "bigO", potLimit: true },
   PLO5: { game: "omaha5", potLimit: true },
 };
+
+/** The game an event deals (Hold'em for every game not yet playable). */
+export const gameOf = (e: Pick<EventDef, "game">): GameKind => GAME_RULES[e.game]?.game ?? "holdem";
 
 /** CSV rows as objects by header (quoted fields, commas inside quotes, CRLF or LF). */
 export function parseCsv(text: string): Record<string, string>[] {
@@ -307,12 +311,23 @@ export function readLibrary(eventsCsv: string, structuresCsv: string, headsUpCsv
 
 /**
  * Of an event's entries, the share that are re-entries, as our re-entry model
- * produces for this many re-entries allowed, measured with `npm run event-sim`
- * (event #2, one re-entry, registration through level 12 into Day 2: about 39% of entries):
- * the field starts with entries × (1 − this) unique players.
+ * produces for this many re-entries allowed with registration open 8 hours or
+ * more, measured with `npm run event-sim` (#2, #32, #33: one re-entry, 12
+ * hours, 37-40%; #5, #42, #96: two, 8-12 hours, 47%). The field starts with
+ * entries × (1 − share) unique players.
  */
-export const RE_ENTRY_SHARE: Record<number, number> = { 0: 0, 1: 0.39, 2: 0.46 };
-const reEntryShare = (allowed: number) => RE_ENTRY_SHARE[Math.min(allowed, 2)] ?? 0.24;
+export const RE_ENTRY_SHARE: Record<number, number> = { 0: 0, 1: 0.38, 2: 0.47 };
+
+/**
+ * The re-entry share for registration open `closeMs`: a shorter window leaves
+ * less time to bust and come back (6 hours, the usual $1,500 close at level 9:
+ * #13 and #26 come out at 29-32% with one re-entry, #21 and #53 at 34-43% with
+ * two), so it scales by (hours / 8) to the 0.75, capped at 1.
+ */
+export function reEntryShare(allowed: number, closeMs: number): number {
+  const full = RE_ENTRY_SHARE[Math.min(allowed, 2)] ?? 0;
+  return full * Math.min(1, closeMs / (8 * 3_600_000)) ** 0.75;
+}
 
 /** Of the unique players, the share seated when the cards go in the air; the rest register late. */
 export const START_SHARE = 0.55;
@@ -329,7 +344,7 @@ export function eventOptions(e: EventDef): Omit<TournamentOptions, "seed" | "nam
   // Open through the listed level: it closes when that level ends.
   const closeMs = levelStartMs({ levels: e.levels }, Math.max(0, e.lateRegCloseLevel));
   // Re-entries are this share of all entries, so the unique players are the rest.
-  const unique = e.expectedEntries * (1 - reEntryShare(e.reEntries));
+  const unique = e.expectedEntries * (1 - reEntryShare(e.reEntries, closeMs));
   const perFlight = unique / e.flights;
   const start = Math.max(2, Math.round(perFlight * START_SHARE));
   const late = Math.max(0, perFlight - start);
@@ -340,8 +355,9 @@ export function eventOptions(e: EventDef): Omit<TournamentOptions, "seed" | "nam
     startingStack: e.startingStack,
     levels: e.levels,
     levelMs: e.levels[0]?.ms ?? 60 * 60_000,
-    handOverheadMs: 55_000,
-    overheadPerPlayerMs: 500,
+    // The dealer's part of each hand, by game: Omaha pitches more cards, hi-lo chops pots.
+    handOverheadMs: paceOf(GAME_RULES[e.game]?.game, GAME_RULES[e.game]?.limit).handOverheadMs,
+    overheadPerPlayerMs: paceOf(GAME_RULES[e.game]?.game, GAME_RULES[e.game]?.limit).overheadPerPlayerMs,
     buyIn: e.buyIn,
     buyInDollars: e.buyIn,
     prizeShare: e.prizes / (e.expectedEntries * e.buyIn),

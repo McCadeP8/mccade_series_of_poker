@@ -4,7 +4,7 @@
  * high-low split with an eight-or-better low.
  */
 import type { Card } from "./cards";
-import { bestFive, rankHand, type HandRank } from "./handRank";
+import { bestFive, rankHand, scoreFive, type HandRank } from "./handRank";
 
 /**
  * holdem: two hole cards. omaha: four, high hand only. omaha8: four, the pot
@@ -35,11 +35,25 @@ export function omahaFives(hole: readonly Card[], board: readonly Card[]): Card[
 /** The best high hand: from all the cards in Hold'em, from two hole and three board cards in Omaha. */
 export function rankHigh(game: GameKind, hole: readonly Card[], board: readonly Card[]): HandRank {
   if (game === "holdem" || board.length < 3) return rankHand([...hole, ...board]);
+  // Every two hole cards with every three board cards, in one reused array (this runs a lot in bots' estimates).
   let best: HandRank | null = null;
-  for (const five of omahaFives(hole, board)) {
-    const r = rankHand(five);
-    if (!best || r.score > best.score) best = r;
-  }
+  const five: Card[] = new Array(5);
+  const h = hole.length;
+  const b = board.length;
+  for (let i = 0; i < h; i++)
+    for (let j = i + 1; j < h; j++) {
+      five[0] = hole[i]!;
+      five[1] = hole[j]!;
+      for (let x = 0; x < b; x++)
+        for (let y = x + 1; y < b; y++)
+          for (let z = y + 1; z < b; z++) {
+            five[2] = board[x]!;
+            five[3] = board[y]!;
+            five[4] = board[z]!;
+            const r = rankHand(five);
+            if (!best || r.score > best.score) best = r;
+          }
+    }
   return best!;
 }
 
@@ -90,4 +104,102 @@ export const describeLow = (low: LowHand) => low.ranks.map((r) => (r === 1 ? "A"
  */
 export function rankHole(hole: readonly Card[], board: readonly Card[]): HandRank {
   return rankHigh(hole.length > 2 ? "omaha" : "holdem", hole, board);
+}
+
+/** Just the high hand's score (higher wins) from hole cards and a full board: fast, for bots' estimates. */
+export function scoreHole(hole: readonly Card[], board: readonly Card[]): number {
+  if (hole.length <= 2) return rankHand([...hole, ...board]).score;
+  let best = -1;
+  const h = hole.length;
+  const b = board.length;
+  for (let i = 0; i < h; i++)
+    for (let j = i + 1; j < h; j++)
+      for (let x = 0; x < b; x++)
+        for (let y = x + 1; y < b; y++)
+          for (let z = y + 1; z < b; z++) {
+            const s = scoreFive(hole[i]!, hole[j]!, board[x]!, board[y]!, board[z]!);
+            if (s > best) best = s;
+          }
+  return best;
+}
+
+/**
+ * How a game slows a table down compared with No-Limit Hold'em.
+ *
+ * - `handOverheadMs` and `overheadPerPlayerMs`: the dealer's part of a hand
+ *   (shuffle, pitch, push the pot). Every extra hole card is another pass round
+ *   the table; pot-limit has the dealer count the pot when someone asks; a
+ *   split pot means reading every low, chopping and sometimes quartering.
+ * - `think`: how much longer players take to act, before and after the flop.
+ *   Four or five cards make more hands to read on every board (wraps, the nuts,
+ *   redraws), and in hi-lo both halves of the pot.
+ *
+ * Tuned so a full table plays about 30 hands an hour of No-Limit Hold'em,
+ * 32 of Limit Hold'em, 26 of Pot-Limit Omaha, 24 of Omaha Hi-Lo and 5-card
+ * PLO, and 22 of Big O, near what live WSOP tables manage.
+ */
+export interface GamePace {
+  readonly handOverheadMs: number;
+  readonly overheadPerPlayerMs: number;
+  readonly think: { readonly preflop: number; readonly postflop: number };
+}
+
+export function paceOf(game: GameKind = "holdem", limit = false): GamePace {
+  const extraCards = holeCardCount(game) - 2;
+  const hiLo = isHiLo(game);
+  return {
+    // Counting the pot for pot-limit bets; reading lows, chopping and quartering in hi-lo.
+    // Limit is quicker for the dealer (no bets to count or verify).
+    handOverheadMs: 55_000 + (limit ? -4_000 : 0) + (game !== "holdem" && !limit ? 2_000 : 0) + (hiLo ? 4_000 : 0),
+    // Each extra hole card is another card pitched to every player.
+    overheadPerPlayerMs: 500 + extraCards * 250,
+    think:
+      game === "holdem" ? { preflop: 1, postflop: limit ? 0.9 : 1 }
+      : { preflop: (limit ? 0.92 : 1) + extraCards * 0.01, postflop: 1.03 + (extraCards > 2 ? 0.07 : 0) + (hiLo ? 0.08 : 0) - (limit ? 0.3 : 0) },
+  };
+}
+
+/** The ranks in a mask of low ranks (bits 1 to 8), highest first, as `rankLow` scores them. */
+function lowMaskScore(mask: number): number {
+  let score = 0;
+  for (let r = 8; r >= 1; r--) if (mask & (1 << r)) score = score * 16 + r;
+  return score;
+}
+
+/**
+ * Just the best eight-or-better low's score (lower wins, the same numbers as
+ * `rankLow`), or Infinity when there is none: fast, for bots' estimates.
+ */
+export function lowScoreHole(hole: readonly Card[], board: readonly Card[]): number {
+  if (board.length < 3) return Infinity;
+  const bits: number[] = [];
+  for (const c of board) {
+    const r = lowRank(c);
+    if (r <= 8) bits.push(1 << r);
+  }
+  if (bits.length < 3) return Infinity;
+  let best = Infinity;
+  const h = hole.length;
+  const b = bits.length;
+  for (let i = 0; i < h; i++) {
+    const ri = lowRank(hole[i]!);
+    if (ri > 8) continue;
+    for (let j = i + 1; j < h; j++) {
+      const rj = lowRank(hole[j]!);
+      if (rj > 8 || rj === ri) continue;
+      const two = (1 << ri) | (1 << rj);
+      for (let x = 0; x < b; x++)
+        for (let y = x + 1; y < b; y++)
+          for (let z = y + 1; z < b; z++) {
+            const mask = two | bits[x]! | bits[y]! | bits[z]!;
+            // Five different ranks, or it's no low.
+            let n = 0;
+            for (let m = mask; m; m &= m - 1) n++;
+            if (n !== 5) continue;
+            const s = lowMaskScore(mask);
+            if (s < best) best = s;
+          }
+    }
+  }
+  return best;
 }

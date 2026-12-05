@@ -6,6 +6,7 @@
  * now and then someone tanks into their time bank.
  */
 import type { Action, BettingState, LegalActions } from "../engine/betting";
+import { paceOf, type GameKind } from "../engine/games";
 
 export interface ThinkInput {
   readonly betting: BettingState;
@@ -17,6 +18,8 @@ export interface ThinkInput {
   readonly bankLeft: number;
   readonly delay: number;
   readonly rng: () => number;
+  /** The game: Omaha's extra cards (and hi-lo's two halves) take longer to read. Hold'em if missing. */
+  readonly game?: GameKind;
 }
 
 /** Overall speed of bot thinking, tuned so play runs about 30 hands an hour. */
@@ -24,7 +27,7 @@ const PACE = 1.8;
 
 const STREET_FACTOR = { preflop: 1, flop: 1.25, turn: 1.45, river: 1.7 } as const;
 
-export function thinkTime({ betting, legal, action, tempo, bankLeft, delay, rng }: ThinkInput): number {
+export function thinkTime({ betting, legal, action, tempo, bankLeft, delay, rng, game }: ThinkInput): number {
   const me = betting.players[legal.seat]!;
   const stack = Math.max(1, me.stack);
   const pot = betting.players.reduce((sum, p) => sum + p.totalCommitted, 0);
@@ -35,6 +38,8 @@ export function thinkTime({ betting, legal, action, tempo, bankLeft, delay, rng 
 
   let seconds = easyFold ? 1.5 : action.type === "check" ? 2 : 2.8;
   seconds *= street;
+  const pace = paceOf(game, betting.limit).think;
+  seconds *= betting.street === "preflop" ? pace.preflop : pace.postflop;
   if (action.type === "raise" || action.type === "bet") seconds += 1.5;
   seconds += stake * 9; // a call for your tournament life is not instant
   if (pot > stack * 0.5 && !easyFold) seconds += 2;

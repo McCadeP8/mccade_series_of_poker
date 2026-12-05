@@ -13,7 +13,7 @@
  * (the clock then follows your table). A catch-up you asked for (a skip, or
  * getting your own event to the moment you sit down) goes ahead of it.
  */
-import type { EventDef } from "../events/library";
+import { gameOf, type EventDef } from "../events/library";
 import type { Player } from "../players/createPlayer";
 import { TourRunner } from "../game/tourRunner";
 import type { Progress } from "../game/offscreen";
@@ -215,7 +215,7 @@ async function step(c: Ctx, e: EventDef, until: number, chunk: number, onProgres
   const to = Math.max(from + 1, clockAt(ev.tour!, times, goal));
   onProgress?.(0, null);
   setStatus({ eventNumber: e.number, progress: null });
-  const init = fieldInit(w.fields[e.number] ?? [], c.byId);
+  const init = fieldInit(w.fields[e.number] ?? [], c.byId, gameOf(e));
   const { tour, banks, highlights } = await runner!.run(
     { kind: "series", tour: ev.tour!, banks: ev.banks ?? [], init, times, untilMs: goal, seed: (ev.seed + Math.floor(goal / 60_000)) >>> 0 },
     (p) => {

@@ -39,7 +39,7 @@ export function chooseRuleAction(view: BotView, legal: LegalActions, options: Ru
   const pot = input.pot!;
 
   if (legal.canRaise && equity >= fairShare + o.valueMargin) {
-    const committed = legal.maxRaiseTo - input.stack!;
+    const committed = view.betting.players[view.seat]!.committed; // this street (max raise minus stack is only right in no-limit)
     let to = committed + toCall + Math.round(o.betFraction * (pot + toCall));
     to = Math.max(legal.minRaiseTo, Math.min(legal.maxRaiseTo, to));
     // If the bet would leave little behind, just move in.

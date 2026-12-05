@@ -10,12 +10,16 @@
  * skill re-centred and pulled toward good play by Accuracy), and a curve fitted
  * through them gives the best value: the deep-stack good-play target.
  *
- * Run: npm run deep-peaks -- [tables] [hands per table] [skill,skill,...]
+ * Also for Omaha: pass a game (omaha, omaha8, omaha5, bigO; pot limit), a
+ * stack depth and a buy-in; the field is the one that game's events draw.
+ *
+ * Run: npm run deep-peaks -- [tables] [hands per table] [skill,skill,...|all] [game] [stackBb] [buyIn]
  */
 import { readFileSync } from "node:fs";
 import type { SkillName, Skills } from "../bots/botInput";
 import { simulateTable } from "../bots/skillStats";
 import { effectiveSkills } from "../bots/skilledBot";
+import type { GameKind } from "../engine/games";
 import { createRng } from "../engine/rng";
 import { drawField, toughnessForBuyIn } from "../players/field";
 import { decodePool } from "../players/pool";
@@ -26,8 +30,10 @@ export const STYLE_SKILLS: SkillName[] = [
   "handsPlayed", "raiseVsCall", "reRaise", "foldToReRaise", "steal", "blindDefense",
   "cBet", "foldToBets", "aggression", "bluff", "checkRaise", "showdown", "betSizing",
 ];
-const ONLY = (process.argv[4]?.split(",") as SkillName[] | undefined) ?? STYLE_SKILLS;
-const STACK_BB = 250;
+const ONLY = process.argv[4] && process.argv[4] !== "all" ? (process.argv[4].split(",") as SkillName[]) : STYLE_SKILLS;
+const GAME = (process.argv[5] ?? "holdem") as GameKind;
+const STACK_BB = Number(process.argv[6] ?? 250);
+const BUY_IN = Number(process.argv[7] ?? 5000);
 const BB = 10;
 const TEST = 4;
 
@@ -60,14 +66,14 @@ for (const skill of ONLY) {
   const ys: number[] = [];
   for (let t = 0; t < TABLES; t++) {
     const base = strong[Math.floor(rng() * strong.length)]!;
-    const field = drawField(pool, TEST, 31000 + t, toughnessForBuyIn(5000), 5000);
+    const field = drawField(pool, TEST, 31000 + t, toughnessForBuyIn(BUY_IN), BUY_IN, GAME === "holdem" ? undefined : GAME);
     // Four copies spread over the range (one per quarter), seats shuffled with the field.
     const tests: Skills[] = Array.from({ length: TEST }, (_, i) => ({ ...base.skills, [skill]: Math.round(1 + (i + rng()) * (98 / TEST)) }));
     const seats = [...tests.map((s) => ({ s, test: true })), ...field.map((p) => ({ s: p.skills, test: false }))].sort(() => rng() - 0.5);
-    const stats = simulateTable(seats.map((x) => x.s), { hands: HANDS, seed: 61000 + t, stackBb: STACK_BB, equityTrials: 12 });
+    const stats = simulateTable(seats.map((x) => x.s), { hands: HANDS, seed: 61000 + t, stackBb: STACK_BB, equityTrials: 12, game: GAME });
     stats.forEach((st, seat) => {
       if (!seats[seat]!.test) return;
-      xs.push(effectiveSkills(seats[seat]!.s)[skill]);
+      xs.push(effectiveSkills(seats[seat]!.s, undefined, 0, GAME)[skill]);
       ys.push((st.net / BB) * (100 / HANDS));
     });
   }

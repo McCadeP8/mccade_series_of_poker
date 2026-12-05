@@ -146,6 +146,39 @@ describe("multi-table tournament", () => {
     expect(new Set(places).size).toBe(18);
   });
 
+  it("hand-for-hand across the end of a day: every table deals each round together, and the day still ends", () => {
+    // 27 players on three tables, hand-for-hand from the first bust (nine paid),
+    // one-level days: days end in the middle of hand-for-hand, and the field
+    // breaks to the final table with a round's busts still to place.
+    const payouts = [5, 3, 2, 1.5, 1.2, 1, 1, 1, 1];
+    for (let seed = 1; seed <= 12; seed++) {
+      const rng = createRng(seed);
+      const decide: Decider = (_t, _table, legal) => ({ action: rng() < 0.5 && legal.canCheck ? { type: "check" } : chooseRandomAction(legal, rng), ms: 4000 });
+      let t = make(seed, { playerCount: 27, payouts, handForHandAt: 26, levelMs: 6 * 60_000, days: Array.from({ length: 12 }, () => ({ levels: 1 })) });
+      // Each round's start clock, by day, hand-for-hand spell and round.
+      const starts = new Map<string, Set<number>>();
+      t = playOut(t, (tour, tableId, legal) => {
+        const table = tour.tables[tableId]!;
+        if (table.handForHandFrom !== null) {
+          const spell = tour.events.filter((e) => e.type === "handForHand").length;
+          const key = `${tour.day}/${spell}/${table.handForHandHands}`;
+          starts.set(key, (starts.get(key) ?? new Set<number>()).add(table.handForHandFrom));
+        }
+        return decide(tour, tableId, legal);
+      });
+      expect(isTournamentOver(t)).toBe(true);
+      let on = false;
+      let endsDuring = 0;
+      for (const e of t.events) {
+        if (e.type === "handForHand") on = e.on;
+        if (e.type === "dayEnd" && on) endsDuring++;
+      }
+      expect(endsDuring).toBeGreaterThan(0);
+      expect(new Set(t.players.map((p) => placeIn(t, p.id))).size).toBe(t.players.length);
+      for (const round of starts.values()) expect(round.size).toBe(1);
+    }
+  });
+
   it("shows a hand as it was dealt: a player moved away stays in their chair until the next deal", () => {
     for (let seed = 13; seed < 60; seed++) {
       const decide = random(seed);

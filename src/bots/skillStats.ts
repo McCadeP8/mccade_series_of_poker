@@ -6,7 +6,7 @@
  * Stacks are reset to the same size every hand, so the stats measure style
  * rather than how a tournament happened to go.
  */
-import { rankHole } from "../engine/games";
+import { rankHole, type GameKind } from "../engine/games";
 import { legalActions, potTotal, type Action, type BettingState } from "../engine/betting";
 import { actInHand, dealHand, finishHand, isHandOver, type Hand } from "../engine/hand";
 import { rankHand } from "../engine/handRank";
@@ -201,6 +201,10 @@ export interface SimOptions {
   readonly reads?: boolean;
   /** Called with every finished hand (for building hand logs in calibration runs). */
   readonly onHand?: (hand: Hand, result: HandResult, handIndex: number) => void;
+  /** The game (Hold'em if missing); Omaha games are played pot-limit here unless `limit`. */
+  readonly game?: GameKind;
+  /** Fixed-limit betting (Limit Hold'em, Limit Omaha Hi-Lo). */
+  readonly limit?: boolean;
 }
 
 const newFlags = (): SeatFlags => ({ actedPreflop: false, vpip: false, raisedPreflop: false, facedThreeBet: false, lastPreflopRaiser: false, cBetChance: false, facedCBet: false });
@@ -309,7 +313,12 @@ export function simulateTable(bots: readonly Skills[], options: SimOptions): Bot
   const memories: BotMemory[] = bots.map(() => CALM);
   for (let h = 0; h < options.hands; h++) {
     // Bots keep their seats; the button moves one seat each hand.
-    let hand = dealHand({ stacks: bots.map(() => stack), button: h % n, smallBlind: bb / 2, bigBlind: bb, ante: bb, anteType: "bigBlind", seed: (options.seed * 7919 + h) >>> 0 });
+    const omaha = options.game !== undefined && options.game !== "holdem";
+    let hand = dealHand({
+      stacks: bots.map(() => stack), button: h % n, smallBlind: bb / 2, bigBlind: bb, ante: bb, anteType: "bigBlind", seed: (options.seed * 7919 + h) >>> 0,
+      ...(omaha ? { game: options.game, potLimit: !options.limit } : {}),
+      ...(options.limit ? { limit: true, ante: 0 } : {}),
+    });
     const flags: SeatFlags[] = bots.map(() => ({ actedPreflop: false, vpip: false, raisedPreflop: false, facedThreeBet: false, lastPreflopRaiser: false, cBetChance: false, facedCBet: false }));
     let lastStreet: BettingState["street"] = "preflop";
     while (!isHandOver(hand)) {

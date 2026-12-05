@@ -8,6 +8,7 @@ import type { SkillName } from "../bots/botInput";
 import { summarize, type BotStats, type Rate } from "../bots/skillStats";
 import type { Player, PlayerColors } from "../players/createPlayer";
 import { countryCode } from "../players/names";
+import { expertiseOf } from "../players/expertise";
 
 export const SKILL_GROUPS: { title: string; note?: string; skills: [SkillName, string][] }[] = [
   {
@@ -127,6 +128,19 @@ export const STATS: { label: string; name: string; full: string; rate: (s: BotSt
   },
 ];
 
+/** A specialist's reputation: known around the circuit, so shown whatever See Skill says. */
+function ExpertBadges({ player }: { player: Player }) {
+  const e = expertiseOf(player);
+  if (!e.holdem && !e.omaha && !e.omahaHiLo) return null;
+  return (
+    <div className="expert-badges">
+      {e.holdem && <span className="expert-badge" title="Enters more Hold'em events and plays them sharper than their everyday game">★ Hold'em expert</span>}
+      {e.omaha && <span className="expert-badge expert-omaha" title="Pot-Limit Omaha and 5-card PLO: enters more of them and plays them sharper than their everyday game">★ Omaha expert</span>}
+      {e.omahaHiLo && <span className="expert-badge expert-hilo" title="Omaha Hi-Lo and Big O: enters more of them and plays them sharper than their everyday game">★ Omaha Hi-Lo expert</span>}
+    </div>
+  );
+}
+
 export interface CardProfile {
   name: string;
   country: string;
@@ -189,6 +203,7 @@ export function PlayerCard({
               {profile.country}
               {player && showSkills && <> · {player.gender === "woman" ? "Woman" : "Man"} · {player.style} · #{player.id}</>}
             </div>
+            {player && <ExpertBadges player={player} />}
           </div>
           {player && showSkills && (
             <div className="player-card-overall">

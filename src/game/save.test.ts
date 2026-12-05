@@ -6,6 +6,7 @@ import { eventOptions, readLibrary } from "../events/library";
 import { StatTracker, trackFromLog } from "../bots/skillStats";
 import { TIME_BANK_MS } from "./clock";
 import { runJob, type FieldInit } from "./offscreen";
+import { replayHand } from "../engine/handLog";
 import { decode, encode, readSave, writeSave, clearSave, type SaveStore } from "./save";
 import { newTournament, tableOf, totalEntries, tournamentClock, type Tournament } from "./tournament";
 
@@ -25,6 +26,42 @@ describe("save and resume", () => {
     expect(back.m).toBeInstanceOf(Map);
     expect((back.m.get("k") as Set<number>).has(5)).toBe(true);
     expect(back.i).toBeInstanceOf(Int32Array);
+  });
+
+  it("an Omaha Hi-Lo event saves and reloads mid-way, plays on the same, and its hand logs replay", async () => {
+    const event = library.events.find((e) => e.number === 21)!;
+    const count = 30;
+    const rng = createRng(4);
+    const skills = Array.from({ length: count - 1 }, (_, i) => createPlayer(i + 1, rng).skills);
+    const options = { ...eventOptions(event), lateRegistration: undefined, reEntry: undefined, playerCount: count, seed: 21, heroId: 0, names: Array.from({ length: count }, (_, i) => `P${i}`) };
+    const init: FieldInit = { heroId: 0, field: [null, ...skills.map((s, i) => ({ skills: s, tempoId: i + 1 }))] };
+    // Your table 45 minutes on: every other table plays up to it.
+    const start = newTournament(options);
+    const myTable = tableOf(start, 0)!;
+    const ahead = { ...start, tables: start.tables.map((x) => (x.id === myTable ? { ...x, clockMs: 45 * 60_000 } : x)) };
+    const before = runJob(init, { kind: "between", tour: ahead, tableId: myTable, banks: Array.from({ length: count }, () => TIME_BANK_MS) }, createRng(3));
+    expect(before.logs.length).toBeGreaterThan(20);
+    // Every hand logged as PLO8 and replayed from its log to the same result.
+    for (const log of before.logs) {
+      expect(log.hand.variant).toBe("PLO8");
+      expect(log.players.every((p) => p.holeCards.split(" ").length === 4)).toBe(true);
+      expect(replayHand(log).result.finalStacks).toEqual(log.players.slice().sort((a, b) => a.seat - b.seat).map((p) => p.finalStack));
+    }
+    const stats = new StatTracker();
+    for (const log of before.logs) trackFromLog(stats, log, (id) => id);
+
+    const store = memoryStore();
+    const saved = { tour: before.tour, banks: before.banks };
+    expect(await writeSave(saved, store)).toBe(true);
+    const back = (await readSave<typeof saved>(store))!;
+    expect(encode(back)).toBe(encode(saved));
+    expect(back.tour.options.game).toBe("omaha8");
+    const mine = tableOf(before.tour, 0)!;
+    const later = (t: Tournament) => ({ ...t, tables: t.tables.map((x) => (x.id === mine ? { ...x, clockMs: x.clockMs + 20 * 60_000 } : x)) });
+    const a = runJob(init, { kind: "between", tour: later(before.tour), tableId: mine, banks: before.banks }, createRng(5));
+    const b = runJob(init, { kind: "between", tour: later(back.tour), tableId: mine, banks: back.banks }, createRng(5));
+    expect(a.logs.length).toBeGreaterThan(5);
+    expect(encode(b.tour)).toBe(encode(a.tour));
   });
 
   it("an event saved mid-way reloads identical, and plays on exactly as the original would", async () => {

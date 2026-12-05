@@ -29,7 +29,7 @@ const decide: Decider = (t, tableId, legal) => {
   const table = t.tables[tableId]!;
   const p = field[id]!;
   const action = chooseSkilledAction(botView(table.hand!, legal.seat), legal, p.skills, rng, { equityTrials: TRIALS, tournament: tourInfo(t, id) });
-  const ms = thinkTime({ betting: table.hand!.betting, legal, action, tempo: tempoFor(p.id), bankLeft: banks[id]!, delay: TURN_DELAY_MS, rng });
+  const ms = thinkTime({ betting: table.hand!.betting, legal, action, tempo: tempoFor(p.id), bankLeft: banks[id]!, delay: TURN_DELAY_MS, rng, game: table.hand!.config.game });
   banks[id] = bankAfter(banks[id]!, ms);
   return { action, ms };
 };

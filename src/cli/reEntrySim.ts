@@ -58,7 +58,7 @@ for (let e = 0; e < EVENTS; e++) {
       equityTrials: BIG ? 12 : 30,
       tournament: NO_GAMBLE ? { ...info, reEntryLeftMs: undefined } : info,
     });
-    const ms = thinkTime({ betting: table.hand!.betting, legal, action, tempo: tempoFor(p.id), bankLeft: bank, delay: TURN_DELAY_MS, rng });
+    const ms = thinkTime({ betting: table.hand!.betting, legal, action, tempo: tempoFor(p.id), bankLeft: bank, delay: TURN_DELAY_MS, rng, game: table.hand!.config.game });
     banks[id] = bankAfter(bank, ms);
     return { action, ms };
   };

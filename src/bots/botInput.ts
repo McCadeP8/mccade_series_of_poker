@@ -17,6 +17,7 @@ import { legalActions, potTotal, type ActionRecord, type BettingState, type Stre
 import { cardToString, type Card } from "../engine/cards";
 import type { Hand } from "../engine/hand";
 import { estimateEquity, findDraws, strengthNow } from "../engine/handStrength";
+import { isHiLo, type GameKind } from "../engine/games";
 import { rankHand } from "../engine/handRank";
 import { createRng } from "../engine/rng";
 
@@ -79,6 +80,8 @@ export interface BotView {
   readonly ante: number;
   /** Stacks when the hand began, by hand seat (public: everyone saw the chips). */
   readonly startingStacks: readonly number[];
+  /** The game (public: everyone knows what they're playing). Hold'em if missing. */
+  readonly game?: GameKind;
 }
 
 /** The only door from a hand to a bot: copies public state and the seat's own cards. */
@@ -92,6 +95,7 @@ export function botView(hand: Hand, seat: number): BotView {
     smallBlind: config.smallBlind,
     ante: (config.ante ?? 0) > 0 && config.anteType !== "none" ? config.ante! : 0,
     startingStacks: config.stacks.slice(),
+    game: config.game ?? "holdem",
   };
 }
 
@@ -169,7 +173,7 @@ export function buildBotInput(view: BotView, context: BotInputContext = {}): Bot
   put("straightDraw", draws.straightDraw);
   put("outs", draws.outs);
   const trials = context.equityTrials ?? 200;
-  put("equity", trials > 0 ? estimateEquity(hole, board, opponentsIn, trials, createRng(visibleSeed(view))) : 0);
+  put("equity", trials > 0 ? estimateEquity(hole, board, opponentsIn, trials, createRng(visibleSeed(view)), isHiLo(view.game)) : 0);
 
   // Board (16)
   for (let i = 0; i < 5; i++) {

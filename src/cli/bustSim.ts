@@ -19,6 +19,7 @@ import { bankAfter, TIME_BANK_MS, TURN_DELAY_MS } from "../game/clock";
 import { advanceTables, dayEndMs, handLogSink, newTournament, playerToAct, totalEntries, tourInfo, type Decider } from "../game/tournament";
 import { eventOptions, readLibrary } from "../events/library";
 import { drawField } from "../players/field";
+import { playSkills } from "../players/expertise";
 import { decodePool } from "../players/pool";
 
 const NUMBER = Number(process.argv[2] ?? 2);
@@ -54,7 +55,7 @@ const BOARD_CARDS: Record<string, number> = { preflop: 0, flop: 3, turn: 4, rive
 
 for (let run = 0; run < RUNS; run++) {
   const seed = 6100 + run;
-  const people = drawField(pool, totalEntries({ ...base, seed }), seed, base.fieldToughness ?? 0, base.buyInDollars);
+  const people = drawField(pool, totalEntries({ ...base, seed }), seed, base.fieldToughness ?? 0, base.buyInDollars, base.game ?? "holdem");
   const rng = createRng(seed);
   const banks: number[] = [];
   const decide: Decider = (t, tableId, legal) => {
@@ -62,8 +63,8 @@ for (let run = 0; run < RUNS; run++) {
     const table = t.tables[tableId]!;
     const p = people[t.players[id]!.person]!;
     const bank = banks[id] ?? TIME_BANK_MS;
-    const action = chooseSkilledAction(botView(table.hand!, legal.seat), legal, p.skills, rng, { equityTrials: 12, tournament: tourInfo(t, id) });
-    const ms = thinkTime({ betting: table.hand!.betting, legal, action, tempo: tempoFor(p.id), bankLeft: bank, delay: TURN_DELAY_MS, rng });
+    const action = chooseSkilledAction(botView(table.hand!, legal.seat), legal, playSkills(p, table.hand!.config.game), rng, { equityTrials: 12, tournament: tourInfo(t, id) });
+    const ms = thinkTime({ betting: table.hand!.betting, legal, action, tempo: tempoFor(p.id), bankLeft: bank, delay: TURN_DELAY_MS, rng, game: table.hand!.config.game });
     banks[id] = bankAfter(bank, ms);
     return { action, ms };
   };

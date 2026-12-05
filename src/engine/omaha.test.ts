@@ -118,3 +118,20 @@ describe("dealing Omaha", () => {
     }
   });
 });
+
+describe("scoreFive", () => {
+  it("scores every five-card hand exactly as rankHand does", async () => {
+    const { rankHand, scoreFive } = await import("./handRank");
+    const { createDeck, shuffle } = await import("./cards");
+    const rng = createRng(77);
+    for (let i = 0; i < 20000; i++) {
+      const [a, b, c, d, e] = shuffle(createDeck(), rng).slice(0, 5);
+      expect(scoreFive(a!, b!, c!, d!, e!)).toBe(rankHand([a!, b!, c!, d!, e!]).score);
+    }
+    // Made hands that random draws rarely give.
+    for (const text of ["As Ks Qs Js Ts", "5h 4h 3h 2h Ah", "9c 9d 9h 9s 2c", "7c 7d 7h 2s 2c", "Ac 2d 3h 4s 5c", "Kc Kd 7h 7s 2c"]) {
+      const h = cards(text);
+      expect(scoreFive(h[0]!, h[1]!, h[2]!, h[3]!, h[4]!)).toBe(rankHand(h).score);
+    }
+  });
+});

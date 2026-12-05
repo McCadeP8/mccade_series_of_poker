@@ -24,6 +24,8 @@ import { chooseSkilledAction } from "../bots/skilledBot";
 import { loadPlayerPool } from "../players/pool";
 import { drawField, fieldToughness, QUALITIES, type Quality } from "../players/field";
 import type { Player } from "../players/createPlayer";
+import { isExpertIn, playSkills, SPECIALTY_NAMES, specialtyOf } from "../players/expertise";
+import type { GameKind } from "../engine/games";
 import { countryCode } from "../players/names";
 import { PlayerCard, STATS } from "./PlayerCard";
 import { FinishScreen } from "./FinishScreen";
@@ -503,10 +505,16 @@ let QUALITY: Quality = (() => {
 function pickOpponents(pool: readonly Player[], seed: number, count: number): Player[] {
   const event = eventOptions(seed);
   // Players also weigh whether they can afford the buy-in, so pricier events draw players for whom it's spending money.
-  return drawField(pool, count, seed, fieldToughness(event.fieldToughness ?? 0, QUALITY), event.buyInDollars ?? 1500);
+  return drawField(pool, count, seed, fieldToughness(event.fieldToughness ?? 0, QUALITY), event.buyInDollars ?? 1500, event.game ?? "holdem");
 }
 
 const nameOf = (p: Player) => `${p.firstName} ${p.lastName}`;
+
+/** The field for the background worker: everyone with the skills they bring to this game. */
+const fieldOf = (opponents: readonly Player[], game?: GameKind): FieldInit => ({
+  heroId: HERO_PERSON,
+  field: [null, ...opponents.map((p) => ({ skills: playSkills(p, game), tempoId: p.id }))],
+});
 
 /** A new tournament: you and the opponents (player ids 1 and up), seated at random over two tables. */
 function startTournament(seed: number, opponents: readonly Player[]): Tournament {
@@ -844,7 +852,7 @@ function Lobby({
       const seed = t.options.seed;
       const restore = worldStart.hero ? ({ ...(worldStart.hero as object), tour: t, banks } as unknown as SavedGame) : undefined;
       const runner = tourRunner();
-      runner.setField({ heroId: HERO_PERSON, field: [null, ...opponents.map((p) => ({ skills: p.skills, tempoId: p.id }))] }, seed);
+      runner.setField(fieldOf(opponents, t.options.game), seed);
       const seat = (tour: Tournament, after: number[], logs: readonly HandLog[]) => {
         const hero = latestEntry(tour, HERO_PERSON);
         const at = hero < 0 ? null : tableOf(tour, hero);
@@ -879,7 +887,7 @@ function Lobby({
       return;
     }
     const runner = tourRunner();
-    runner.setField({ heroId: HERO_PERSON, field: [null, ...opponents.map((p) => ({ skills: p.skills, tempoId: p.id }))] }, seed);
+    runner.setField(fieldOf(opponents, t.options.game), seed);
     setProgress({ playersLeft: t.players.length, entries: t.players.length, handsDealt: 0 });
     void runner
       .run({ kind: "wait", tour: t, banks }, (p) => !cancelled && setProgress(p))
@@ -973,7 +981,7 @@ function Game({
   const fieldFor = useRef<readonly Player[] | null>(null);
   if (fieldFor.current !== opponents) {
     fieldFor.current = opponents;
-    const init: FieldInit = { heroId: HERO_PERSON, field: [null, ...opponents.map((p) => ({ skills: p.skills, tempoId: p.id }))] };
+    const init: FieldInit = fieldOf(opponents, start.tour.options.game);
     runner.setField(init, seed);
   }
   /** Bumped by a new game, so a job still running for the old one is ignored. */
@@ -1527,7 +1535,8 @@ function Game({
     if (!options) return;
     // Each opponent plays by their own skills, seeing only what a player at the table could see.
     const player = profileOf(session.seats[options.seat]!)!;
-    const action = chooseSkilledAction(botView(session.hand!, options.seat), options, rushed(player.skills, banks[toAct]!), botRng.current, {
+    // In their own game, experts play sharper than their everyday skills (`playSkills`).
+    const action = chooseSkilledAction(botView(session.hand!, options.seat), options, rushed(playSkills(player, session.hand!.config.game), banks[toAct]!), botRng.current, {
       equityTrials: 80,
       tournament: tourInfo(tour, session.seats[options.seat]!),
     });
@@ -1539,6 +1548,7 @@ function Game({
       bankLeft: banks[toAct]!,
       delay: TURN_DELAY_MS,
       rng: botRng.current,
+      game: session.hand!.config.game,
     });
     // Fast Bots: act in a moment (the clocks are still charged the full think time). Off: really take it.
     const wait = display.fastBots ? BOT_SHOWN_MS[0] + Math.random() * (BOT_SHOWN_MS[1] - BOT_SHOWN_MS[0]) : think;
@@ -2268,6 +2278,11 @@ function Game({
                   >
                     <div className="plate-name">
                       <span className="plate-name-text">{player.name}</span>
+                      {profile && isExpertIn(profile, tour.options.game) && (
+                        <span className="plate-expert" title={`${SPECIALTY_NAMES[specialtyOf(tour.options.game)]} expert`} aria-label="Expert in this game">
+                          ★
+                        </span>
+                      )}
                       {noteText && (
                         <span className="plate-note" aria-label="You have notes on this player">
                           ✎

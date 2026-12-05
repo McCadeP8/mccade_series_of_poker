@@ -287,6 +287,8 @@ body {
 }
 .plate-name { font-size: 14px; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; }
 .plate-name-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* An expert in the game being played. */
+.plate-expert { color: #f2c94c; font-size: 12px; line-height: 1; text-shadow: 0 0 4px rgba(242, 201, 76, 0.6); flex: none; }
 .flag { flex: none; width: 18px; height: 13.5px; border-radius: 2px; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35); }
 
 /* Each opponent's plate wears their own colours: deep main colour, bright accent edge. */
@@ -325,6 +327,13 @@ body {
 .player-card-name { font-size: 22px; font-weight: 800; display: flex; align-items: center; gap: 8px; }
 .player-card-name .flag { width: 24px; height: 18px; }
 .player-card-sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+.expert-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.expert-badge {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.03em; padding: 2px 8px; border-radius: 999px;
+  color: #1b1405; background: linear-gradient(180deg, #f6d77a, #d9a93a); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+.expert-badge.expert-omaha { color: #08151f; background: linear-gradient(180deg, #8fe3f2, #3fb3cf); }
+.expert-badge.expert-hilo { color: #160a1f; background: linear-gradient(180deg, #d9b3f5, #a070d6); }
 .player-card-overall { display: grid; justify-items: center; line-height: 1; }
 .player-card-overall span { font-size: 34px; font-weight: 800; color: var(--accent); }
 .player-card-overall small { font-size: 11px; color: var(--muted); }

@@ -57,4 +57,18 @@ describe("Omaha events", () => {
       expect(t.players.filter((p) => p.stack > 0)).toHaveLength(1);
     }
   });
+
+  it("plays #87 Mystery Bounty PLO to a winner, paying out the whole bounty pool", () => {
+    const e = lib.events.find((x) => x.number === 87)!;
+    const o = eventOptions(e);
+    expect(o).toMatchObject({ game: "omaha", potLimit: true });
+    expect(o.bounty?.kind).toBe("mystery");
+    const rng = createRng(87);
+    const decide: Decider = (_t, _id, legal) => ({ action: chooseRandomAction(legal, rng), ms: 3000 });
+    const options = { ...o, lateRegistration: undefined, reEntry: undefined, flights: 1, flightOffsetMs: undefined, flightLevelMs: undefined, dayLevels: undefined, days: undefined, bounty: { ...o.bounty!, fromDay: 1 }, playerCount: 18, seed: 87, names: Array.from({ length: 18 }, (_, i) => `P${i}`), heroId: null };
+    const t = playOut(newTournament(options), decide);
+    expect(t.players.filter((p) => p.stack > 0)).toHaveLength(1);
+    const won = Object.values(t.bounties!.won).reduce((a, b) => a + b, 0);
+    expect(won).toBe(o.bounty!.amount * t.players.length);
+  });
 });

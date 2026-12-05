@@ -94,10 +94,11 @@ export function splitBounty(amount: number, winners: number): number[] {
  * Who knocked a player out: the winners of the last pot they were in (the one
  * their final chips went into), by hand seat.
  */
-export function knockedOutBy(pots: readonly { readonly eligible: readonly number[]; readonly winners: readonly number[] }[], seat: number): number[] {
+export function knockedOutBy(pots: readonly { readonly eligible: readonly number[]; readonly winners: readonly number[]; readonly lowWinners?: readonly number[] }[], seat: number): number[] {
   for (let i = pots.length - 1; i >= 0; i--) {
     const p = pots[i]!;
-    if (p.eligible.includes(seat)) return p.winners.filter((w) => w !== seat);
+    // Hi-lo: the high and low winners of that pot share the knockout.
+    if (p.eligible.includes(seat)) return [...new Set([...p.winners, ...(p.lowWinners ?? [])])].filter((w) => w !== seat);
   }
   return [];
 }

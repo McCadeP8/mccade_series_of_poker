@@ -13,7 +13,8 @@
  *   done.
  * - `liveSummary` / `finalSummary`: what the schedule's tiles show.
  */
-import { rankHole } from "../engine/games";
+import { rankHole, type GameKind } from "../engine/games";
+import { playSkills } from "../players/expertise";
 import type { EventDef } from "../events/library";
 import { eventOptions } from "../events/library";
 import type { Player } from "../players/createPlayer";
@@ -88,7 +89,7 @@ export function planFields(events: readonly EventDef[], pool: readonly Player[],
     const busy = new Set<number>();
     for (const p of placed) if (overlap(p.times, times)) for (const id of p.ids) busy.add(id);
     const free = busy.size ? pool.filter((p) => !busy.has(p.id)) : pool;
-    const field = drawField(free, count, seed, fieldToughness(options.fieldToughness ?? 0, quality), e.buyIn);
+    const field = drawField(free, count, seed, fieldToughness(options.fieldToughness ?? 0, quality), e.buyIn, options.game ?? "holdem");
     const ids = field.map((p) => p.id);
     out.set(e.number, ids);
     placed.push({ times, ids: new Set(ids) });
@@ -96,9 +97,9 @@ export function planFields(events: readonly EventDef[], pool: readonly Player[],
   return out;
 }
 
-/** Who plays, for the decider: you (null) and the field by person. */
-export function fieldInit(opponentIds: readonly number[], byId: ReadonlyMap<number, Player>): FieldInit {
-  return { heroId: HERO, field: [null, ...opponentIds.map((id) => ({ skills: byId.get(id)!.skills, tempoId: id }))] };
+/** Who plays, for the decider: you (null) and the field by person, each with the skills they bring to this game (`playSkills`). */
+export function fieldInit(opponentIds: readonly number[], byId: ReadonlyMap<number, Player>, game: GameKind = "holdem"): FieldInit {
+  return { heroId: HERO, field: [null, ...opponentIds.map((id) => ({ skills: playSkills(byId.get(id)!, game), tempoId: id }))] };
 }
 
 /** An event's tournament at its start, you not registered. */

@@ -215,3 +215,58 @@ export function bestFive(cards: readonly Card[]): Card[] {
   const value = (rank: number) => (wheel && rank === 14 ? 1 : rank);
   return pick.slice().sort((x, y) => count(y.rank) - count(x.rank) || value(y.rank) - value(x.rank));
 }
+
+const FIVE_COUNTS = new Uint8Array(15);
+const POW15_5 = 15 ** 5;
+
+/**
+ * The score `rankHand` gives exactly five cards, without building the rank
+ * (no arrays or strings): for Omaha's estimates, which score 60 or more
+ * five-card hands for each player.
+ */
+export function scoreFive(a: Card, b: Card, c: Card, d: Card, e: Card): number {
+  const counts = FIVE_COUNTS;
+  counts[a.rank]!++;
+  counts[b.rank]!++;
+  counts[c.rank]!++;
+  counts[d.rank]!++;
+  counts[e.rank]!++;
+  const mask = (1 << a.rank) | (1 << b.rank) | (1 << c.rank) | (1 << d.rank) | (1 << e.rank);
+  const flush = a.suit === b.suit && a.suit === c.suit && a.suit === d.suit && a.suit === e.suit;
+  let maxCount = 0;
+  let distinct = 0;
+  for (let r = 2; r <= 14; r++) {
+    const n = counts[r]!;
+    if (n) {
+      distinct++;
+      if (n > maxCount) maxCount = n;
+    }
+  }
+  let category: number;
+  let score = 0;
+  let used = 0;
+  if (distinct === 5) {
+    const straight = straightHigh(mask);
+    if (straight) {
+      category = flush ? 8 : 4;
+      score = straight;
+      used = 1;
+    } else category = flush ? 5 : 0;
+  } else category = maxCount === 4 ? 7 : maxCount === 3 ? (distinct === 2 ? 6 : 3) : distinct === 3 ? 2 : 1;
+  if (used === 0) {
+    // Tiebreak ranks: the biggest group first, higher ranks first within a size.
+    for (let n = 4; n >= 1; n--)
+      for (let r = 14; r >= 2; r--)
+        if (counts[r] === n) {
+          score = score * 15 + r;
+          used++;
+        }
+  }
+  counts[a.rank] = 0;
+  counts[b.rank] = 0;
+  counts[c.rank] = 0;
+  counts[d.rank] = 0;
+  counts[e.rank] = 0;
+  for (; used < 5; used++) score *= 15;
+  return category * POW15_5 + score;
+}

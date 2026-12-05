@@ -90,7 +90,7 @@ export function offscreenDecider(init: FieldInit, banks: number[], rng: () => nu
       equityTrials: trialsFor(t.players.length),
       tournament: tourInfo(t, id),
     });
-    const ms = thinkTime({ betting: table.hand!.betting, legal, action, tempo: tempoFor(player.tempoId), bankLeft: bank, delay: TURN_DELAY_MS, rng });
+    const ms = thinkTime({ betting: table.hand!.betting, legal, action, tempo: tempoFor(player.tempoId), bankLeft: bank, delay: TURN_DELAY_MS, rng, game: table.hand!.config.game });
     banks[id] = bankAfter(bank, ms);
     return { action, ms };
   };
@@ -163,7 +163,8 @@ function runJobInner(init: FieldInit, job: Job, rng: () => number, onProgress?: 
         const flight = laneOf(tour, tour.arrivals.find((a) => a.person === init.heroId)?.flight ?? 0);
         // A bracket seats you when your flight is drawn: the matches play on ten minutes at a time until then.
         const until = tour.bracket ? tournamentClock(tour) + 10 * 60_000 : sameMoment(tour, flight, Math.min(due, flightClock(tour, flight) + 60_000));
-        tour = organise(advanceTables(tour, decide, until, null, true));
+        // Your table is never played for you: a bracket can seat you partway through the ten minutes.
+        tour = organise(advanceTables(tour, decide, until, "hero", true));
         report();
       }
       const hero = latestEntry(tour, init.heroId);

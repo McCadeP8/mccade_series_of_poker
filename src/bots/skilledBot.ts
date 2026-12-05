@@ -8,7 +8,9 @@
  */
 import type { Action, LegalActions } from "../engine/betting";
 import type { Card } from "../engine/cards";
+import { isHiLo, type GameKind } from "../engine/games";
 import { estimateEquity, estimateEquityVsRanges, strengthNow } from "../engine/handStrength";
+import { beatenShare, madeStrength, omahaPercentile } from "../engine/omahaStrength";
 import { icmCallNeed } from "../engine/icm";
 import type { Rng } from "../engine/rng";
 import { createRng } from "../engine/rng";
@@ -75,8 +77,9 @@ function handClass(hole: readonly Card[]): string {
   return `${a.rank}-${b.rank}${a.suit === b.suit ? "s" : "o"}`;
 }
 
-/** How good a starting hand is: the share of starting hands it beats, 0 to 1. */
-export function preflopPercentile(hole: readonly Card[]): number {
+/** How good a starting hand is: the share of starting hands it beats, 0 to 1 (in Omaha, among that game's deals). */
+export function preflopPercentile(hole: readonly Card[], game: GameKind = "holdem"): number {
+  if (hole.length > 2) return omahaPercentile(hole, game === "holdem" ? "omaha" : game);
   return PREFLOP_PERCENTILE.get(handClass(hole))!;
 }
 
@@ -143,6 +146,36 @@ export const GOOD_PLAY_DEEP: Partial<Skills> = {
   betSizing: 30,
 };
 
+/**
+ * Good play in Omaha (pot limit, about 100 big blinds, the field Omaha events
+ * draw): where each style skill wins most, measured with `npm run deep-peaks
+ * -- <tables> <hands> all omaha 100 1500`. Used for every Omaha game and depth.
+ * Measured December 4, 2026 (100 tables × 500 hands a skill). The curves are
+ * noisy (a quarter of the range moves ±10 BB/100), so only skills whose best
+ * half clearly beat the rest moved, and part way: more aggression, fewer folds
+ * to bets, more showdowns, re-raises, steals and bluffs, smaller bets. Hands
+ * played, fold to re-raise, raise vs call, blind defense and check-raise had
+ * no clear peak and keep Hold'em's values.
+ */
+export const GOOD_PLAY_OMAHA: Partial<Skills> = {
+  ...GOOD_PLAY,
+  reRaise: 60, // best 81; top quarter +16 BB/100 against about +7
+  steal: 70, // best 86; top quarter +10, the rest about 0
+  aggression: 80, // peaks at 81
+  foldToBets: 45, // peaks at 43; top quarter -7
+  bluff: 45, // best 76; upper half +17, lower half about 0
+  showdown: 55, // best 79; top quarter +25
+  betSizing: 35, // lower half +12, upper half -4 (pot limit: the pot is already a big bet)
+};
+
+/** The good-play target for each style skill in this game at this depth (0 shallow to 1 deep). */
+export function goodPlayTargets(game: GameKind = "holdem", deep = 0): Partial<Skills> {
+  if (game !== "holdem") return GOOD_PLAY_OMAHA;
+  const out: { -readonly [K in keyof Skills]?: number } = {};
+  for (const [name, shallow] of Object.entries(GOOD_PLAY) as [keyof Skills, number][]) out[name] = shallow + ((GOOD_PLAY_DEEP[name] ?? shallow) - shallow) * deep;
+  return out;
+}
+
 /** How deep a spot is, 0 (60 big blinds or less) to 1 (180 or more), from the effective stack. */
 export function depthWeight(effectiveBb: number): number {
   return clamp((effectiveBb - 60) / 120);
@@ -191,12 +224,11 @@ export function recentre(name: keyof Skills, value: number): number {
   return value <= 50 ? (value * c) / 50 : c + ((value - 50) * (100 - c)) / 50;
 }
 
-export function effectiveSkills(base: Skills, memory: BotMemory = CALM, deep = 0): Skills {
+export function effectiveSkills(base: Skills, memory: BotMemory = CALM, deep = 0, game: GameKind = "holdem"): Skills {
   const pull = 0.5 * unit(base, "accuracy");
   const skills = { ...base };
   for (const name of Object.keys(CENTRE) as (keyof Skills)[]) skills[name] = recentre(name, base[name]);
-  for (const [name, shallow] of Object.entries(GOOD_PLAY) as [keyof Skills, number][]) {
-    const target = shallow + ((GOOD_PLAY_DEEP[name] ?? shallow) - shallow) * deep;
+  for (const [name, target] of Object.entries(goodPlayTargets(game, deep)) as [keyof Skills, number][]) {
     skills[name] = skills[name] + (target - skills[name]) * pull;
   }
   const t = clamp(memory.tilt) * unit(skills, "tilt");
@@ -345,7 +377,7 @@ export function chooseSkilledAction(
   // Near the end of re-entry, players who would happily buy in again gamble for a big stack.
   const gamble = gambleFactor(baseSkills, context.tournament);
   // Good play depends on stack depth: deep stacks have their own targets.
-  const skills = gambling(effectiveSkills(baseSkills, context.memory, depthWeight(effectiveBigBlinds(view))), gamble);
+  const skills = gambling(effectiveSkills(baseSkills, context.memory, depthWeight(effectiveBigBlinds(view)), view.game ?? "holdem"), gamble);
   const preflop = view.board.length === 0;
   const input = buildBotInput(view, {
     skills,
@@ -354,14 +386,21 @@ export function chooseSkilledAction(
     equityTrials: 0, // equity is worked out below, against likely ranges
   });
   const s = (name: keyof Skills) => unit(skills, name);
-  // Accuracy: how far off the bot's sense of its own hand can be.
-  const misread = noise(rng, (1 - s("accuracy")) * 0.35);
+  const game = view.game ?? "holdem";
+  const omaha = view.holeCards.length > 2;
+  // Accuracy: how far off the bot's sense of its own hand can be. Omaha's
+  // extra cards (and hi-lo's two halves) give more to misjudge.
+  const misread = noise(rng, (1 - s("accuracy")) * 0.35 * (omaha ? (isHiLo(game) ? 1.45 : 1.3) : 1));
   // Tournament worries. Bubble tightness and the buy-in tighten everything;
   // ICM awareness is handled where it matters (calling big bets, stealing).
   const pressure = moneyPressure(context.tournament);
   const fear = pressure * s("bubbleTightness") * 0.8 + (s("bankrollShare") - 0.5) * 0.6;
 
-  const ctx: Ctx = { view, legal, input, skills, s, rng, misread, fear, pressure, gamble, reads: context.reads, tournament: context.tournament, equity: 0 };
+  const ctx: Ctx = {
+    view, legal, input, skills, s, rng, misread, fear, pressure, gamble,
+    reads: context.reads, tournament: context.tournament, equity: 0,
+    game, omaha, hiLo: isHiLo(game),
+  };
   if (!preflop) ctx.equity = rangeEquity(ctx, context.equityTrials ?? 60);
 
   // A sloppy player now and then simply makes a bad play.
@@ -403,8 +442,11 @@ function rangeEquity(ctx: Ctx, trials: number): number {
       const post = theirs.filter((r) => r.street !== "preflop");
       const read = ctx.reads?.[p.seat];
       const loose = read && read.handsSeen >= 20 ? read.looseness : 0.3;
-      // Before the flop: raisers hold strong hands, callers decent ones.
-      let minPreflop = preRaises >= 2 ? 0.9 : preRaises === 1 ? 1 - Math.max(0.12, loose * 0.7) : preCall ? 1 - Math.max(0.25, loose) : 0;
+      // Before the flop: raisers hold strong hands, callers decent ones. Omaha
+      // players play many more hands (the equities run close), so its ranges are wider.
+      let minPreflop = ctx.omaha
+        ? preRaises >= 2 ? 0.85 : preRaises === 1 ? 1 - Math.max(0.2, loose * 0.9) : preCall ? 1 - Math.max(0.4, loose * 1.3) : 0
+        : preRaises >= 2 ? 0.9 : preRaises === 1 ? 1 - Math.max(0.12, loose * 0.7) : preCall ? 1 - Math.max(0.25, loose) : 0;
       // After the flop: bettors and raisers usually have something; some are bluffing.
       // A check on this street (with no bet since) usually means a weaker hand:
       // most strong hands bet. Reading that is the information acting last gives
@@ -422,7 +464,11 @@ function rangeEquity(ctx: Ctx, trials: number): number {
       const bluffy = read && read.handsSeen >= 20 ? read.aggression : 0.4;
       // Later streets: bets come from stronger hands.
       const lateStreet = streetNow === "river" ? 0.04 : streetNow === "turn" ? 0.02 : 0;
-      let minMade = raised ? 0.22 + lateStreet : bet ? 0.11 + lateStreet : called ? 0.11 : 0;
+      // In Omaha everyone has more cards, so a bet needs more: about two pair to
+      // bet, a straight or better to raise (one pair rarely wins a big pot).
+      let minMade = ctx.omaha
+        ? raised ? 0.44 + lateStreet : bet ? 0.25 + lateStreet : called ? 0.2 : 0
+        : raised ? 0.22 + lateStreet : bet ? 0.11 + lateStreet : called ? 0.11 : 0;
       let bluffShare = raised ? 0.1 + bluffy * 0.2 : bet ? 0.15 + bluffy * 0.35 : called ? 0.45 : 1;
       // Barrels: a player who keeps betting street after street has it more
       // often. Each street after the first they bet or raised on tightens the range.
@@ -437,19 +483,35 @@ function rangeEquity(ctx: Ctx, trials: number): number {
       minMade *= betRead;
       bluffShare = 1 - (1 - bluffShare) * betRead;
       const board = view.board;
+      const game = ctx.game;
       return (cards: readonly Card[]) => {
-        if (preflopPercentile(cards) < minPreflop) return false;
-        const made = minMade > 0 || weakCap < 1 ? strengthNow(cards, board) : 0;
+        if (minPreflop > 0 && preflopPercentile(cards, game) < minPreflop) return false;
+        const made = minMade > 0 || weakCap < 1 ? madeStrength(cards, board, game) : 0;
         if (weakCap < 1 && made > weakCap && rng() > trapShare) return false;
         return minMade === 0 || bluffShare >= 1 || made >= minMade || rng() < bluffShare;
       };
     });
-  return estimateEquityVsRanges(view.holeCards, view.board, accepts, trials, rng);
+  return estimateEquityVsRanges(view.holeCards, view.board, accepts, trials, rng, ctx.hiLo);
 }
 
 /** Preflop percentile needed to 4-bet (about QQ+ and AK) and to 5-bet (about KK+ and AKs), as live players do. */
 const FOUR_BET_AT = 0.975;
 const FIVE_BET_AT = 0.988;
+/** Omaha re-raises: the top 3% (aces with good side cards, double-suited rundowns), then the top 1.2%. */
+const OMAHA_FOUR_BET_AT = 0.97;
+const OMAHA_FIVE_BET_AT = 0.988;
+/**
+ * How much wider Omaha players play before the flop than in Hold'em (WSOP PLO
+ * tables see far more flops): this share of the hands outside a player's range,
+ * weighted toward tight players. It was ×1.35 for everyone, which made the
+ * loosest players play 70% of hands and bust Day 1 fields twice as fast as the
+ * real events (December 4, 2026).
+ */
+const OMAHA_WIDEN = 0.1;
+/** Hi-lo: the share above a fair one that makes a hand strong, as a part of high-only margins. */
+const HI_LO_MARGIN = 0.65;
+/** How much of Hold'em's big-pot and stack caution carries over to Omaha. */
+const OMAHA_BIG_POT = 0.55;
 
 /** Each extra street bet: the made-hand floor rises this much, and the bluff share shrinks by this factor. */
 const BARREL_MADE = 0.1;
@@ -480,7 +542,37 @@ interface Ctx {
   equity: number;
   reads?: readonly (OpponentRead | undefined)[];
   tournament?: TournamentInfo;
+  /** The game, and whether it deals four or five cards (Omaha) and splits pots (hi-lo). */
+  game: GameKind;
+  omaha: boolean;
+  hiLo: boolean;
 }
+
+/**
+ * 0 to 1: how short the whole field is, by its average stack in big blinds: 0
+ * at 65 BB or more, 1 at 35 or less. Real fields stay patient when everyone is
+ * short: late on a fast Day 1 (an average near 30 BB) a 15 BB stack is normal,
+ * not desperate, and it folds and waits, so real $1,500 events keep about 16%
+ * of their entries on Day 1 against 10% when bots played every short stack as
+ * a push-or-fold emergency. Deep events (60-80 BB averages at the bag) barely
+ * feel it, which is right: they already matched.
+ */
+function shortField(ctx: Ctx): number {
+  const t = ctx.tournament;
+  const bb = ctx.input.bigBlind!;
+  if (!t || !bb) return 0;
+  return clamp((65 - t.averageStack / bb) / 30);
+}
+
+/**
+ * Patience in a short field (`shortField`), by game, each at full strength: the
+ * extra equity a call of a short all-in needs; the shove point's top in big
+ * blinds (from 21); and the tournament-life premium (`lifePremium`). Omaha needs
+ * more: its short stacks bust mostly after the flop, where hands run close.
+ * Fitted with `npm run event-sim` to real 2026 Day 1 survival (PLAN.md).
+ */
+const PATIENCE = { holdem: { callAllIn: 0.25, shoveTopBb: 11, life: 0.3 }, omaha: { callAllIn: 0.4, shoveTopBb: 6, life: 1 } };
+const patience = (ctx: Ctx) => (ctx.omaha ? PATIENCE.omaha : PATIENCE.holdem);
 
 function raiseTo(ctx: Ctx, target: number): Action {
   const { legal } = ctx;
@@ -490,15 +582,42 @@ function raiseTo(ctx: Ctx, target: number): Action {
   if (to >= legal.maxRaiseTo * 0.75) to = legal.maxRaiseTo;
   return { type: "raise", to };
 }
+/**
+ * Chips I already have in on this street. (Not the biggest raise minus my
+ * stack: that is only true in no-limit, where the biggest raise is all-in. In
+ * pot-limit the cap is the pot, and that sum made every bet after the flop a
+ * minimum bet.)
+ */
+const committedNow = (ctx: Ctx) => ctx.view.betting.players[ctx.view.seat]!.committed;
 const passive = (ctx: Ctx): Action => (ctx.legal.canCheck ? { type: "check" } : { type: "fold" });
 const call = (ctx: Ctx): Action => (ctx.legal.canCheck ? { type: "check" } : { type: "call" });
+
+/**
+ * How good the bot thinks its starting hand is. In Hold'em, its percentile.
+ * In Omaha, players who read hands less well (low Accuracy, so most players
+ * who aren't Omaha experts and lack a feel for it) judge four cards the
+ * Hold'em way, by the best two-card hand inside: they love aces with junk and
+ * big cards, and in hi-lo miss what ace-deuce is worth. A sharp player sees
+ * the hand for what it is.
+ */
+function omahaSense(ctx: Ctx): number {
+  const hole = ctx.view.holeCards;
+  const real = preflopPercentile(hole, ctx.game);
+  if (!ctx.omaha) return real;
+  let holdemView = 0;
+  for (let i = 0; i < hole.length; i++) for (let j = i + 1; j < hole.length; j++) holdemView = Math.max(holdemView, preflopPercentile([hole[i]!, hole[j]!]));
+  // The best two of four cards always looks good, so shift it down to a fair scale (about the 75th percentile is the average).
+  const naive = clamp((holdemView - 0.5) * 2);
+  const w = 0.6 * (1 - ctx.s("accuracy")) ** 1.5;
+  return real + (naive - real) * w;
+}
 
 function preflopAction(ctx: Ctx): Action {
   const { input, s, rng, legal } = ctx;
   const players = input.playersDealt!;
   const pos = positionScore(input.seatsFromButton!, players);
   // Starting hands are easy to judge, so misreads are a third the size they are after the flop.
-  const strength = clamp(preflopPercentile(ctx.view.holeCards) + ctx.misread * 0.35);
+  const strength = clamp(omahaSense(ctx) + ctx.misread * 0.35);
   const bb = input.bigBlind!;
   // How much of the stack a call costs here, in big blinds. Big prices need much
   // better hands: calling 50 big blinds is not calling 3. Looser players (low
@@ -511,6 +630,10 @@ function preflopAction(ctx: Ctx): Action {
 
   // Share of hands it plays: about 8% at Hands played 0, all of them at 100.
   let range = 0.08 + 0.92 * Math.pow(s("handsPlayed"), 1.4);
+  // Omaha: hands run close before the flop, so everyone plays more of them:
+  // tight players most (a 15% Hold'em range becomes about 22%), loose players
+  // little (they already play most hands; 50% becomes about 52%).
+  if (ctx.omaha) range = Math.min(1, range + OMAHA_WIDEN * (1 - range) ** 2);
   // The bubble and how much the buy-in matters tighten everything.
   const fearFactor = 1 - clamp(ctx.fear, -0.3, 0.6) * 0.6;
   range *= fearFactor;
@@ -528,14 +651,16 @@ function preflopAction(ctx: Ctx): Action {
   if (bigCall) return bigCall;
 
   // Short stack: below its shove point it plays all-in or fold.
-  const shoveBb = 4 + s("shovePoint") * 21;
+  // In a short field it waits longer before going all-in or fold (`shortField`).
+  const shoveBb = 4 + s("shovePoint") * (21 - (21 - patience(ctx).shoveTopBb) * shortField(ctx));
   if (input.stackBb! <= shoveBb && legal.canRaise) {
     const shoveRange = clamp(range * (raises === 0 ? 1.6 : 0.9) * (1 - clamp(ctx.fear, 0, 0.6) * 0.5));
     if (strength >= 1 - shoveRange) return { type: "raise", to: legal.maxRaiseTo };
     return passive(ctx);
   }
 
-  const openSize = bb * (2.2 + s("betSizing") * 1.6);
+  // Pot-limit: the standard open is a raise of the pot, a little less for small sizers.
+  const openSize = ctx.view.betting.potLimit ? legal.maxRaiseTo * (0.7 + 0.3 * s("betSizing")) : bb * (2.2 + s("betSizing") * 1.6);
 
   if (raises === 0) {
     // Nobody has raised. Was everyone before folding? Then it can steal.
@@ -575,12 +700,13 @@ function preflopAction(ctx: Ctx): Action {
   if (facingReRaise) {
     // Premium hands never give up; others fold by skill. Raising again (a 4-bet,
     // or a 5-bet over a 4-bet) is for the very top: about QQ+ and AK, then KK+.
-    const raiseAgainAt = raises >= 3 ? FIVE_BET_AT : FOUR_BET_AT;
+    const raiseAgainAt = ctx.omaha ? (raises >= 3 ? OMAHA_FIVE_BET_AT : OMAHA_FOUR_BET_AT) : raises >= 3 ? FIVE_BET_AT : FOUR_BET_AT;
     if (strength > raiseAgainAt) return rng() < 0.5 + s("reRaise") * 0.3 ? raiseTo(ctx, input.pot! + legal.callAmount * 2) : call(ctx);
     if (strength > 0.97) return call(ctx);
     const keep = 1 - s("foldToReRaise");
     // Only the top part of an opening range continues, less when it is expensive.
-    if (strength < 1 - 0.3 * priceFactor) return passive(ctx);
+    // Omaha: an opening hand is rarely far behind a re-raise, so more of them continue.
+    if (strength < 1 - (ctx.omaha ? 0.45 : 0.3) * priceFactor) return passive(ctx);
     return rng() < keep * (0.4 + strength * 0.6) * (0.4 + 0.6 * priceFactor) ? call(ctx) : passive(ctx);
   }
 
@@ -590,9 +716,18 @@ function preflopAction(ctx: Ctx): Action {
     players,
   );
   const inBlind = input.isBlind === 1;
-  let continueRange = range * 0.55;
+  // Omaha: calling a raise is cheaper in equity (hands run close), so more hands continue.
+  let continueRange = range * (ctx.omaha ? 0.7 : 0.55);
   // Defending the blind against a late-position raise is the Blind defense skill's job.
   if (inBlind && raises === 1 && raiserPos >= 0.75) continueRange = 0.04 + s("blindDefense") * 0.8 + (range - 0.3) * 0.2;
+  // Limit Omaha (Hi-Lo): a raise costs one more small bet into a pot laying 3 to 1
+  // or better, and four-card hands run close, so most hands defend, the blinds
+  // most of all, and more still short-handed. Folding them hands the raiser
+  // every small pot, and a short-handed final table never moves.
+  if (ctx.omaha && ctx.view.betting.limit && raises === 1) {
+    const defend = (inBlind ? 0.45 + 0.4 * s("blindDefense") : 0.2 + 0.25 * s("handsPlayed")) * (players <= 3 ? 1.35 : players <= 5 ? 1.15 : 1);
+    continueRange = Math.max(continueRange, defend);
+  }
   // ICM: calling off a big part of the stack near the money needs a much better hand.
   continueRange *= 1 - icmCaution(ctx) * 0.7;
   // With the payouts known: every bit of extra equity ICM demands narrows the calling range.
@@ -606,11 +741,13 @@ function preflopAction(ctx: Ctx): Action {
   // Re-raise: value with the top of the range, by skill.
   // Re-raising is for the stronger part of the continuing range; a re-re-raise needs a big hand.
   const topOfRange = clamp((strength - (1 - continueRange)) / Math.max(0.01, continueRange));
+  const fourBetAt = ctx.omaha ? OMAHA_FOUR_BET_AT : FOUR_BET_AT;
+  const fiveBetAt = ctx.omaha ? OMAHA_FIVE_BET_AT : FIVE_BET_AT;
   const reRaiseChance =
-    raises >= 3 ? (strength > FIVE_BET_AT ? 0.4 + s("reRaise") * 0.5 : 0)
-    : raises === 2 ? (strength > FOUR_BET_AT ? s("reRaise") * 0.9 : 0)
+    raises >= 3 ? (strength > fiveBetAt ? 0.4 + s("reRaise") * 0.5 : 0)
+    : raises === 2 ? (strength > fourBetAt ? s("reRaise") * 0.9 : 0)
     : clamp(s("reRaise") * (0.1 + topOfRange * 0.6));
-  if (rng() < reRaiseChance) return raiseTo(ctx, legal.callAmount + input.pot! * (0.9 + s("betSizing") * 0.5) + (legal.maxRaiseTo - input.stack!));
+  if (rng() < reRaiseChance) return raiseTo(ctx, legal.callAmount + input.pot! * (0.9 + s("betSizing") * 0.5) + committedNow(ctx));
   return call(ctx);
 }
 
@@ -621,7 +758,7 @@ function postflopAction(ctx: Ctx): Action {
   const fair = 1 / inHand;
   const pot = input.pot!;
   const street = input.street!; // 1 flop, 2 turn, 3 river
-  const committed = legal.maxRaiseTo - input.stack!;
+  const committed = committedNow(ctx);
   const sizing = 0.33 + s("betSizing") * 0.67; // a third of the pot up to a full pot
   const betTo = (fraction: number) => committed + legal.callAmount + fraction * (pot + legal.callAmount);
 
@@ -642,16 +779,30 @@ function postflopAction(ctx: Ctx): Action {
   // Everyone's hand is worth a bit less out of position; aware players allow for it fully.
   const realized = ip ? 1 : 1 - (0.06 + 0.14 * pa);
   const equity = rawEquity * realized;
-  const strong = equity >= fair + 0.22;
-  const draw = input.flushDraw === 1 || input.straightDraw === 2;
+  // Hi-lo: shares bunch up (two players often split the pot, or chop a half), so
+  // a share well above a fair one is worth more than the same margin in a high-only pot.
+  const m = ctx.hiLo ? HI_LO_MARGIN : 1;
+  const strong = equity >= fair + 0.22 * m;
+  // Omaha draws are counted in outs: a flush draw (9) or a wrap (13 to 20).
+  const draw = ctx.omaha ? input.outs! >= 9 : input.flushDraw === 1 || input.straightDraw === 2;
+  // Omaha's nut check: how likely someone holds a better hand right now, from
+  // the share of possible holdings that beat mine and how many cards each
+  // opponent holds. Big Omaha pots go to the nuts; Accuracy is how much the bot plays by it.
+  const danger = ctx.omaha ? nutDanger(view, inHand) : 0;
+  const nutRead = ctx.omaha ? s("accuracy") : 0;
   // How big the pot would be after a call, in big blinds: big pots want big hands.
-  const bigPot = BIG_POT * bigPotFactor(pot + legal.callAmount, input.bigBlind!) * (1 - 0.6 * s("showdown"));
+  // Omaha's equities run closer (a wrap or a nut draw is often a favourite against a
+  // set), so big pots are played with more hands: stacks go in on the flop far more often.
+  const bigPot = BIG_POT * bigPotFactor(pot + legal.callAmount, input.bigBlind!) * (1 - 0.6 * s("showdown")) * (ctx.omaha ? OMAHA_BIG_POT : 1);
 
   // How good a bluffing spot this is: few opponents, position, a scary board, draws.
   const scaryBoard = input.boardMaxSuit! >= 3 || input.boardPaired === 1 || input.boardHighCard! >= 13 ? 1.2 : 1;
+  // Omaha: someone usually has a piece of a board, so bluffs work less, except
+  // with a blocker: holding the ace of a three-flush board means no one has the nut flush.
+  const blocker = ctx.omaha && holdsNutBlocker(view) ? 1 + 0.8 * nutRead : 1;
   const bluffSpot =
     (inHand === 2 ? 1 : inHand === 3 ? 0.5 : 0.2) * (1 + posEdge * 0.3) * scaryBoard * (draw ? 1.4 : 1) *
-    (1 + adapt * foldy * 1.5);
+    (1 + adapt * foldy * 1.5) * (ctx.omaha ? 0.8 * blocker : 1);
 
   const streetName = (["preflop", "flop", "turn", "river"] as const)[street]!;
   const iCheckedThisStreet = view.betting.log.some(
@@ -665,14 +816,17 @@ function postflopAction(ctx: Ctx): Action {
       return raiseTo(ctx, betTo(sizing * 0.85));
     }
     if (strong) {
+      // Omaha: the nuts on the river bets big; a strong hand that is likely beaten checks more.
+      if (ctx.omaha && danger === 0 && street === 3 && rng() < 0.6 + 0.4 * nutRead) return raiseTo(ctx, betTo(Math.max(sizing, 0.75)));
+      const vulnerable = ctx.omaha ? nutRead * clamp(danger * 1.5) : 0;
       // Trap: check a strong hand hoping to raise, if someone is left to bet.
-      if (input.leftToAct! > 0 && rng() < s("checkRaise") * 0.6) return { type: "check" };
-      if (rng() < 0.1 + s("aggression") * 0.9) return raiseTo(ctx, betTo(sizing));
+      if (input.leftToAct! > 0 && rng() < s("checkRaise") * 0.6 * (1 - vulnerable)) return { type: "check" };
+      if (rng() < (0.1 + s("aggression") * 0.9) * (1 - vulnerable * 0.6)) return raiseTo(ctx, betTo(sizing));
       return { type: "check" };
     }
     // Medium hands: in position, bet thinner for value when checked to; out of
     // position, lead less and check instead.
-    const thinValue = fair + 0.05 - (ip ? pa * 0.05 : 0) + bigPot * 0.6;
+    const thinValue = fair + (0.05 - (ip ? pa * 0.05 : 0)) * m + bigPot * 0.6;
     if (equity >= thinValue && rng() < s("aggression") * 0.95 * (1 - (ip ? 0 : 0.3 + 0.4 * pa))) {
       return raiseTo(ctx, betTo(sizing * (ip ? 0.6 : 0.8)));
     }
@@ -694,34 +848,43 @@ function postflopAction(ctx: Ctx): Action {
   const bounty = bountyAtStake(ctx);
   if (bounty > 0 && need > 0) need = legal.callAmount / (legal.callAmount / need + bounty);
   // On the river, Showdown tendency leads; earlier, Fold to bets does.
+  // Limit Omaha: one fixed bet into a pot that is already several bets big, from
+  // a bettor who bets often; a fold gives up far more than the call costs.
+  const limitOmaha = ctx.omaha && view.betting.limit ? 0.5 : 1;
   if (street === 3) need += (s("foldToBets") - 0.5) * 0.12 - (s("showdown") - 0.5) * 0.45;
-  else need += (s("foldToBets") - 0.5) * 0.45;
+  else need += (s("foldToBets") - 0.5) * 0.45 * limitOmaha;
   need += clamp(ctx.fear, -0.2, 0.6) * 0.15;
   need -= adapt * aggressiveOpps * 0.15; // call lighter against players who bet a lot
   need += icmCaution(ctx) * 0.2;
   // With the payouts known: add the extra equity ICM demands over chip odds, as far as the player understands it.
   need += icmTax(ctx) * s("icmAwareness");
+  need += lifePremium(ctx);
   // More betting to come: on the flop and turn a weak hand will face more bets,
   // so it needs more than today's price. Draws are exempt (they are the hands
   // that improve). Players who love showdowns (calling stations) ignore this more.
-  if (street < 3 && !draw) need += (street === 1 ? 0.09 : 0.05) * (1.2 - s("showdown"));
+  if (street < 3 && !draw) need += (street === 1 ? 0.09 : 0.05) * (1.2 - s("showdown")) * limitOmaha;
   // Big bets: a call that risks much of the stack needs more. Big bets mostly
   // come from strong hands, and in a tournament losing the stack costs more than
   // the same chips are worth winning. Calling stations (high Showdown) bend this least.
   const stackShare = Math.min(1, legal.callAmount / Math.max(1, input.stack!));
-  need += stackShare * (0.2 - 0.1 * s("showdown"));
+  need += stackShare * (0.2 - 0.1 * s("showdown")) * (ctx.omaha ? OMAHA_BIG_POT : 1);
   // In position the bot acts last on every later street too, so it gets the most
   // out of a call. (Out of position, `equity` is already discounted.)
   if (ip) need -= 0.02 + 0.04 * pa;
   need += bigPot;
+  // Omaha: a big bet into a hand that is often beaten (the second-best flush,
+  // the low straight) costs more than its equity says; draws to the nuts less.
+  if (ctx.omaha && !draw) need += nutRead * danger * (0.08 + bigPot * 0.4);
 
   // Having checked, the Check-raise skill alone decides whether to raise now.
   if (iCheckedThisStreet) {
-    const trapChance = strong ? s("checkRaise") * 0.9 : equity >= fair + 0.1 ? s("checkRaise") * 0.3 : 0;
+    const trapChance = strong ? s("checkRaise") * 0.9 : equity >= fair + 0.1 * m ? s("checkRaise") * 0.3 : 0;
     if (rng() < trapChance) return raiseTo(ctx, legal.callAmount * 3 + committed + pot * 0.5);
   }
   // Raise for value: strong hands by Aggression, good ones now and then.
-  const raiseChance = iCheckedThisStreet ? 0 : equity >= fair + 0.3 + bigPot ? s("aggression") * 0.9 : equity >= fair + 0.15 + bigPot ? s("aggression") * 0.35 : 0;
+  let raiseChance = iCheckedThisStreet ? 0 : equity >= fair + 0.3 * m + bigPot ? s("aggression") * 0.9 : equity >= fair + 0.15 * m + bigPot ? s("aggression") * 0.35 : 0;
+  // Omaha: raising a bet with less than the nuts gets called by better and folds out worse.
+  if (ctx.omaha) raiseChance *= 1 - nutRead * clamp(danger * 2.5);
   if (rng() < raiseChance) {
     return raiseTo(ctx, legal.callAmount * 2.5 + committed + pot * sizing * 0.5);
   }
@@ -731,6 +894,29 @@ function postflopAction(ctx: Ctx): Action {
     return raiseTo(ctx, legal.callAmount * 3 + committed + pot * 0.3);
   }
   return { type: "fold" };
+}
+
+/**
+ * Omaha, after the flop: the chance at least one opponent already holds a
+ * better high hand, if each holds random cards. Each Omaha hand makes six
+ * two-card holdings (ten with five cards), so a hand beaten by 2% of holdings
+ * is beaten by someone in a three-way pot about a fifth of the time.
+ */
+function nutDanger(view: BotView, inHand: number): number {
+  const share = beatenShare(view.holeCards, view.board);
+  const k = view.holeCards.length;
+  const holdings = ((k * (k - 1)) / 2) * Math.max(1, inHand - 1);
+  return 1 - (1 - share) ** holdings;
+}
+
+/** Omaha: three or more of a suit on the board, no flush in hand, and the ace of that suit held (nobody else has the nut flush). */
+function holdsNutBlocker(view: BotView): boolean {
+  for (const suit of ["c", "d", "h", "s"] as const) {
+    if (view.board.filter((c) => c.suit === suit).length < 3) continue;
+    const mine = view.holeCards.filter((c) => c.suit === suit);
+    if (mine.length === 1 && mine[0]!.rank === 14) return true;
+  }
+  return false;
 }
 
 /**
@@ -796,12 +982,14 @@ function bigPreflopCall(ctx: Ctx, strength: number): Action | null {
   const raiseIndex = view.betting.log.lastIndexOf(last);
   const callers = view.betting.log.slice(raiseIndex + 1).filter((r) => r.type === "call" && r.seat !== me).map((r) => r.seat);
   const callerMin = 1 - theirRange * 0.8;
+  const game = ctx.game;
   const equity = estimateEquityVsRanges(
     view.holeCards,
     [],
-    [(cards) => preflopPercentile(cards) >= minPercentile, ...callers.map(() => (cards: readonly Card[]) => preflopPercentile(cards) >= callerMin)],
+    [(cards) => preflopPercentile(cards, game) >= minPercentile, ...callers.map(() => (cards: readonly Card[]) => preflopPercentile(cards, game) >= callerMin)],
     120,
     rng,
+    ctx.hiLo,
   );
   // Only what I can win: chips beyond what I can match (an overshove) aren't in my pot.
   const myMax = players[me]!.totalCommitted + myStack;
@@ -816,10 +1004,14 @@ function bigPreflopCall(ctx: Ctx, strength: number): Action | null {
   need += clamp(ctx.fear, -0.2, 0.6) * 0.08;
   // A bust now only costs another buy-in: take flips and worse.
   need -= ctx.gamble * 0.2;
+  need += lifePremium(ctx);
+  // A short field lets all-ins through more (`shortField`): the raiser all in, or
+  // committed (more in the pot than behind, as a short pot-limit raise leaves them).
+  if (raiser.allIn || raiser.stack <= raiser.totalCommitted) need += patience(ctx).callAllIn * shortField(ctx);
   const left = view.betting.players.filter((p, i) => i !== me && i !== last.seat && !p.folded && !p.allIn && p.actedAtBet === null).length;
   need += left * 0.03;
   // A misread hand shifts the judgement the same way it does everywhere else.
-  const felt = equity + (strength - preflopPercentile(view.holeCards)) * 0.3;
+  const felt = equity + (strength - preflopPercentile(view.holeCards, game)) * 0.3;
   if (felt < need) return { type: "fold" };
   // Comfortably ahead and able to raise: put it in (isolate) rather than flat.
   if (legal.canRaise && felt > need + 0.2 && rng() < 0.5 + s("aggression") * 0.5) return { type: "raise", to: legal.maxRaiseTo };
@@ -841,6 +1033,45 @@ function bountyAtStake(ctx: Ctx): number {
   const me = players[ctx.view.seat]!;
   if (!them.allIn || me.totalCommitted + me.stack < them.totalCommitted) return 0;
   return chips * (0.85 + 0.3 * ctx.s("accuracy"));
+}
+
+/** The pay ladder's weight in `lifePremium`, at the final table's door (fitted to real Day 2 survivors). */
+const LADDER = 0.6;
+
+/**
+ * Tournament life: a call that could bust the player (the bettor covers them)
+ * needs more than chip odds, because a tournament can't be bought back into
+ * forever: every chip lost ends the run, while chips won add less than they
+ * cost. Real players protect their stack once the field is short (`shortField`)
+ * and bag short rather than flip. Grows with the share of the stack at risk
+ * (squared: small calls barely feel it); less for players who would happily
+ * re-enter, and for calling stations; in the money, the pay ladder adds to it.
+ * 0 at a final table, where ICM with the real payouts takes over, and outside
+ * tournaments.
+ */
+function lifePremium(ctx: Ctx): number {
+  const t = ctx.tournament;
+  if (!t || t.payouts?.length || ctx.legal.callAmount <= 0) return 0;
+  const players = ctx.view.betting.players;
+  const me = players[ctx.view.seat]!;
+  if (me.stack <= 0) return 0;
+  const last = [...ctx.view.betting.log].reverse().find((r) => r.type === "raise" || r.type === "bet");
+  if (!last || last.seat === ctx.view.seat) return 0;
+  const bettor = players[last.seat]!;
+  // Covering the bettor: losing leaves chips behind, so the tournament isn't at stake.
+  if (bettor.totalCommitted + bettor.stack < me.totalCommitted + me.stack) return 0;
+  const share = Math.min(1, ctx.legal.callAmount / me.stack);
+  const reEnter = t.reEntryLeftMs !== undefined ? (t.reEntryChance ?? 0) : 0;
+  // High-only Omaha protects its stack even deep, where its pots grow biggest and
+  // hands run closest (#70, $10K PLO: Day 1 kept 27% of entries without this, 33% with, 37% real).
+  const short = ctx.omaha && !ctx.hiLo ? 1 : shortField(ctx);
+  // Never more than 0.2: the nuts still call.
+  // In the money, the pay ladder: each place climbed pays more, the more so near the
+  // final table, as far as the player understands ICM (real Day 2s kept nearly
+  // twice the players bots did without it: #2, 24 left against 13-16).
+  const ladder = t.placesPaid > 0 && t.playersLeft <= t.placesPaid ? clamp(1 - t.playersLeft / t.placesPaid) : 0;
+  const climb = LADDER * ladder * ctx.s("icmAwareness");
+  return Math.min(0.2, (patience(ctx).life * short * (1 - reEnter) * (1.2 - 0.4 * ctx.s("showdown")) + climb) * share * share);
 }
 
 /**

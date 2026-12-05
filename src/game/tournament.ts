@@ -893,7 +893,9 @@ export function tourInfo(t: Tournament, player: number): TournamentInfo {
     nextPayJump: (payouts[left - 2] ?? 0) - (payouts[left - 1] ?? 0),
     chipsInPlay,
     level: (table === null ? 0 : t.tables[table]!.levelIndex) + 1,
-    payouts,
+    // The prize list only once the whole field is at one table: ICM works from every
+    // stack, and with tables still elsewhere the stacks in view aren't the field.
+    ...(left <= t.options.seatsPerTable ? { payouts } : {}),
     reEntryLeftMs: reEntryLeft(t, player, table),
     reEntryChance: reEntryChanceOf(t, t.players[player]!.person, table === null ? tournamentClock(t) : t.tables[table]!.clockMs),
     bountyChips: bountyChips(t, chipsInPlay, left),
@@ -973,7 +975,9 @@ export function canDeal(t: Tournament, tableId: number): boolean {
   // A bracket match deals while both players are in it.
   if (t.bracket) return table.match !== undefined && occupied(table) === 2;
   // The day is over at this table: it waits for the others, then the bag and redraw.
-  if (table.clockMs >= dayEndFor(t, table) || dayDoneByPlayers(t)) return false;
+  // Hand-for-hand, a table still to play a round that has started plays it first.
+  const finishingRound = t.handForHand && table.handForHandHands < Math.max(...playingTables(t).map((x) => x.handForHandHands));
+  if ((table.clockMs >= dayEndFor(t, table) && !finishingRound) || dayDoneByPlayers(t)) return false;
   if (occupied(table) < 2 && activeTables(t).length === 1) return false;
   if (needsBreak(t, groupOf(t, table))) return false;
   if (occupied(table) < 2) return false;
@@ -983,8 +987,35 @@ export function canDeal(t: Tournament, tableId: number): boolean {
     // Only tables that can play count (a heads-up table down to one player waits for a break).
     const fewest = Math.min(...tables.filter((x) => occupied(x) >= 2).map((x) => x.handForHandHands));
     if (table.handForHandHands > fewest) return false;
+    if (handForHandDayOver(t)) return false;
   }
   return true;
+}
+
+/** The open tables that can play a hand (two or more players). */
+const playingTables = (t: Tournament) => activeTables(t).filter((x) => occupied(x) >= 2);
+
+/**
+ * Hand-for-hand, the clock a round starts at: every table deals it together,
+ * when the last of the tables still to play it is ready.
+ */
+function handForHandStart(t: Tournament, table: TableState): number {
+  return Math.max(table.clockMs, ...playingTables(t).filter((x) => x.handForHandHands === table.handForHandHands).map((x) => x.clockMs));
+}
+
+/**
+ * Hand-for-hand, between rounds, once the next round would start at or after
+ * the end of the day: no round starts, and the day ends (busts of the last
+ * round are placed first). Without this a table that stopped for the night
+ * could hold up a round the others had started, and the day never ended.
+ */
+function handForHandDayOver(t: Tournament): boolean {
+  if (!t.handForHand) return false;
+  const live = playingTables(t);
+  if (live.length === 0) return false;
+  const counts = live.map((x) => x.handForHandHands);
+  if (Math.min(...counts) !== Math.max(...counts)) return false;
+  return live.some((x) => x.clockMs >= dayEndFor(t, x));
 }
 
 /** Which group of tables a table plays in: its flight on a split Day 1, else everyone (-1). */
@@ -1062,7 +1093,7 @@ export function dealAt(t: Tournament, tableId: number): Tournament {
   const engineButton = count === 2 ? order.indexOf(button) : (order.indexOf(firstBlind) - 1 + order.length) % order.length;
 
   const handNumber = t.handsDealt + 1;
-  const handForHandFrom = t.handForHand ? Math.max(...activeTables(t).map((x) => x.clockMs)) : null;
+  const handForHandFrom = t.handForHand ? handForHandStart(t, table) : null;
   const clockMs = handForHandFrom ?? (table.handNumber > 0 ? table.clockMs + handOverheadOf(o, table.seats.length) : table.clockMs);
   const levelClock = levelClockOf(t, table);
   const levelIndex = levelIndexAt(levelClock, clockMs);
@@ -1311,20 +1342,9 @@ export function organise(t: Tournament): Tournament {
   const tables = () => activeTables(next);
   const clock = () => tournamentClock(next);
 
-  // End of the day: once every table has stopped, bag and redraw for the next day.
-  // Late registration can run on into the next day (entries close at the start of a level, whatever the day).
-  const now = tournamentClock(next);
-  // On a split Day 1 an entrant waits for their own flight's clock (one past the day's end comes on the next day).
-  const split = splitFlights(next);
-  if (playersLeft(next) >= 2 && next.arrivals.every((a) => a.atMs > (split ? flightClock(next, laneOf(next, a.flight)) : now))) {
-    const end = dayEndMs(next);
-    const allIdle = tables().every(idle) && next.pendingBusts.length === 0;
-    const byLevels = end < Infinity && tables().every((x) => x.clockMs >= dayEndFor(next, x) || occupied(x) < 2);
-    if (allIdle && (byLevels || dayDoneByPlayers(next))) next = newDay(next, byLevels ? end : 0);
-  }
-
   // A hand-for-hand round ends when every table has played it: place its busts together, by starting stack.
-  if (next.handForHand && tables().every(idle)) {
+  // (Also once hand-for-hand is off: the break to the final table ends it with the last round's busts still to place.)
+  if (next.pendingBusts.length > 0 && tables().every(idle)) {
     const counts = tables().filter((x) => occupied(x) >= 2).map((x) => x.handForHandHands);
     if (Math.min(...counts) === Math.max(...counts) && next.pendingBusts.length > 0) {
       const sorted = [...next.pendingBusts].sort((a, b) => a.startStack - b.startStack);
@@ -1336,6 +1356,18 @@ export function organise(t: Tournament): Tournament {
       }
       next = { ...next, bustOrder, pendingBusts: [], events: [...next.events, ...events] };
     }
+  }
+
+  // End of the day: once every table has stopped, bag and redraw for the next day.
+  // Late registration can run on into the next day (entries close at the start of a level, whatever the day).
+  const now = tournamentClock(next);
+  // On a split Day 1 an entrant waits for their own flight's clock (one past the day's end comes on the next day).
+  const split = splitFlights(next);
+  if (playersLeft(next) >= 2 && next.arrivals.every((a) => a.atMs > (split ? flightClock(next, laneOf(next, a.flight)) : now))) {
+    const end = dayEndMs(next);
+    const allIdle = tables().every(idle) && next.pendingBusts.length === 0;
+    const byLevels = end < Infinity && (tables().every((x) => x.clockMs >= dayEndFor(next, x) || occupied(x) < 2) || handForHandDayOver(next));
+    if (allIdle && (byLevels || dayDoneByPlayers(next))) next = newDay(next, byLevels ? end : 0);
   }
 
   // Hand-for-hand: on near the bubble while there is more than one table; off once in the money or down to one table.
@@ -1771,13 +1803,15 @@ export function stepTable(t: Tournament, tableId: number, decide: Decider, whole
 /**
  * Plays tables on to a clock time. `untilMs` may give each flight its own
  * target (by flight, on a split Day 1, where each flight runs on its own clock).
+ * `skip` "hero": whichever table you sit at, even one you're seated at along the way.
  */
-export function advanceTables(t: Tournament, decide: Decider, untilMs: number | readonly number[], skip: number | null, finishHands = false): Tournament {
+export function advanceTables(t: Tournament, decide: Decider, untilMs: number | readonly number[], skip: number | null | "hero", finishHands = false): Tournament {
   let next = t;
   const until = (x: TableState) => (typeof untilMs === "number" ? untilMs : splitFlights(next) ? (untilMs[x.flight] ?? 0) : Math.max(...untilMs));
+  const skipped = (x: TableState) => (skip === "hero" ? x.chairs.some((c) => c !== null && next.players[c]!.isHero) : x.id === skip);
   for (let guard = 0; guard < 2_000_000 && !isTournamentOver(next); guard++) {
     const candidates = activeTables(next).filter(
-      (x) => x.id !== skip && (x.clockMs < until(x) || (finishHands && x.hand !== null && !x.result)),
+      (x) => !skipped(x) && (x.clockMs < until(x) || (finishHands && x.hand !== null && !x.result)),
     );
     let moved = false;
     for (const table of behindFirst(candidates)) {
