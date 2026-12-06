@@ -675,11 +675,15 @@ The series becomes a live world: every event runs on one series clock whether yo
   - `--scale` now shrinks a day that ends at a player count (#87's "F715"), so a scaled #87 no longer ends Day 1 at once. #87 now lands at 15-17% (real 15%).
   - Result, real % / sim % (two seeds; * more than 3 points and 15% off):
     #1 3.9 / 3-4; #2 34 / 33-36; #3 15 / 16; #4 22 / 22-23; #5 17 / 16-18; #6 17.3 / 17-21; #9 48 / 50-53; #10 5 / 6; #11 50.4 / 56-57; #13 7.3 / 7-8; #15 4.4 / 3-4; #16 17.7 / 21-24 *; #19 31.6 / 34-42 *; #21 16 / 16-17; #22 13.7 / 10 *; #23 48.5 / 49-54; #24 27.1 / 28-29; #25 4 / 4-5; #26 16.5 / 17-18; #30 20.6 / 23-24; #32 30 / 28; #33 39 / 37-41; #34 19.1 / 23 *; #35 7.4 / 6; #36 46.3 / 41-47; #38 46 / 51-53; #39 36.8 / 32-34; #40 20 / 19-20; #41 55 / 58-60; #42 36 / 36-41; #43 5.9 / 7; #46 22.5 / 24-26; #47 33.4 / 43-44 *; #48 45.8 / 46-49; #50 26 / 30-31 *; #53 5.8 / 5-8; #55 37 / 40-42; #56 4.6 / 6; #57 5.7 / 3-5; #59 15 / 13-14; #61 25 / 25-28; #62 18 / 17; #63 5.4 / 6; #65 15.7 / 14-16; #68 22.8 / 20-21; #69 22.6 / 20-22; #70 37 / 34-36; #72 7.4 / 8-9; #73 34.2 / 34; #75 48.1 / 47; #76 38 / 40-45; #78 10.7 / 13-14; #79 12.6 / 13-14; #81 5 / 6; #82 76 / 76-77; #85 3.1 / 3-4; #86 7.5 / 7-8; #87 15 / 15-17; #88 3.4 / 3; #89 30 / 31-32; #90 38.9 / 33-37; #93 11.3 / 13-14; #94 36.4 / 33-39; #95 13.5 / 14; #96 18 / 18; #98 6.3 / 7-8; #99 8.1 / 11-12 *.
-  - Matched within 3 points (or 15%): 60 of 67. Still off:
-    - #47 $25K PLO: 43-44 against 33; pace doesn't move it.
-    - #22 $1,500 Big O: 10 against 13.7.
-    - Four cheap Hold'em Day 1s, 3-5 points high: #16, #34, #50, #99. A quicker pace would fix them, but these are recreational fields and that story doesn't fit.
-    - #19 swings 34-42 by seed.
+  - Matched within 3 points (or 15%): 60 of 67. Then the seven, re-simmed on three seeds:
+    - #22 $1,500 Big O: now 13-16 (real 13.7). Its real Day 1 played into the money: 294 paid, 294 bagged. Days were `(F215,...)`; now `(F294,10,Winner)`.
+    - #16 $1,700 Circuit Championship: now 16-18 (real 17.7). The real Day 1 played 16 levels, not 15: the chip leader bagged 994,000, 124 big blinds at level 16's 8,000. #19's confirmed 8 levels show these counts use the last level played.
+    - #19 $25K High Roller: now 26-34, about 30 on average (real 31.6). The real flights kept 31% and 32%. Pace changed from 0.9 to 0.8; it swings by seed in this small field.
+    - #50 Millionaire Maker: now 22-28, about 25 on average (real 26). Pace changed from 1.35 to 1.2; the Day 2 end stays at 2-3% (real 3.6%).
+    - #34 Colossus: now 21-22 (real 19.1), just over 3 points. All 15 levels are confirmed, and each real flight kept about 19%. Left as is.
+    - #47 $25K PLO: 43-44 against 33. Left as sample spread: the real flights differed (1A 26%, 1B 37%), pace doesn't move it, and its PLO siblings match.
+    - #99: 11-12 against 8.1. Left as sample spread: the chip math fits a 20-level Day 1.
+    - Regression panel unchanged: #2 36-38, #13 7-8, #26 17-18, #32 27-30, #87 16-17.
   - No real Day 1 figure for #29, the bounty super turbos (#31, 44, 84, 100) or #51 (checked by end level before), or the heads-up bracket #7.
 
 **Readiness of the 100 events (December 5, 2026)**: ready to roll: the 75 playable events, the seven above included (the Main's Day 2 and 3 still run fast). Not started (25):
