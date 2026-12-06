@@ -686,11 +686,15 @@ The series becomes a live world: every event runs on one series clock whether yo
     - Regression panel unchanged: #2 36-38, #13 7-8, #26 17-18, #32 27-30, #87 16-17.
   - No real Day 1 figure for #29, the bounty super turbos (#31, 44, 84, 100) or #51 (checked by end level before), or the heads-up bracket #7.
 
-**Readiness of the 100 events (December 5, 2026)**: ready to roll: the 75 playable events, the seven above included (the Main's Day 2 and 3 still run fast). Not started (25):
-  - 17 mixed: #14, 20, 27, 28, 37, 45, 52, 54, 60, 64, 71, 74, 77, 80, 91, 92, 97. This counts Mixed Triple Draw and Pick Your PLO.
-  - 5 draw: #8, 12, 17, 58, 67.
-  - 2 odd formats: #66 and #83.
-  - 1 missing blind sheet: #49 (McCade is finding it).
+**#49 $2,500 Freezeout (December 6, 2026, McCade's blind sheet)**: the sheet was in the PDF without its # sign. 3,500 stack (35,000 real), 100-100 with a 100 ante to start (10-10 here). 40-minute levels on Day 1 and 60-minute levels after; late registration through level 12; days (16, 10, Winner).
+  - The sheet says Day 1 is 15 levels, but the real chip leader bagged 780,000, shown as 130 big blinds: that's level 16's 6,000. #16 showed the same thing. Day 1 plays 16 levels at 40 minutes.
+  - Real Day 1: 275 bagged of 1,561 entries (17.6%; one PokerNews post says 274). Sim at 16 levels: 17-22% (about 18.8) on six seeds. At 15 levels it was 20-25%.
+  - Real Day 2 chip leader: Faraz Jaka, 4,470,000.
+
+**Readiness of the 100 events (December 6, 2026)**: ready to roll: 76 playable events, #49 included (the Main's Day 2 and 3 still run fast). Not started (24):
+  - 6 draw: #8, 12, 17, 58, 67, and #77 Mixed Triple Draw (every game in it is a draw game).
+  - 16 mixed: #14, 20, 27, 28, 37, 45, 52, 54, 60, 64, 71, 74, 80, 91, 92, 97. Eight need only game switching: #14, 28, 37, 45, 54, 64, 91 (also each player's choice), 97.
+  - 2 odd formats: #66 Tag Team and #83 Double Board Bomb Pot.
 
 **Next steps**
 1. McCade plays a full event (#10, $600 Deepstack, about 4,500 entries) and sends notes: pacing, bot play, the bubble and final table, the schedule's results for skipped events.
