@@ -1564,7 +1564,7 @@ function Game({
       betting: session.hand!.betting,
       legal: options,
       action,
-      tempo: tempoFor(player.id),
+      tempo: tempoFor(player.id) * (tour.options.thinkScale ?? 1),
       bankLeft: banks[toAct]!,
       delay: TURN_DELAY_MS,
       rng: botRng.current,

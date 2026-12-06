@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { levelStartMs } from "../game/session";
-import { newTournament, totalEntries } from "../game/tournament";
-import { eventOptions, extendLevels, MIN_LEVELS, parseCsv, readLibrary } from "./library";
+import { entryPlan, newTournament, totalEntries } from "../game/tournament";
+import { eventOptions, extendLevels, MIN_LEVELS, NEXT_DAY_RATE, parseCsv, readLibrary } from "./library";
 
 const library = readLibrary(readFileSync("data/events/events.csv", "utf8"), readFileSync("data/events/structures.csv", "utf8"));
 
@@ -59,6 +59,48 @@ describe("event library", () => {
     expect(t.tables.every((x) => x.chairs.length === 8)).toBe(true);
     // Unique players planned: fewer than the real entries, which include re-entries.
     expect(totalEntries({ ...o, seed: 1 })).toBeLessThan(e.expectedEntries);
+  });
+
+  it("gives slow and quick fields their own pace (`think_scale`)", () => {
+    const pace = (n: number) => eventOptions(library.events.find((x) => x.number === n)!).thinkScale;
+    expect(pace(82)).toBe(1.35); // the Main Event
+    expect(pace(61)).toBe(1.35); // Super Seniors
+    expect(pace(9)).toBe(0.7); // $10,000 Omaha Hi-Lo: pros
+    expect(pace(2)).toBeUndefined(); // the usual pace
+  });
+
+  it("thins Day 2 arrivals in a flighted event whose registration runs into Day 2 (the Main Event took 12% on Day 2)", () => {
+    const main = eventOptions(library.events.find((x) => x.number === 82)!);
+    const late = main.lateRegistration!;
+    expect(late.nextDayFromMs).toBe(levelStartMs({ levels: main.levels }, 5)); // Day 1 is five levels
+    expect(late.nextDayRate).toBe(NEXT_DAY_RATE);
+    const share = (l: typeof late) => {
+      const times = [1, 2, 3, 4].flatMap((seed) => entryPlan({ seed, lateRegistration: { ...l, joinChance: 2000 / l.poolSize } }));
+      return times.filter((t) => t >= late.nextDayFromMs!).length / times.length;
+    };
+    expect(share({ ...late, nextDayRate: 1 })).toBeGreaterThan(0.4);
+    expect(share(late)).toBeGreaterThan(0.15);
+    expect(share(late)).toBeLessThan(0.33);
+    // One Day 1 (high rollers take many Day 2 entries): the even rate.
+    expect(eventOptions(library.events.find((x) => x.number === 2)!).lateRegistration!.nextDayFromMs).toBeUndefined();
+  });
+
+  it("sizes each flight from its real entries (the Main Event's 1D was six times 1A), late entries too", () => {
+    const o = eventOptions(library.events.find((x) => x.number === 82)!);
+    const [a, b, c, d] = o.flightStarters!;
+    expect(d! / a!).toBeCloseTo(4694 / 772, 1);
+    expect(b! / a!).toBeCloseTo(1038 / 772, 1);
+    expect(c! / a!).toBeCloseTo(1573 / 772, 1);
+    const t = newTournament({ ...o, seed: 5, heroId: 0, heroFlight: 3, names: [] });
+    const inFlight = (f: number) => t.players.filter((p) => p.flight === f).length;
+    expect([0, 1, 2, 3].map(inFlight)).toEqual([a, b, c, d]);
+    expect(t.players.find((p) => p.isHero)!.flight).toBe(3);
+    const late = (f: number) => t.arrivals.filter((x) => x.flight === f).length;
+    expect(late(3) / late(0)).toBeGreaterThan(4);
+    expect(totalEntries({ ...o, seed: 5 })).toBe(t.players.length + t.arrivals.length);
+    // A wrong count is listed, not guessed.
+    const csv = readFileSync("data/events/events.csv", "utf8").replace("772;1038;1573;4694", "772;1038");
+    expect(readLibrary(csv, readFileSync("data/events/structures.csv", "utf8")).problems.some((p) => p.includes("flight_entries"))).toBe(true);
   });
 
   it("lists problems instead of guessing", () => {

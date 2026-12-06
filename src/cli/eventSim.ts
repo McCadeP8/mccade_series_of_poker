@@ -12,7 +12,7 @@ import { chooseSkilledAction } from "../bots/skilledBot";
 import { tempoFor, thinkTime } from "../bots/thinkTime";
 import { createRng } from "../engine/rng";
 import { bankAfter, TIME_BANK_MS, TURN_DELAY_MS } from "../game/clock";
-import { clockText, handLogSink, newTournament, playerToAct, playOut, totalEntries, tourInfo, type Decider } from "../game/tournament";
+import { clockText, handLogSink, newTournament, playerToAct, playOut, startingPlayers, totalEntries, tourInfo, type Decider } from "../game/tournament";
 import { eventOptions, readLibrary } from "../events/library";
 import { levelNumberAt } from "../game/session";
 import { drawField } from "../players/field";
@@ -36,7 +36,7 @@ const money = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
 
 console.log(`\n${event.name}`);
 console.log(`Real: ${event.expectedEntries} entries, ${event.placesPaid} paid, prize pool ${money(event.prizes)}${NUMBER === 2 ? "; Day 1: 142 left of 415 entries (34%); Day 2: 24 left; Day 3: 5; ended in level 32" : ""}`);
-console.log(`Model: ${base.playerCount} start each flight, late registration to ${clockText(base.lateRegistration?.closeMs ?? 0)} on the clock`);
+console.log(`Model: ${base.flightStarters ? base.flightStarters.join(" / ") : base.playerCount} start each flight, late registration to ${clockText(base.lateRegistration?.closeMs ?? 0)} on the clock`);
 
 for (let run = 0; run < RUNS; run++) {
   const seed = FIRST_SEED + run;
@@ -50,7 +50,7 @@ for (let run = 0; run < RUNS; run++) {
     const p = people[t.players[id]!.person]!;
     const bank = banks[id] ?? TIME_BANK_MS;
     const action = chooseSkilledAction(botView(table.hand!, legal.seat), legal, playSkills(p, table.hand!.config.game), rng, { equityTrials: 12, tournament: tourInfo(t, id) });
-    const ms = thinkTime({ betting: table.hand!.betting, legal, action, tempo: tempoFor(p.id), bankLeft: bank, delay: TURN_DELAY_MS, rng, game: table.hand!.config.game });
+    const ms = thinkTime({ betting: table.hand!.betting, legal, action, tempo: tempoFor(p.id) * (t.options.thinkScale ?? 1), bankLeft: bank, delay: TURN_DELAY_MS, rng, game: table.hand!.config.game });
     banks[id] = bankAfter(bank, ms);
     const street = table.hand!.betting.street;
     const k = street === "preflop" ? 0 : 1;
@@ -156,7 +156,7 @@ for (let run = 0; run < RUNS; run++) {
     if (e.type === "registrationClosed") console.log(`  Registration closed at ${clockText(e.clockMs)} with ${e.entries} entries`);
     if (e.type === "dayEnd") {
       // Entries so far when the day ended (late registration may still be open).
-      const soFar = base.playerCount * (base.flights ?? 1) + t.events.filter((x) => x.type === "register" && x.clockMs <= e.clockMs).length;
+      const soFar = startingPlayers(base) + t.events.filter((x) => x.type === "register" && x.clockMs <= e.clockMs).length;
       console.log(`  Day ${e.day} ended at ${clockText(e.clockMs)}: ${e.playersLeft} left on ${e.tables} ${e.tables === 1 ? "table" : "tables"} of ${soFar} entries so far (${((e.playersLeft / soFar) * 100).toFixed(0)}%)${e.redrawn ? "" : " (same seats next day)"}`);
     }
     if (e.type === "money") console.log(`  In the money at ${clockText(e.clockMs)}`);

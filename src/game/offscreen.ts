@@ -90,7 +90,7 @@ export function offscreenDecider(init: FieldInit, banks: number[], rng: () => nu
       equityTrials: trialsFor(t.players.length),
       tournament: tourInfo(t, id),
     });
-    const ms = thinkTime({ betting: table.hand!.betting, legal, action, tempo: tempoFor(player.tempoId), bankLeft: bank, delay: TURN_DELAY_MS, rng, game: table.hand!.config.game });
+    const ms = thinkTime({ betting: table.hand!.betting, legal, action, tempo: tempoFor(player.tempoId) * (t.options.thinkScale ?? 1), bankLeft: bank, delay: TURN_DELAY_MS, rng, game: table.hand!.config.game });
     banks[id] = bankAfter(bank, ms);
     return { action, ms };
   };

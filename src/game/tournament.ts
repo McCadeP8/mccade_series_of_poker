@@ -69,6 +69,13 @@ export interface TournamentOptions {
     readonly poolSize: number;
     readonly joinChance: number;
     readonly rushShare: number;
+    /**
+     * When registration stays open past the end of Day 1: from this time on
+     * (Day 2), players arrive at `nextDayRate` times the Day 1 rate. Most
+     * players start on Day 1; only some wait to buy in on Day 2.
+     */
+    readonly nextDayFromMs?: number;
+    readonly nextDayRate?: number;
   };
   /** Hand-for-hand starts at this many players left (while there is more than one table). Default: one more than are paid. */
   readonly handForHandAt?: number;
@@ -89,6 +96,8 @@ export interface TournamentOptions {
    * engine doesn't use it; whoever draws the players does. Default 0.
    */
   readonly fieldToughness?: number;
+  /** How long players take to act against the usual (1 = usual): a slow event's bots think longer. Whoever times the bots uses it. */
+  readonly thinkScale?: number;
   /**
    * Tournament days: how many levels each day plays (Day 1 first). When a day's
    * last level ends, each table finishes its hand and stops; once all have,
@@ -126,6 +135,13 @@ export interface TournamentOptions {
    * no difference to the play). Needs `dayLevels`. Default 1.
    */
   readonly flights?: number;
+  /**
+   * Each flight's starting players, by flight, where flights differ in size
+   * (the 2026 Main Event's 1D was six times 1A). Late entries scale with them:
+   * a flight's late registration draws in proportion to its starters. Missing:
+   * `playerCount` in every flight.
+   */
+  readonly flightStarters?: readonly number[];
   /** Bounties (dollars, on top of the prize pool): knockout or mystery. See `bounty.ts`. */
   readonly bounty?: BountyRules;
   /** Limit: fixed bets and raises (see `HandSetup.limit`). No-Limit if missing (and not `potLimit`). */
@@ -284,9 +300,15 @@ export function entryPlan(options: Pick<TournamentOptions, "seed" | "lateRegistr
   const rng = createRng((options.seed ^ 0x2545f491) >>> 0);
   const count = poisson(late.poolSize * late.joinChance, rng);
   // Given how many come, a Poisson process puts their times uniformly at random; the rush lands at the end.
-  return Array.from({ length: count }, () =>
-    Math.floor(rng() < late.rushShare ? late.rushFromMs + rng() * (late.closeMs - late.rushFromMs) : rng() * late.rushFromMs),
-  ).sort((a, b) => a - b);
+  const draw = () => Math.floor(rng() < late.rushShare ? late.rushFromMs + rng() * (late.closeMs - late.rushFromMs) : rng() * late.rushFromMs);
+  // Day 2 arrivals are thinned (a time drawn there is kept at `nextDayRate`, else drawn again).
+  const from = late.nextDayFromMs ?? Infinity;
+  const rate = late.nextDayRate ?? 1;
+  return Array.from({ length: count }, () => {
+    let at = draw();
+    for (let i = 0; i < 20 && at >= from && rng() >= rate; i++) at = draw();
+    return at;
+  }).sort((a, b) => a - b);
 }
 
 /** A Poisson-distributed count with the given mean (Knuth's method; a normal approximation for big means). */
@@ -307,11 +329,21 @@ function poisson(mean: number, rng: () => number): number {
 
 /** Everyone who will play: the starting field plus the late entrants. */
 /** A bracket draws one person more than its field: you, plus enough others to fill every flight even if nobody re-enters. */
-export const totalEntries = (options: Pick<TournamentOptions, "seed" | "lateRegistration" | "playerCount" | "flights" | "levels" | "levelMs" | "flightLevelMs" | "bracket">) =>
-  options.bracket ? options.bracket.rounds[0]!.players + 1 : flightPlans(options).reduce((n, plan) => n + options.playerCount + plan.length, 0);
+export const totalEntries = (options: Pick<TournamentOptions, "seed" | "lateRegistration" | "playerCount" | "flights" | "levels" | "levelMs" | "flightLevelMs" | "bracket" | "flightStarters">) =>
+  options.bracket ? options.bracket.rounds[0]!.players + 1 : flightPlans(options).reduce((n, plan) => n + plan.length, startingPlayers(options));
+
+/** The flight sizes, if there is one for each flight (an options copy that changes `flights` drops them). */
+const sizesOf = (o: Partial<Pick<TournamentOptions, "flightStarters" | "flights">>) => (o.flightStarters?.length === (o.flights ?? 1) ? o.flightStarters : undefined);
+
+/** A flight's starting players. */
+export const startersOf = (o: Pick<TournamentOptions, "playerCount" | "flightStarters" | "flights">, flight: number) => sizesOf(o)?.[flight] ?? o.playerCount;
+
+/** Everyone seated when the cards go in the air, every flight together. */
+export const startingPlayers = (o: Pick<TournamentOptions, "playerCount" | "flightStarters" | "flights">) =>
+  Array.from({ length: o.flights ?? 1 }, (_, f) => startersOf(o, f)).reduce((a, b) => a + b, 0);
 
 /** Each flight's late entrants' arrival times. Flight 1A uses the event's seed, so a one-flight event is unchanged. */
-export const flightPlans = (options: Pick<TournamentOptions, "seed" | "lateRegistration" | "flights" | "levels" | "levelMs" | "flightLevelMs">) =>
+export const flightPlans = (options: Pick<TournamentOptions, "seed" | "lateRegistration" | "flights" | "levels" | "levelMs" | "flightLevelMs" | "playerCount" | "flightStarters">) =>
   Array.from({ length: options.flights ?? 1 }, (_, f) => entryPlan({ seed: (options.seed + f * 104729) >>> 0, lateRegistration: flightLateReg(options, f) }));
 
 /** A flight's name: "A" for the first. */
@@ -329,12 +361,15 @@ export function flightLevels(o: Pick<TournamentOptions, "levels" | "levelMs" | "
 }
 
 /** A flight's late registration: the same number of levels, on its own level clock. */
-export function flightLateReg(o: Pick<TournamentOptions, "levels" | "levelMs" | "flightLevelMs" | "lateRegistration">, flight: number): TournamentOptions["lateRegistration"] {
-  const late = o.lateRegistration;
+export function flightLateReg(o: Pick<TournamentOptions, "levels" | "levelMs" | "flightLevelMs" | "lateRegistration"> & Partial<Pick<TournamentOptions, "playerCount" | "flightStarters" | "flights">>, flight: number): TournamentOptions["lateRegistration"] {
+  let late = o.lateRegistration;
+  // A bigger flight draws more late entries, in proportion to its starters.
+  const size = sizesOf(o)?.[flight];
+  if (late && size !== undefined && o.playerCount) late = { ...late, joinChance: (late.joinChance * size) / o.playerCount };
   if (!late || !o.flightLevelMs?.[flight]) return late;
   const closeMs = levelStartMs(flightLevels(o, flight), levelNumberAt(o, late.closeMs));
   const r = closeMs / Math.max(1, late.closeMs);
-  return { ...late, closeMs, rushFromMs: Math.round(late.rushFromMs * r) };
+  return { ...late, closeMs, rushFromMs: Math.round(late.rushFromMs * r), ...(late.nextDayFromMs !== undefined ? { nextDayFromMs: Math.round(late.nextDayFromMs * r) } : {}) };
 }
 
 /**
@@ -643,13 +678,18 @@ export function newTournament(options: TournamentOptions): Tournament {
   const flightOf = (k: number) => (k + (options.heroFlight ?? 0)) % flights;
   // Registering late, you aren't among the starting players: the others keep their person numbers, with ids from 0.
   const heroLate = heroEntersLate(options);
-  const players: TourPlayer[] = Array.from({ length: playerCount * flights }, (_, person) => person)
+  // Person numbers come in blocks, one per flight in that order, each its flight's size.
+  const blockEnds: number[] = [];
+  for (let k = 0, end = 0; k < flights; k++) blockEnds.push((end += startersOf(options, flightOf(k))));
+  const flightOfPerson = (person: number) => flightOf(Math.max(0, blockEnds.findIndex((end) => person < end)));
+  const starting = blockEnds[flights - 1]!;
+  const players: TourPlayer[] = Array.from({ length: starting }, (_, person) => person)
     .filter((person) => !((heroLate || options.heroAbsent) && person === options.heroId))
     .map((person, id) => ({
       id,
       person,
       entry: 1,
-      flight: flightOf(Math.floor(person / playerCount)),
+      flight: flightOfPerson(person),
       name: options.names[person] ?? `Player ${person + 1}`,
       stack: options.startingStack,
       isHero: person === options.heroId,
@@ -673,8 +713,8 @@ export function newTournament(options: TournamentOptions): Tournament {
   let arrivals: Arrival[] = flightPlans(options)
     .flatMap((plan, f) => plan.map((atMs) => ({ flight: f, atMs })))
     .sort((a, b) => a.atMs - b.atMs || a.flight - b.flight)
-    .map((a, i) => ({ person: playerCount * flights + i, entry: 1, flight: a.flight, atMs: a.atMs }));
-  if (heroLate && !options.heroAbsent) arrivals = withArrival(arrivals, { person: options.heroId!, entry: 1, flight: flightOf(Math.floor(options.heroId! / playerCount)), atMs: options.heroEntryMs! });
+    .map((a, i) => ({ person: starting + i, entry: 1, flight: a.flight, atMs: a.atMs }));
+  if (heroLate && !options.heroAbsent) arrivals = withArrival(arrivals, { person: options.heroId!, entry: 1, flight: flightOfPerson(options.heroId!), atMs: options.heroEntryMs! });
   return {
     options,
     players,

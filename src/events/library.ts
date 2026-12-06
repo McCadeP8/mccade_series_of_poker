@@ -49,6 +49,21 @@ export interface EventDef {
   readonly flightStarts?: readonly { readonly date: string; readonly time: string }[];
   /** Each flight's Day 1 level length in minutes (`flight_level_minutes`: "30;30;20"), blank for the structure's. */
   readonly flightLevelMinutes?: readonly (number | null)[];
+  /**
+   * How long players take to act against the usual (`think_scale`; blank is 1),
+   * set from real results. 1.35 is about 20 hands an hour at a full table
+   * instead of 25: the Main Event (no shot clock, the biggest buy-in most of its
+   * players ever pay) and the big recreational and Seniors fields play slower.
+   * Below 1 is quicker: the $10,000 Omaha Hi-Lo and Big O fields are pros
+   * (0.7 and 0.8: about 24 hands an hour instead of 20).
+   */
+  readonly thinkScale?: number;
+  /**
+   * Each flight's real entries (`flight_entries`: "772;1038;1573;4694"), used
+   * as shares of the field: a flight's starters and late entries follow its
+   * share. Blank: every flight the same size.
+   */
+  readonly flightEntries?: readonly number[];
   /** Day 2 on, when they start (`day_starts`: "31-May 13:00; 1-Jun 13:00"). Absent: each the next day at the start time. */
   readonly dayStarts?: readonly { readonly date: string; readonly time: string }[];
   /**
@@ -274,6 +289,12 @@ export function readLibrary(eventsCsv: string, structuresCsv: string, headsUpCsv
     }
     const flightStarts = readWhens(r.flight_starts ?? "", where, "flight_starts", problems);
     if (flightStarts && Number.isFinite(flights) && flightStarts.length !== flights) problems.push(`${where}: \`flight_starts\` lists ${flightStarts.length} flights, but \`flights\` says ${flights}`);
+    const flightEntriesText = (r.flight_entries ?? "").trim();
+    const flightEntries = flightEntriesText ? flightEntriesText.split(/[;|]/).map((x) => Number(x.trim())) : undefined;
+    if (flightEntries && (flightEntries.length !== flights || flightEntries.some((n) => !(n > 0))))
+      problems.push(`${where}: \`flight_entries\` should give ${flights} positive numbers, one a flight ("${flightEntriesText}"); playing flights of equal size`);
+    const thinkScale = Number((r.think_scale ?? "").trim() || 1);
+    if (!(thinkScale > 0)) problems.push(`${where}: \`think_scale\` should be a positive number ("${r.think_scale}")`);
     const flightLevelMinutes = (r.flight_level_minutes ?? "").trim() ? (r.flight_level_minutes ?? "").split(/[;|]/).map((x) => (x.trim() === "" ? null : Number(x))) : undefined;
     const laterDays = readWhens(r.day_starts ?? "", where, "day_starts", problems);
     let day2Groups = Number.isFinite(flights) ? readDay2Groups(r.day2_groups ?? "", flights, where, problems) : undefined;
@@ -304,6 +325,8 @@ export function readLibrary(eventsCsv: string, structuresCsv: string, headsUpCsv
       ...(bounty ? { bounty } : {}),
       ...(flightStarts ? { flightStarts } : {}),
       ...(flightLevelMinutes ? { flightLevelMinutes } : {}),
+      ...(thinkScale !== 1 ? { thinkScale } : {}),
+      ...(flightEntries && flightEntries.length === flights && flightEntries.every((n) => n > 0) ? { flightEntries } : {}),
       ...(laterDays ? { dayStarts: laterDays } : {}),
       ...(rounds ? { rounds } : {}),
       ...(day2Groups ? { day2Groups } : {}),
@@ -335,6 +358,29 @@ export function reEntryShare(allowed: number, closeMs: number): number {
 /** Of the unique players, the share seated when the cards go in the air; the rest register late. */
 export const START_SHARE = 0.55;
 
+/**
+ * Registration open into Day 2 in an event with Day 1 flights: Day 2 arrivals
+ * come at this rate (per hour) against Day 1's. With flights to pick from, most
+ * players start on one; a Day 2 entry is the exception. (One-day-1 events, high
+ * rollers above all, take many Day 2 entries and keep the even rate.) The 2026 Main Event took 1,131 of its 9,208 entries on Day 2
+ * (12%); arriving evenly over the whole window would put about 21% there.
+ */
+export const NEXT_DAY_RATE = 0.43;
+
+/** Late registration that runs past Day 1's last level: when Day 2 starts, and its slower arrival rate. */
+function nextDay(e: EventDef, closeMs: number): { nextDayFromMs?: number; nextDayRate?: number } {
+  const day1 = e.days?.[0]?.levels;
+  if (!day1 || e.flights < 2) return {};
+  const end = levelStartMs({ levels: e.levels }, day1);
+  return end < closeMs ? { nextDayFromMs: end, nextDayRate: NEXT_DAY_RATE } : {};
+}
+
+/** Each flight's share of the field, from its real entries. */
+export const flightShares = (entries: readonly number[]) => {
+  const sum = entries.reduce((a, b) => a + b, 0);
+  return entries.map((n) => n / sum);
+};
+
 /** Each flight's start, ms after flight A's (from the sheet's dates and times; the same every season). */
 export function flightOffsets(starts: readonly { date: string; time: string }[]): number[] {
   const at = starts.map((x) => (sheetDate(x.date) ?? 0) + timeOfDay(x.time));
@@ -354,6 +400,7 @@ export function eventOptions(e: EventDef): Omit<TournamentOptions, "seed" | "nam
   const poolSize = 50_000;
   return {
     playerCount: start,
+    ...(e.flightEntries ? { flightStarters: flightShares(e.flightEntries).map((share) => Math.max(2, Math.round(unique * share * START_SHARE))) } : {}),
     seatsPerTable: e.tableMax,
     startingStack: e.startingStack,
     levels: e.levels,
@@ -367,7 +414,7 @@ export function eventOptions(e: EventDef): Omit<TournamentOptions, "seed" | "nam
     paidShare: e.placesPaid / e.expectedEntries,
     lateRegistration:
       closeMs > 0
-        ? { closeMs, rushFromMs: Math.max(0, closeMs - 60 * 60_000), poolSize, joinChance: late / poolSize, rushShare: 0.3 }
+        ? { closeMs, rushFromMs: Math.max(0, closeMs - 60 * 60_000), poolSize, joinChance: late / poolSize, rushShare: 0.3, ...nextDay(e, closeMs) }
         : undefined,
     days: e.days,
     flights: e.flights,
@@ -377,6 +424,7 @@ export function eventOptions(e: EventDef): Omit<TournamentOptions, "seed" | "nam
     fieldToughness: toughnessForBuyIn(e.buyIn),
     ...(e.bounty ? { bounty: e.bounty } : {}),
     ...(GAME_RULES[e.game] ?? {}),
+    ...(e.thinkScale ? { thinkScale: e.thinkScale } : {}),
     ...(e.flightLevelMinutes?.some((m) => m) ? { flightLevelMs: e.flightLevelMinutes.map((m) => (m ? m * 60_000 : null)) } : {}),
     ...(e.flightStarts ? { flightOffsetMs: flightOffsets(e.flightStarts) } : {}),
     ...(e.day2Groups ? { day2Groups: day2GroupOf(e.day2Groups, e.flights), day2OffsetMs: flightOffsets(e.day2Groups) } : {}),

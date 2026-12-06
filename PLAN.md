@@ -634,7 +634,45 @@ The series becomes a live world: every event runs on one series clock whether yo
   | #87 $1K Mystery Bounty PLO | | | | | 41 / 41-42 |
 
   Calibrated events after all this: #2 35-36% (real 34), Day 2 20 (24); #26 17-18% (16.5), Day 2 12-13 (12); #65 16% (15.7); #13 7-8% (7.3); #32 29-31% (30).
-- Still off: deep, long-level days lose players too fast after Day 1. The Main's Day 2 and 3 keep about two thirds of the real share; the 60-minute multi-flight events (#18, #46, #50, #61) end Day 2 with about half to two thirds of the real players. Bot style changes (life premium, deep targets, big-pot caution) barely move it, so the next suspect is pace or the flights' Day 2s (real ones play apart, ours merge). #9 and #42 ($10K hi-lo) keep 6-12 points too many on Day 1. Bounty notices and the review's bounty section still unseen in the browser.
+- Then fixed the same day (the seven that still needed work; McCade: real 2026 may have run on the high end, so our average needn't match one sample exactly):
+  - Diagnosis: a hand-by-hand dump of the Main's Day 2 busts. 41% are short stacks shoving, and most deep busts are one pair or two pair going in on the turn or river. A range read that makes big bets look stronger (more chips in, a bigger hand) barely moved anything. Pace did.
+  - Event pace (`think_scale` in `events.csv`, `TournamentOptions.thinkScale`): multiplies every bot's think time in that event (sim, off-screen tables and the table you play at). 1.35 (about 20 hands an hour at a full table instead of 25) for the Main (no shot clock; Jason Mercier on a slow Main table: under 20 hands an hour), #18 Monster Stack, #50 Millionaire Maker, #46 Seniors and #61 Super Seniors. 0.7 for #9 and 0.8 for #42: the $10K hi-lo fields are pros, and those games were dealing only about 20 hands an hour, against the 24 to 26 the pace model aims for.
+  - Day 2 late entries (`nextDayFromMs` / `nextDayRate` on late registration; `NEXT_DAY_RATE` 0.43 in `library.ts`): in a flighted event whose registration runs into Day 2, Day 2 arrivals come at 0.43 times the Day 1 rate. Arriving evenly put 21-23% of the Main's entries on Day 2; the real figure was 12% (1,131 of 9,208). Affects #18, #82 and #89; one-Day-1 events, high rollers above all, keep the even rate.
+  - Results, real vs sim:
+
+    | Event | Real | Sim |
+    |---|---|---|
+    | #82 Main Day 1 | 76% | 74-76% (was 67-69%) |
+    | #82 Day 3 start | 36% | 26-27% (was 22-24%) |
+    | #82 Day 3 end | 15% | 9% (was 7-8%) |
+    | #61 Day 1 | 25% | 26-28% (was 18-19%) |
+    | #61 Day 2 end | 103 | 88-108 (was about 53) |
+    | #50 Day 1 | 26% | 27-31% (was 21-23%) |
+    | #50 Day 3 field | 3.6% | 2-3% |
+    | #18 Day 3 field | 5.5% | 4-6% (was about 3%) |
+    | #46 Day 3 field | about 3.3% | 2-3% (was 1-2%) |
+    | #9 Day 1, 12 runs | 48% | 52.5% (was 58-61%) |
+    | #42 Day 1, 12 runs | 36% | 41% (was 42-43%) |
+
+  - Controls unchanged: #2 35-36%, #26 17-20%, #89 28-33%.
+  - Still off: the Main's Day 2 and 3 keep about three quarters of the real share. Pace past 1.35 barely moves Day 2. #9 and #42 still run a few points high; going faster would mean an implausible 27-28 hands an hour. Bounty notices and the review's bounty section are still unseen in the browser.
+
+**Flights sized like the real ones (December 5, 2026)**: `events.csv` has `flight_entries`, each flight's real 2026 entries from PokerNews ("772;1038;1573;4694" for the Main). They're used as shares: a flight's starters (`TournamentOptions.flightStarters`) and its late entries follow its share. Before this, every flight was the same size, so the Main's Day 2ABC held three quarters of the field instead of about 42%, with 2D the bigger day.
+  - Filled for all 21 flighted events (#7, the heads-up bracket, is left out): #1, 11, 18, 19, 22, 34, 35, 46, 47, 50, 57, 63, 72, 81, 82, 86, 87, 88, 89, 93, 95.
+  - #1's 1E and 1F are reported only combined (10,262), so they're split 63/37 like #63's.
+  - Where a flight's count includes Day 2 entries is unclear (#18, #89, #11, #19), the shares come from the Day 1 counts.
+  - The engine uses the sizes only when there is one for each flight; a copy of the options that changes `flights` plays even flights.
+  - A wrong count is listed as a problem.
+  - Re-simmed: Day 1 and Day 2 shares stay where they were: Main 76-77% and 25-26%, #1 3-4%, #63 6%, #72 8-9%, #86 7-8%, #89 31-32%, #95 14%, #34 Day 3 field 1-2% (real 1.9%).
+  - Seen in passing, and the same before this change:
+    - The $10K-$25K high rollers #11, #19 and #47 keep 40-66% of entries so far at the end of Day 1, against about 32-50% real.
+    - A scaled sim of #87 ends Day 1 at once, because its day ends at 715 players left, a count that `--scale` doesn't shrink.
+
+**Readiness of the 100 events (December 5, 2026)**: ready to roll: the 75 playable events, the seven above included (the Main's Day 2 and 3 still run fast). Not started (25):
+  - 17 mixed: #14, 20, 27, 28, 37, 45, 52, 54, 60, 64, 71, 74, 77, 80, 91, 92, 97. This counts Mixed Triple Draw and Pick Your PLO.
+  - 5 draw: #8, 12, 17, 58, 67.
+  - 2 odd formats: #66 and #83.
+  - 1 missing blind sheet: #49 (McCade is finding it).
 
 **Next steps**
 1. McCade plays a full event (#10, $600 Deepstack, about 4,500 entries) and sends notes: pacing, bot play, the bubble and final table, the schedule's results for skipped events.
