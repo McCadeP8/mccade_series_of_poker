@@ -22,6 +22,18 @@
         "--strictPort"
       ],
       "port": 5174
+    },
+    {
+      "name": "poker-pages-preview",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "vite",
+        "preview",
+        "--port",
+        "4173",
+        "--strictPort"
+      ],
+      "port": 4173
     }
   ]
 }

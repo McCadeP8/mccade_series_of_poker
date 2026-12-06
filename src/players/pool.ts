@@ -76,7 +76,7 @@ function decodeRows(stored: StoredPool): Player[] {
 }
 
 /** Load the saved pool in the browser. */
-export async function loadPlayerPool(url = "/players.json"): Promise<Player[]> {
+export async function loadPlayerPool(url = `${import.meta.env?.BASE_URL ?? "/"}players.json`): Promise<Player[]> {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Could not load the player pool: ${response.status}`);
   return decodePool((await response.json()) as StoredPool);
