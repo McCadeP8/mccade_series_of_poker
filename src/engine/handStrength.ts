@@ -225,11 +225,12 @@ export function estimateEquity(
   trials: number,
   rng: Rng,
   hiLo = false,
+  dead: readonly Card[] = [],
 ): number {
   if (opponents < 1 || trials < 1) return 1;
   // Omaha: each hand takes 60 (five cards: 100) rankings, so fewer, rougher trials.
   if (hole.length > 2) trials = omahaTrials(trials, hole.length);
-  const seen = new Set([...hole, ...board].map(cardKey));
+  const seen = new Set([...hole, ...board, ...dead].map(cardKey));
   const unseen = createDeck().filter((c) => !seen.has(cardKey(c)));
   const k = hole.length; // two hole cards in Hold'em, four or five in Omaha
   const need = 5 - board.length + opponents * k;
@@ -271,11 +272,12 @@ export function estimateEquityVsRanges(
   trials: number,
   rng: Rng,
   hiLo = false,
+  dead: readonly Card[] = [],
 ): number {
   if (accepts.length === 0 || trials < 1) return 1;
   const k = hole.length;
   if (k > 2) trials = omahaTrials(trials, k);
-  const seen = new Set([...hole, ...board].map(cardKey));
+  const seen = new Set([...hole, ...board, ...dead].map(cardKey));
   const unseen = createDeck().filter((c) => !seen.has(cardKey(c)));
   let total = 0;
   const used = new Uint8Array(unseen.length);

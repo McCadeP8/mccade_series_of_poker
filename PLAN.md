@@ -692,10 +692,27 @@ The series becomes a live world: every event runs on one series clock whether yo
   - Sim on 15 levels: 20-23 (about 22) on eight seeds. Pace 0.85 gives 17-22, 0.7 gives 15-17. Now pace 0.8 (McCade's call): 16-20, about 18.
   - Real Day 2 chip leader: Faraz Jaka, 4,470,000.
 
-**Readiness of the 100 events (December 6, 2026)**: ready to roll: 76 playable events, #49 included (the Main's Day 2 and 3 still run fast). Not started (24):
+**#66 $1,000 Tag Team (December 6, 2026)**: two players to an entry, one stack, one seat (`src/game/tagTeam.ts`, fields from `src/players/teams.ts`).
+  - Real: 1,375 teams; 20,000 stack (2,000 here); 60-minute levels; late registration 8 levels; days (11, 11, Winner). Day 1 bagged 269 (19.6%); Day 2 ended with 27 teams after level 22. A player may tag in any time they aren't in a hand; each teammate must play a round of blinds before registration closes; buy-in and prize split evenly.
+  - Teams: the field draws twice its entries, then pairs them the way real teams form: same country (45%), the strongest partner they can get (17%), someone like them (20%), a friend at random (18%). About 63% of teams share a country.
+  - How bot teams switch (`teamPlan`, from the skill and shove-point gap): shifts (1 to 2.5 hours each), an ace who plays most of it (3 to 5 hours, the partner 30 to 60 minutes), a short-stack specialist (goes in under 14 to 22 big blinds, out once deep again), or a swap every orbit or two (25 to 50 minutes). Some wait for the blinds to pass first. A team with a clear star brings them in as closer on the bubble and at the final table. Everyone stays in until they have played their round of blinds, and the other goes in for theirs from 90 minutes before the close; no swaps in the last 10 minutes of a day.
+  - Leaderboard: teams by last name, the one playing first, each with their flag ("Pearson / Black"). Click the plate of the teammate behind to open their own card.
+  - You: pick your partner before you sit (`PartnerPicker`: your country, strong players, anyone, a name search, or Pick for me). You never get tagged out on your own; tag your partner in from the tag bar under the table (it takes effect at the next hand), and they play an hour to 90 minutes and then hand the seat back at the next big blind. While they play, the hands at your seat are theirs (your stats count only your own hands). Each seat shows two plates, the one in front playing, the partner's peeking out behind.
+  - Pace 1.55 (tags and table talk slow every hand): Day 1 18 to 23%, about 20% (real 19.6%); Day 2 ends at 6 to 15 of about 690 at half scale, about 1.6% (real 2.0%). 1.3 gave 15 to 17%, 1.8 gave 23 to 26%.
+  - `npx tsx src/cli/tagCheck.ts [seed] [scale]` plays Day 1 and reports tags by reason, team countries and who still owed blinds.
+
+**#83 $1,500 Double Board Bomb Pot PLO, 8-handed (December 6, 2026)**: every hand is a bomb pot: everyone antes, no blinds, no betting before the flop; after the flop the smallest bet is the ante and the most the pot. Two boards, each pot split in half (the odd chip to board 1); one hand can scoop both.
+  - Engine: `HandSetup.bombPot` (betting starts on the flop, left of the button), `HandConfig.boards: 2` (`Hand.board2`, dealt card for card with the first), `resolveHand(..., board2)` (`winners2`, `ranks2`). Bots weigh each board as half the pot (equity is the two boards' average, each with the other's cards dead); hand logs carry `board2`.
+  - Structure (McCade's ante sheet; the PDF prints none): 2,500 stack (25,000 real); 35 levels of antes, 100 to start (10 here) up to 500,000 (50,000), the same steps as the standard ladder; 40-minute levels on Day 1 (15 levels), 60 after; Day 2 plays to five, Day 3 to a winner. Late registration 9 levels.
+  - Simplified: Day 1 is "15 levels or down to 15% of the field, whichever is later"; we play 15 levels. The real Day 1 bagged 13.6%, so 15 levels was the later of the two.
+  - Table: the second board sits under the first, a little smaller; the level line reads "Bomb pot · Ante X each · Two boards"; no blind buttons.
+  - Bots in bomb pots size pots and stack depth against 2.5 antes (`BOMB_POT_UNIT`), so the 25,000 stack starts about 100 deep. Before, they measured in bare antes (and read every stack as infinitely deep, from a zero small blind): every pot looked like a deep-stack monster, and 8 of 334 Day 1 busts came in the first third of the day. Now about 35.
+  - Sim, quarter scale (pace 1.0, as Omaha events play): Day 1 13 to 16%, about 15% (real 13.6%); Day 2 stops at 5, as the sheet says; about 14.5 hands an hour at a full table (16.5 decisions a hand, all after the flop).
+  - Still off: entries run about 14% short (361 against 418 at quarter scale; 700 against 837 at half), all from re-entries (about 105 against about 160 expected). A unit of 4 antes added only 6 entries, so it's the re-entry model, not the bomb-pot play.
+
+**Readiness of the 100 events (December 6, 2026)**: ready to roll: 78 playable events, #49, #66 and #83 included (the Main's Day 2 and 3 still run fast). Not started (22):
   - 6 draw: #8, 12, 17, 58, 67, and #77 Mixed Triple Draw (every game in it is a draw game).
   - 16 mixed: #14, 20, 27, 28, 37, 45, 52, 54, 60, 64, 71, 74, 80, 91, 92, 97. Eight need only game switching: #14, 28, 37, 45, 54, 64, 91 (also each player's choice), 97.
-  - 2 odd formats: #66 Tag Team and #83 Double Board Bomb Pot.
 
 **Next steps**
 1. McCade plays a full event (#10, $600 Deepstack, about 4,500 entries) and sends notes: pacing, bot play, the bubble and final table, the schedule's results for skipped events.

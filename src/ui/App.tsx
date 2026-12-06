@@ -18,7 +18,10 @@ import headsUpCsv from "../../data/events/heads_up.csv?raw";
 import { gridHoleCards, sortHoleCards } from "./sortCards";
 import { bestHighFive, describeLow } from "../engine/games";
 import { isStud, isUpCard } from "../engine/stud";
-import { eventOptions as libraryEventOptions, parseCsv, PLAYABLE_GAMES, readLibrary } from "../events/library";
+import { eventOptions as libraryEventOptions, isTagTeam, parseCsv, PLAYABLE_GAMES, readLibrary } from "../events/library";
+import { drawTeams, memberOf } from "../players/teams";
+import { PartnerPicker } from "./PartnerPicker";
+import { playedBlinds, TAG_REASON_TEXT } from "../game/tagTeam";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { botView } from "../bots/botInput";
 import { chooseSkilledAction } from "../bots/skilledBot";
@@ -103,6 +106,8 @@ import { flightClock, flightLateReg, flightLevels, dayEndsPlan,
   roundName,
   matchAt,
   matchLabel,
+  seatedPerson,
+  requestTag,
 } from "../game/tournament";
 import { trackFromLog } from "../bots/skillStats";
 import { rushed, type FieldInit, type Progress } from "../game/offscreen";
@@ -119,6 +124,11 @@ let HERO_PROFILE = { name: fullName(DEFAULT_PROFILE), country: DEFAULT_PROFILE.c
 
 /** Your colours, for your player card. */
 let HERO_COLORS = { main: DEFAULT_PROFILE.primary, accent: DEFAULT_PROFILE.secondary };
+
+/** Tag Team: the partner you chose (person `entries`, see `drawTeams`); null until you pick one. */
+let HERO_PARTNER: Player | null = null;
+/** Tag Team: your share of the buy-in and of any prize (split evenly with your partner). */
+const heroShare = (e: Pick<EventDef, "game"> | null) => (e && isTagTeam(e) ? 0.5 : 1);
 
 /**
  * Display options, remembered between visits:
@@ -248,8 +258,41 @@ function handLogLines(session: Session, withResult = true): LogLine[] {
   const result = withResult ? session.result : null;
   if (result) {
     // The board as it ran out, when the hand got that far.
-    if (hand.board.length > 0) lines.push({ key: `${n}b`, text: `Board: ${hand.board.map(cardText).join(" ")}` });
+    if (hand.board2) {
+      lines.push({ key: `${n}b`, text: `Board 1: ${hand.board.map(cardText).join(" ")}` });
+      lines.push({ key: `${n}b2`, text: `Board 2: ${hand.board2.map(cardText).join(" ")}` });
+    } else if (hand.board.length > 0) lines.push({ key: `${n}b`, text: `Board: ${hand.board.map(cardText).join(" ")}` });
     lines.push({ key: `${n}r`, text: "Result", kind: "street" });
+    // Two boards: each board's hands, then each pot's halves.
+    if (hand.board2 && result.ranks2) {
+      if (hand.betting.status === "showdown") {
+        ([hand.board, hand.board2] as const).forEach((board, b) => {
+          const ranks = b === 0 ? result.ranks : result.ranks2!;
+          const winning = new Set(result.pots.flatMap((pot) => (b === 0 ? pot.winners : (pot.winners2 ?? []))));
+          hand.betting.players
+            .map((p, seat) => ({ seat, rank: ranks[seat] }))
+            .filter((x) => !hand.betting.players[x.seat]!.folded && x.rank)
+            .sort((x, y) => Number(winning.has(y.seat)) - Number(winning.has(x.seat)) || y.rank!.score - x.rank!.score)
+            .forEach(({ seat, rank }) => {
+              const five = bestHighFive(hand.config.game ?? "holdem", hand.holeCards[seat]!, board).map(cardText).join(" ");
+              const text = `Board ${b + 1}: ${who(seat)} ${winning.has(seat) ? "won with" : "showed"} ${five} (${describeHand(rank!)})`;
+              lines.push({ key: `${n}sd${b}-${seat}`, text, kind: winning.has(seat) ? "win" : undefined });
+            });
+        });
+      }
+      result.pots.forEach((pot, index) => {
+        const label = index === 0 ? "Main pot" : `Side pot ${index}`;
+        const second = Math.floor(pot.amount / 2);
+        const w1 = pot.winners.map(nameOf).join(" and ");
+        const w2 = (pot.winners2 ?? pot.winners).map(nameOf).join(" and ");
+        const text = w1 === w2 ? `${label} ${chips(pot.amount)}: ${w1} ${pot.winners.length > 1 ? "split both boards" : "scooped both boards"}` : `${label} ${chips(pot.amount)}: board 1 ${chips(pot.amount - second)} to ${w1}, board 2 ${chips(second)} to ${w2}`;
+        lines.push({ key: `${n}p${index}`, text });
+      });
+      result.refunds.forEach((amount, seat) => {
+        if (amount > 0) lines.push({ key: `${n}u${seat}`, text: `${chips(amount)} uncalled returned to ${nameOf(seat)}` });
+      });
+      return lines;
+    }
     // At a showdown, lay the hands out: each player's best five cards, winners first.
     if (hand.betting.status === "showdown" && (hand.board.length === 5 || isStud(hand.config.game))) {
       const razz = hand.config.game === "razz";
@@ -373,9 +416,9 @@ function payForEntry(): string | null {
   if (!CAREER_ID || !LIBRARY_EVENT) return null;
   const profile = profileById(CAREER_ID);
   if (!profile) return null;
-  const why = cantAfford(careerOf(profile), LIBRARY_EVENT.buyIn);
+  const why = cantAfford(careerOf(profile), LIBRARY_EVENT.buyIn * heroShare(LIBRARY_EVENT));
   if (why) return why;
-  const event = careerEvent(LIBRARY_EVENT, profile);
+  const event = { ...careerEvent(LIBRARY_EVENT, profile), buyIn: LIBRARY_EVENT.buyIn * heroShare(LIBRARY_EVENT) };
   HERO_PLAYER = updateCareer(CAREER_ID, (c) => payEntry(c, event)) ?? HERO_PLAYER;
   return null;
 }
@@ -384,6 +427,7 @@ function chooseHero(profile: Profile, event: EventDef | null, entryMs = 0): void
   CAREER_ID = !SKIP_MENU && profileById(profile.id) && profile.id !== DEFAULT_PROFILE.id ? profile.id : null;
   HERO_ENTRY_MS = entryMs;
   HERO_PLAYER = profile;
+  HERO_PARTNER = null;
   HERO_PROFILE = { name: fullName(profile), country: profile.country };
   HERO_COLORS = { main: profile.primary, accent: profile.secondary };
   if (event) LIBRARY_EVENT = event;
@@ -507,6 +551,9 @@ let QUALITY: Quality = (() => {
 /** Opponents for a game: drawn from the saved pool, weighted by the field's toughness; the same ones for the same seed. */
 function pickOpponents(pool: readonly Player[], seed: number, count: number): Player[] {
   const event = eventOptions(seed);
+  // Tag Team: every entry is two players, paired the way real teams form; yours is the partner you chose.
+  if (event.tagTeam && HERO_PARTNER)
+    return drawTeams(pool, count + 1, seed, fieldToughness(event.fieldToughness ?? 0, QUALITY), event.buyInDollars ?? 1500, event.game ?? "holdem", { country: HERO_PROFILE.country, partner: HERO_PARTNER });
   // Players also weigh whether they can afford the buy-in, so pricier events draw players for whom it's spending money.
   return drawField(pool, count, seed, fieldToughness(event.fieldToughness ?? 0, QUALITY), event.buyInDollars ?? 1500, event.game ?? "holdem");
 }
@@ -524,7 +571,8 @@ function startTournament(seed: number, opponents: readonly Player[]): Tournament
   const options = eventOptions(seed);
   // Bots re-enter by their Rebuy skill (you choose on screen).
   const reEntry = options.reEntry ? { ...options.reEntry, skills: [null, ...opponents.map((p) => p.skills)] } : undefined;
-  return newTournament({ ...options, reEntry, names: [HERO_PROFILE.name, ...opponents.map(nameOf)] });
+  const tagTeam = options.tagTeam ? { tagTeam: { offset: totalEntries(options), members: [null, ...opponents.map(memberOf)] } } : {};
+  return newTournament({ ...options, reEntry, ...tagTeam, names: [HERO_PROFILE.name, ...opponents.map(nameOf)] });
 }
 
 /** A seed from the page address (?seed=123) replays the same game. */
@@ -862,7 +910,11 @@ function Lobby({
   const [start, setStart] = useState<GameStart | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [waitFor] = useState(() => HERO_ENTRY_MS);
+  /** Tag Team, a new event off the menu: you pick your partner before the field is drawn. */
+  const needsPartner = !worldStart && !resume && !!LIBRARY_EVENT && isTagTeam(LIBRARY_EVENT);
+  const [partner, setPartner] = useState<Player | null>(HERO_PARTNER);
   useEffect(() => {
+    if (needsPartner && !partner) return;
     let cancelled = false;
     // The live series: the world's tournament (you registered), its field, and your part so far.
     if (worldStart) {
@@ -918,8 +970,23 @@ function Lobby({
     return () => {
       cancelled = true;
     };
-  }, [pool]);
+  }, [pool, partner]);
   if (start) return <Game pool={pool} start={start} onQuit={onQuit} onRestart={onRestart} onLeave={onLeave} />;
+  if (needsPartner && !partner)
+    return (
+      <PartnerPicker
+        candidates={pool}
+        country={HERO_PROFILE.country}
+        seed={HERO_PLAYER.id.length * 7919 + (LIBRARY_EVENT?.number ?? 0)}
+        seeSkill={readOption("seeSkill")}
+        eventName={LIBRARY_EVENT!.name}
+        onPick={(p) => {
+          HERO_PARTNER = p;
+          setPartner(p);
+        }}
+        onCancel={onQuit}
+      />
+    );
   return (
     <div className="loading late-wait">
       <div className="player-card moment playing-out" role="status" aria-label="Registering late">
@@ -930,6 +997,53 @@ function Lobby({
         <WaitBar progress={progress} target={waitFor} />
         <button className="btn btn-call" onClick={onQuit}>Back to the menu</button>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Tag Team: who of your team is in the seat, whether each of you has played a
+ * round of blinds (owed before registration closes), and the button to tag.
+ */
+function TagBar({
+  team,
+  seat,
+  heroSeated,
+  registrationOpen,
+  lastTag,
+  clockMs,
+  onTag,
+}: {
+  team: NonNullable<Session["players"][number]["team"]>;
+  seat: NonNullable<Tournament["players"][number]["team"]>;
+  heroSeated: boolean;
+  registrationOpen: boolean;
+  lastTag: string | null;
+  clockMs: number;
+  onTag: () => void;
+}) {
+  const partner = heroSeated ? team.behind : team.playing;
+  const first = partner.split(" ")[0] ?? partner;
+  const youM = heroSeated ? seat.playing : seat.playing === 0 ? 1 : 0;
+  const partnerM = youM === 0 ? 1 : 0;
+  const stint = Math.max(0, clockMs - seat.sinceMs);
+  const mins = Math.floor(stint / 60_000);
+  const stintText = mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`;
+  const tick = (ok: boolean) => (ok ? "played ✓" : "still to play");
+  return (
+    <div className="tag-bar" role="group" aria-label="Your tag team">
+      <div className="tag-bar-who">
+        <b>{heroSeated ? "You're in the seat" : `${partner} is playing`}</b> · {stintText}
+        {registrationOpen && (
+          <span className="tag-bar-blinds" title="Each teammate must play a round of blinds before registration closes">
+            {" "}· Round of blinds: you {tick(playedBlinds(seat, youM as 0 | 1))}, {first} {tick(playedBlinds(seat, partnerM as 0 | 1))}
+          </span>
+        )}
+        {lastTag && <div className="tag-bar-last">{lastTag}</div>}
+      </div>
+      <button className={`btn ${seat.request ? "btn-check" : "btn-raise"}`} onClick={onTag} title="Takes effect at your next hand">
+        {seat.request ? "Tagging at the next hand · undo" : heroSeated ? `Tag ${first} in` : "Tag back in"}
+      </button>
     </div>
   );
 }
@@ -1027,11 +1141,15 @@ function Game({
   const HERO = latestEntry(tour, HERO_PERSON);
   /** The person playing an entry: re-entries share their first entry's profile and stats. */
   const personOf = (id: number, t: Tournament = tour) => t.players[id]?.person ?? id;
-  /** An entry's profile (name, flag, skills), or null for you. */
+  /** An entry's profile (name, flag, skills), or null for you. Tag Team: whoever of the team is in the seat. */
   const profileOf = (id: number) => {
-    const person = personOf(id);
+    const person = seatedPerson(tour, id);
     return person === HERO_PERSON ? null : opponents[person - 1]!;
   };
+  /** A person's profile, or null for you. */
+  const profileOfPerson = (person: number) => (person === HERO_PERSON ? null : (opponents[person - 1] ?? null));
+  /** The person in an entry's seat (Tag Team: either of the team; otherwise the entry's own person). */
+  const seatedOf = (id: number) => seatedPerson(tour, id);
   const isYou = (id: number) => personOf(id) === HERO_PERSON;
   // Re-entries and late entrants start with a full time bank.
   while (banksRef.current.length < tour.players.length) banksRef.current.push(startingBank());
@@ -1125,6 +1243,14 @@ function Game({
   };
   /** The table seat whose card is open. */
   const [inspected, setInspected] = useState<number | null>(null);
+  /** Tag Team: the teammate whose card is open, when it isn't the one in the seat (the partner behind). */
+  const [inspectedWho, setInspectedWho] = useState<number | null>(null);
+  const inspect = (id: number, who: number | null = null) => {
+    setInspected(id);
+    setInspectedWho(who);
+  };
+  /** Whose card is open: the person in the inspected seat, or the teammate behind them. */
+  const shownPerson = inspected === null ? null : (inspectedWho ?? seatedOf(inspected));
   /** Opened from the final standings: skills and the whole tournament, whatever the options. */
   const [inspectFull, setInspectFull] = useState(false);
 
@@ -1175,9 +1301,9 @@ function Game({
     if (session.hand && tracked.current.started !== session.handNumber) {
       tracked.current.started = session.handNumber;
       // Stats by person, so a re-entry carries on the same numbers.
-      tracker.current.startHand(session.seats.map((id) => personOf(id)));
+      tracker.current.startHand(session.seats.map((id) => seatedOf(id)));
       entryTracker.current.startHand(session.seats);
-      fullTracker.current.startHand(session.seats.map((id) => personOf(id)));
+      fullTracker.current.startHand(session.seats.map((id) => seatedOf(id)));
       liveCounted.current.add(session.handNumber);
       for (const id of session.seats) met.current.add(id);
     }
@@ -1186,7 +1312,8 @@ function Game({
       // Each hand once (a hand can come round again after a sit-out or a reload).
       if (!pastLog.current.some((b) => b.hand === session.handNumber)) pastLog.current = [...pastLog.current, { hand: session.handNumber, lines: handLogLines(session) }];
       // Your starting hand and how it went, for the 169-hand grid.
-      const heroSeat = session.seats.findIndex((id) => personOf(id) === HERO_PERSON);
+      // Tag Team: only hands you played yourself (not your partner's).
+      const heroSeat = session.seats.findIndex((id) => personOf(id) === HERO_PERSON && seatedOf(id) === HERO_PERSON);
       if (heroSeat >= 0) {
         const id = session.seats[heroSeat]!;
         const start = session.startStacks[id]!;
@@ -1233,7 +1360,7 @@ function Game({
     const seat = legalActions(current.hand!.betting)?.seat;
     if (seat !== undefined) {
       tracker.current.action(current.hand!, seat, action);
-      if (isYou(current.seats[seat]!)) entryTracker.current.action(current.hand!, seat, action);
+      if (isYou(current.seats[seat]!) && seatedOf(current.seats[seat]!) === HERO_PERSON) entryTracker.current.action(current.hand!, seat, action);
       fullTracker.current.action(current.hand!, seat, action);
       const tableSeat = current.seats[seat]!;
       // Bots are charged their sampled think time; you, the real time you took.
@@ -1256,8 +1383,10 @@ function Game({
   const { result, options } = session;
   const toAct = tableSeatToAct(session);
   const heroHandSeat = session.seats.indexOf(HERO);
+  /** Tag Team: you're in the seat (not your partner). Always true otherwise. */
+  const heroSeated = seatedOf(HERO) === HERO_PERSON;
   // Your turn only if the live tournament agrees (the screen never shows an out-of-date hand as yours to act in).
-  const heroToAct = toAct === HERO && session === freshView && playerToAct(tour, tableId) === HERO;
+  const heroToAct = toAct === HERO && heroSeated && session === freshView && playerToAct(tour, tableId) === HERO;
   const legal = useMemo(() => legalActions(betting), [betting]);
   const sessionOver = isSessionOver(session);
   const heroOut = session.players[HERO]!.stack === 0 && result !== null;
@@ -1317,6 +1446,8 @@ function Game({
   }, [runoutFrom, session.handNumber]);
   const runningOut = runoutFrom !== null && !(runout.hand === session.handNumber && runout.done);
   const boardShown = runningOut ? hand.board.slice(0, runout.hand === session.handNumber ? runout.shown : runoutFrom!) : hand.board;
+  /** Double Board Bomb Pot: the second board, run out alongside the first. */
+  const boardShown2 = hand.board2 ? hand.board2.slice(0, boardShown.length) : null;
   /** The result, once it can be shown (after any runout). */
   const shownResult = runningOut ? null : result;
 
@@ -1456,7 +1587,7 @@ function Game({
   useEffect(() => {
     if (!recorded || inWorld) return;
     if (CAREER_ID && LIBRARY_EVENT) {
-      const prize = prizeFor(session, yourPlace!);
+      const prize = prizeFor(session, yourPlace!) * heroShare(LIBRARY_EVENT);
       const tableMax = tour.options.seatsPerTable;
       const stats = tracker.current.of(HERO_PERSON);
       const grid = handGrid.current;
@@ -1468,9 +1599,9 @@ function Game({
         const rows = hands.filter((r) => r.entry === p.entry);
         return {
           place,
-          prize: place === null ? 0 : prizeFor(session, place),
-          // Older saves have no per-entry stats: a single entry takes the event's.
-          stats: entryTracker.current.stats.has(p.id) ? entryTracker.current.of(p.id) : mine.length === 1 ? stats : undefined,
+          prize: place === null ? 0 : prizeFor(session, place) * heroShare(LIBRARY_EVENT),
+          // Older saves have no per-entry stats: a single entry takes the event's. Tag Team: your own hands only.
+          stats: tour.options.tagTeam ? stats : entryTracker.current.stats.has(p.id) ? entryTracker.current.of(p.id) : mine.length === 1 ? stats : undefined,
           grid: rows.length ? gridOf(rows) : mine.length === 1 ? grid : undefined,
           hands: rows,
           // The offers go with the event's last entry.
@@ -1550,7 +1681,7 @@ function Game({
 
   // Bots decide at once, then take as long as a real player would to act.
   useEffect(() => {
-    if (toAct === null || toAct === HERO || paused) return;
+    if (toAct === null || (toAct === HERO && heroSeated) || paused) return;
     const options = legalActions(session.hand!.betting);
     if (!options) return;
     // Each opponent plays by their own skills, seeing only what a player at the table could see.
@@ -1790,7 +1921,7 @@ function Game({
   for (const record of betting.log) {
     if (record.street === betting.street || record.type === "fold") lastAction.set(record.seat, record);
   }
-  const winners = new Set(shownResult?.pots.flatMap((pot) => [...pot.winners, ...(pot.lowWinners ?? [])].map((seat) => session.seats[seat]!)));
+  const winners = new Set(shownResult?.pots.flatMap((pot) => [...pot.winners, ...(pot.lowWinners ?? []), ...(pot.winners2 ?? [])].map((seat) => session.seats[seat]!)));
   const showdown = shownResult !== null && betting.status === "showdown";
   // After a showdown: the five cards that won the main pot (each winner's, if it was split).
   const cardKey = (c: Card) => `${c.rank}${c.suit}`;
@@ -1804,9 +1935,20 @@ function Game({
         ]
       : [],
   );
-  const highlight = (card: Card | undefined, owner: "board" | number) => {
+  // Two boards: the second board's winning five, from the main pot's second half.
+  const winningCards2 = new Set<string>(
+    showdown && hand.board2?.length === 5
+      ? (shownResult!.pots[0]?.winners2 ?? []).flatMap((seat) => bestHighFive(hand.config.game ?? "holdem", hand.holeCards[seat]!, hand.board2!).map(cardKey))
+      : [],
+  );
+  const highlight = (card: Card | undefined, owner: "board" | "board2" | number) => {
+    if (owner === "board2") {
+      if (!card || winningCards2.size === 0) return "";
+      return winningCards2.has(cardKey(card)) ? " card-win" : " card-dim";
+    }
     if (!card || winningCards.size === 0) return "";
     if (winningCards.has(cardKey(card)) && (owner === "board" || winners.has(owner))) return " card-win";
+    if (owner !== "board" && winningCards2.has(cardKey(card)) && winners.has(owner)) return " card-win";
     return owner === "board" || winners.has(owner) ? " card-dim" : "";
   };
 
@@ -1966,14 +2108,16 @@ function Game({
         <div className="tournament-info">
           <span className="info-main">
             {dayLabel}Level {session.levelIndex + 1} ·{" "}
-            {isStud(options.game)
+            {options.bombPot
+              ? `Bomb pot · Ante ${plain(blinds.ante)} each · Two boards`
+              : isStud(options.game)
               ? `Ante ${plain(blinds.ante)} · Bring-in ${plain(blinds.smallBlind)} · Limits ${plain(blinds.bigBlind)}/${plain(blinds.bigBlind * 2)}`
               : `Blinds ${plain(blinds.smallBlind)}/${plain(blinds.bigBlind)} · ${options.limit ? `Limits ${plain(blinds.bigBlind)}/${plain(blinds.bigBlind * 2)}` : `Ante ${plain(blinds.ante)}`}`}
             {blindsJustRose && <span className="blinds-up">{isStud(options.game) ? "Limits up" : "Blinds up"}</span>}
           </span>
           <span>
             {upcoming
-              ? `Next: ${isStud(options.game) ? `limits ${plain(upcoming.bigBlind)}/${plain(upcoming.bigBlind * 2)}` : `${plain(upcoming.smallBlind)}/${plain(upcoming.bigBlind)}`} ${
+              ? `Next: ${options.bombPot ? `ante ${plain(upcoming.ante)}` : isStud(options.game) ? `limits ${plain(upcoming.bigBlind)}/${plain(upcoming.bigBlind * 2)}` : `${plain(upcoming.smallBlind)}/${plain(upcoming.bigBlind)}`} ${
                   levelLeft !== null
                     ? levelLeft > 0
                       ? `in ${formatBank(levelLeft)}`
@@ -2077,14 +2221,16 @@ function Game({
               {levelLeft === null ? "Final" : levelLeft > 0 ? formatBank(levelLeft) : "0:00"}
             </div>
             <div className="level-clock-blinds">
-              {isStud(options.game)
+              {options.bombPot
+                ? `ante ${plain(blinds.ante)} each`
+                : isStud(options.game)
                 ? `${plain(blinds.bigBlind)} / ${plain(blinds.bigBlind * 2)} · ante ${plain(blinds.ante)} · bring-in ${plain(blinds.smallBlind)}`
                 : `${plain(blinds.smallBlind)} / ${plain(blinds.bigBlind)} · ${options.limit ? `limits ${plain(blinds.bigBlind)} / ${plain(blinds.bigBlind * 2)}` : `ante ${plain(blinds.ante)}`}`}
             </div>
             {upcoming && (
               <div className="level-clock-next">
                 {levelLeft === 0 ? "Up next hand: " : "Next: "}
-                {isStud(options.game) ? `${plain(upcoming.bigBlind)} / ${plain(upcoming.bigBlind * 2)}` : `${plain(upcoming.smallBlind)} / ${plain(upcoming.bigBlind)}`}
+                {options.bombPot ? `ante ${plain(upcoming.ante)}` : isStud(options.game) ? `${plain(upcoming.bigBlind)} / ${plain(upcoming.bigBlind * 2)}` : `${plain(upcoming.smallBlind)} / ${plain(upcoming.bigBlind)}`}
               </div>
             )}
             {lateRegLeft !== null && (
@@ -2118,7 +2264,7 @@ function Game({
                   <span className="logo-name">McCade's</span>
                   <span className="logo-line">Series of Poker</span>
                 </div>
-                <div className="board">
+                <div className={`board${boardShown2 ? " board-double" : ""}`}>
                   {/* One burn card goes face down before each street. */}
                   <div className="burn-pile" aria-label={`${burns} burned`}>
                     {Array.from({ length: burns }, (_, k) => (
@@ -2141,6 +2287,24 @@ function Game({
                     );
                   })}
                 </div>
+                {boardShown2 && (
+                  // Double Board Bomb Pot: the second board, dealt card for card with the first; half of each pot rides on it.
+                  <div className="board board-double board-second" aria-label="Second board">
+                    {[0, 1, 2, 3, 4].map((index) => {
+                      const card = boardShown2[index];
+                      if (!card) return <span key={index} className="card card-empty" />;
+                      const delay = BURN_LEAD + (index < 3 && flopTogether ? index * BOARD_STEP : 0) + 120;
+                      return (
+                        <CardView
+                          key={`${session.handNumber}-c${index}`}
+                          card={card}
+                          className={"board-in" + highlight(card, "board2")}
+                          style={{ "--board-delay": `${delay}ms` } as CSSProperties}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
                 <div className="pot">
                   {!shownResult && <ChipStack amount={potInMiddle} />}
                 </div>
@@ -2228,6 +2392,9 @@ function Game({
               ? `Out · ${ordinal(place)}`
               : rank && hand.config.game === "razz"
                 ? `${describeLow(result!.lows![handSeat]!)} low`
+                : rank && result!.ranks2?.[handSeat]
+                ? // Two boards: each board's hand, in short ("Flush | Two pair").
+                  `${describeHand(rank).split(",")[0]} | ${describeHand(result!.ranks2[handSeat]!).split(",")[0]}`
                 : rank
                 ? `${describeHand(rank)}${result!.lows?.[handSeat] ? ` · ${describeLow(result!.lows[handSeat]!)}` : ""}`
                 : action
@@ -2330,10 +2497,29 @@ function Game({
                       })}
                   </div>
                   )}
+                  <div className={player.team ? "plate-stack" : "plate-solo"}>
+                  {player.team &&
+                    (() => {
+                      // Tag Team: the teammate waiting behind, their card peeking out above the one playing.
+                      const behind = profileOfPerson(player.team.behindPerson);
+                      const behindPerson = player.team.behindPerson;
+                      const openBehind = display.seeStats || behind !== null;
+                      return (
+                        <div
+                          className={`plate plate-behind${behind ? "" : " plate-hero"}${openBehind ? " plate-clickable" : ""}`}
+                          onClick={openBehind ? () => inspect(tableSeat, behindPerson) : undefined}
+                          style={behind ? ({ "--main": behind.colors.main, "--accent": behind.colors.accent } as CSSProperties) : (plateStyle(HERO_PLAYER) as CSSProperties)}
+                          title={`${player.team.behind} sits behind ${player.team.playing}: either can tag in between hands`}
+                        >
+                          <span className="plate-behind-name">{player.team.behind}</span>
+                          <span className={`fi fi-${countryCode(behind?.country ?? HERO_PROFILE.country)} flag`} />
+                        </div>
+                      );
+                    })()}
                   <div
-                    className={`plate${tableSeat === HERO ? " plate-hero" : ""}${canOpen ? " plate-clickable" : ""}`}
+                    className={`plate${tableSeat === HERO && heroSeated ? " plate-hero" : ""}${canOpen ? " plate-clickable" : ""}`}
                     style={profile ? ({ "--main": profile.colors.main, "--accent": profile.colors.accent } as CSSProperties) : (plateStyle(HERO_PLAYER) as CSSProperties)}
-                    onClick={canOpen ? () => setInspected(tableSeat) : undefined}
+                    onClick={canOpen ? () => inspect(tableSeat) : undefined}
                     onMouseEnter={noteText ? (e) => setNoteHover({ text: noteText, box: e.currentTarget.getBoundingClientRect() }) : undefined}
                     onMouseLeave={noteText ? () => setNoteHover(null) : undefined}
                   >
@@ -2363,6 +2549,7 @@ function Game({
                       );
                     })()}
                     {allInNow && <span className="allin-badge">ALL-IN</span>}
+                  </div>
                   </div>
                 </div>
                 {/* The player's chips, on the table in the player area in front of them. */}
@@ -2586,7 +2773,7 @@ function Game({
             onClose={() => setFinishClosed(true)}
             onOpenPlayer={(tableSeat) => {
               setInspectFull(true);
-              setInspected(tableSeat);
+              inspect(tableSeat);
             }}
             timedOut={(banks[HERO] ?? TIME_BANK_MS) <= 0}
           />
@@ -2708,8 +2895,23 @@ function Game({
               const summary = stats.hands ? summarize(stats) : null;
               const bustLog = eliminated ? outHandOf(session, tableSeat) : undefined;
               const profile = profileOf(tableSeat);
+              const team = session.players[tableSeat]?.team;
+              const lastName = (person: number) => {
+                const p = profileOfPerson(person);
+                return p ? p.lastName : HERO_PROFILE.name.trim().split(/\s+/).pop()!;
+              };
+              const countryOf = (person: number) => profileOfPerson(person)?.country ?? HERO_PROFILE.country;
               return {
                 country: profile?.country ?? HERO_PROFILE.country,
+                // Tag Team: "Pearson / Black", the one playing first, each with their flag.
+                ...(team
+                  ? {
+                      team: [
+                        { name: lastName(team.playingPerson), country: countryOf(team.playingPerson) },
+                        { name: lastName(team.behindPerson), country: countryOf(team.behindPerson) },
+                      ] as const,
+                    }
+                  : {}),
                 bustHand: bustLog ? `${bustLog.hand.label ?? bustLog.hand.handNumber}${bustLog.hand.endClockMs !== undefined ? ` · ${clockText(bustLog.hand.endClockMs)}` : ""}` : null,
                 prize: eliminated ? prizeFor(session, place!) : null,
                 icm: eliminated ? null : (icmNow.get(tableSeat) ?? null),
@@ -2727,31 +2929,31 @@ function Game({
             showIcm={playersLeftIn(tour) <= ICM_LEADERBOARD_UP_TO}
             amount={plain}
             canOpen={(row) => display.seeStats || (display.seeSkill && !row.isHero)}
-            onOpen={(tableSeat) => setInspected(tableSeat)}
+            onOpen={(tableSeat) => inspect(tableSeat)}
             onClose={() => setShowLeaderboard(false)}
           />
         );
       })()}
 
-      {inspected !== null && (display.seeStats || !isYou(inspected)) && (
+      {inspected !== null && (display.seeStats || shownPerson !== HERO_PERSON) && (
         <PlayerCard
           key={`${inspected}-${inspectFull}`}
           profile={
-            isYou(inspected)
+            shownPerson === HERO_PERSON
               ? { name: HERO_PROFILE.name, country: HERO_PROFILE.country, colors: HERO_COLORS }
               : (() => {
-                  const p = profileOf(inspected)!;
+                  const p = profileOfPerson(shownPerson!)!;
                   return { name: `${p.firstName} ${p.lastName}`, country: p.country, colors: p.colors, player: p };
                 })()
           }
-          stats={display.seeStats || inspectFull ? tracker.current.of(personOf(inspected)) : null}
-          fullStats={display.seeStats || inspectFull ? fullTracker.current.of(personOf(inspected)) : null}
+          stats={display.seeStats || inspectFull ? tracker.current.of(shownPerson!) : null}
+          fullStats={display.seeStats || inspectFull ? fullTracker.current.of(shownPerson!) : null}
           startWith={inspectFull ? "full" : "seen"}
           note={
-            isYou(inspected)
+            shownPerson === HERO_PERSON
               ? undefined
               : (() => {
-                  const p = profileOf(inspected)!;
+                  const p = profileOfPerson(shownPerson!)!;
                   return {
                     text: noteOn(notesKey, p.id),
                     onChange: (text: string) => {
@@ -2836,6 +3038,25 @@ function Game({
             </div>
           )}
         </div>
+        {tour.options.tagTeam && !heroOut && !sessionOver && session.players[HERO]?.team && (
+          <TagBar
+            team={session.players[HERO]!.team!}
+            seat={tour.players[HERO]!.team!}
+            heroSeated={heroSeated}
+            registrationOpen={tour.registrationOpen}
+            lastTag={(() => {
+              const last = [...tour.events].reverse().find((x) => x.type === "tag" && x.table === tableId);
+              if (!last || last.type !== "tag") return null;
+              const sinceMs = (tour.tables[tableId]?.clockMs ?? 0) - last.clockMs;
+              if (sinceMs > 15 * 60_000) return null;
+              const name = last.person === HERO_PERSON ? "You" : (opponents[last.person - 1] ? nameOf(opponents[last.person - 1]!) : "A player");
+              const entry = tour.players[last.player];
+              return `${name} tagged in${entry && entry.id !== HERO ? ` (${entry.name})` : ""} ${TAG_REASON_TEXT[last.reason]}.`;
+            })()}
+            clockMs={tour.tables[tableId]?.clockMs ?? 0}
+            onTag={() => setTourState(requestTag(tour, HERO))}
+          />
+        )}
         {heroToAct && legal && heroHandSeat >= 0 && (
           <ActionBar
             key={betting.log.length}

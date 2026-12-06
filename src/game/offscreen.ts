@@ -13,7 +13,7 @@ import { advanceEvent } from "../series/world";
 import type { EventTimes } from "../series/timetable";
 import type { Player } from "../players/createPlayer";
 import { bankAfter, finalTableBanks, refillBanks, TIME_BANK_MS, TURN_DELAY_MS } from "./clock";
-import { flightClock, laneOf, sameMoment, advanceTables, handLogSink, isTournamentOver, latestEntry, organise, pendingEntryMs, playersLeft, tournamentClock, playerToAct, playOut, readyTable, tableOf, tourInfo, type Decider, type Tournament } from "./tournament";
+import { seatedPerson, flightClock, laneOf, sameMoment, advanceTables, handLogSink, isTournamentOver, latestEntry, organise, pendingEntryMs, playersLeft, tournamentClock, playerToAct, playOut, readyTable, tableOf, tourInfo, type Decider, type Tournament } from "./tournament";
 import { highlightsFrom, type Highlights } from "../series/review";
 
 type Skills = Player["skills"];
@@ -81,7 +81,8 @@ export function offscreenDecider(init: FieldInit, banks: number[], rng: () => nu
   return (t, tableId, legal) => {
     const table = t.tables[tableId]!;
     const id = playerToAct(t, tableId)!;
-    const person = t.players[id]!.person;
+    // Tag Team: whoever of the team is in the seat.
+    const person = seatedPerson(t, id);
     // You are only played for when you've run out of time (sitting out); otherwise the table waits for you.
     if (person === init.heroId) return (banks[id] ?? TIME_BANK_MS) <= 0 ? { action: legal.canCheck ? { type: "check" } : { type: "fold" }, ms: 0 } : null;
     const player = init.field[person]!;

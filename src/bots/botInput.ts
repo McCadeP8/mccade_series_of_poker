@@ -76,6 +76,8 @@ export interface BotView {
   readonly seat: number;
   readonly holeCards: readonly Card[];
   readonly board: readonly Card[];
+  /** The second board, with two boards (Double Board Bomb Pot). */
+  readonly board2?: readonly Card[];
   readonly betting: BettingState;
   readonly smallBlind: number;
   readonly ante: number;
@@ -94,6 +96,7 @@ export function botView(hand: Hand, seat: number): BotView {
     seat,
     holeCards: hand.holeCards[seat]!.slice(),
     board: hand.board.slice(),
+    ...(hand.board2 ? { board2: hand.board2.slice() } : {}),
     betting: hand.betting,
     smallBlind: config.smallBlind,
     ante: (config.ante ?? 0) > 0 && config.anteType !== "none" ? config.ante! : 0,
@@ -171,13 +174,16 @@ export function buildBotInput(view: BotView, context: BotInputContext = {}): Bot
   // My hand (6)
   const opponentsIn = betting.players.filter((p) => p.seat !== seat && !p.folded).length;
   const draws = findDraws(hole, board);
-  put("handCategory", board.length >= 3 ? rankHole(hole, board).category : c1.rank === c2.rank ? 1 : 0);
-  put("strengthNow", strengthNow(hole, board));
+  const board2 = view.board2;
+  put("handCategory", board.length >= 3 ? Math.max(rankHole(hole, board).category, board2 ? rankHole(hole, board2).category : 0) : c1.rank === c2.rank ? 1 : 0);
+  put("strengthNow", board2 ? (strengthNow(hole, board) + strengthNow(hole, board2)) / 2 : strengthNow(hole, board));
   put("flushDraw", draws.flushDraw);
   put("straightDraw", draws.straightDraw);
   put("outs", draws.outs);
   const trials = context.equityTrials ?? 200;
-  put("equity", trials > 0 ? estimateEquity(hole, board, opponentsIn, trials, createRng(visibleSeed(view)), isHiLo(view.game)) : 0);
+  // Two boards: half the pot rides on each, so equity is the average of the two.
+  const equityOn = (b: readonly Card[], dead: readonly Card[] = []) => estimateEquity(hole, b, opponentsIn, trials, createRng(visibleSeed(view)), isHiLo(view.game), dead);
+  put("equity", trials <= 0 ? 0 : board2 ? (equityOn(board, board2) + equityOn(board2, board)) / 2 : equityOn(board));
 
   // Board (16)
   for (let i = 0; i < 5; i++) {

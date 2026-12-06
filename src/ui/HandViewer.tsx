@@ -62,7 +62,9 @@ export function HandViewer({ log, money, onClose }: { log: HandLog; money: (amou
             )}
             <div className="player-card-sub">
               Level {log.hand.level} ·{" "}
-              {stud
+              {log.hand.bombPot
+                ? `Bomb pot · Ante ${money(log.hand.ante ?? 0)} each`
+                : stud
                 ? `Ante ${money(log.hand.ante ?? 0)} · Bring-in ${money(log.hand.bringIn ?? 0)} · Limits ${money(log.hand.bigBlind)}/${money(log.hand.bigBlind * 2)}`
                 : `Blinds ${money(log.hand.smallBlind)}/${money(log.hand.bigBlind)}`}{" "}
               · Pot {money(log.hand.totalPot)} ·{" "}
@@ -73,12 +75,19 @@ export function HandViewer({ log, money, onClose }: { log: HandLog; money: (amou
         </header>
         <div className="player-card-body">
           {full.length > 0 && <section>
-            <h3>{stud ? "Community card" : "Board"}<small> · dimmed cards were never dealt</small></h3>
+            <h3>{stud ? "Community card" : log.hand.board2 ? "Boards" : "Board"}<small> · dimmed cards were never dealt</small></h3>
             <div className="viewer-board">
               {full.map((text, i) => (
                 <MiniCard key={i} text={text} dim={i >= dealt} />
               ))}
             </div>
+            {log.hand.board2 && (
+              <div className="viewer-board">
+                {log.hand.board2.split(" ").filter(Boolean).map((text, i) => (
+                  <MiniCard key={i} text={text} />
+                ))}
+              </div>
+            )}
           </section>}
           <section>
             <h3>Players</h3>

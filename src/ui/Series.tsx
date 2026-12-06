@@ -14,12 +14,15 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { EventDef } from "../events/library";
 import { levelLengthMs, levelStartMs } from "../game/session";
 import type { Player } from "../players/createPlayer";
-import { canReEnter, canRegister, entriesOf, flightLateReg, flightLetter, flightLevels, latestEntry, pendingEntryMs, reEnter, registerLate, tournamentClock, type Tournament } from "../game/tournament";
+import { totalEntries, canReEnter, canRegister, entriesOf, flightLateReg, flightLetter, flightLevels, latestEntry, pendingEntryMs, reEnter, registerLate, tournamentClock, type Tournament } from "../game/tournament";
 import { eventOptions } from "../events/library";
 import { cantAfford, finishEvent, isBusto, pendingEvent, pendingOf, resultKey, type CalendarEvent, type Career, type EntryOutcome, type ReEntryChoice } from "../career/career";
 import { gridOf, type HandRow } from "../career/handRows";
 import { saveEventHands } from "../career/handStore";
-import { clockAt, fieldInit, HERO, liveSummary, seriesTimeOf, startEvent, timesOf, type FinalSummary, type LiveSummary } from "../series/world";
+import { clockAt, fieldInit, HERO, liveSummary, seriesTimeOf, startEvent, timesOf, withPartner, type FinalSummary, type LiveSummary } from "../series/world";
+import { isTagTeam } from "../events/library";
+import { overlap } from "../series/timetable";
+import { PartnerPicker } from "./PartnerPicker";
 import { loadWorld, newWorld, seriesOver, withNewEvents, worldEvents, type World, type WorldEvent } from "../series/store";
 import { anyBehind, catchUpNow, currentWorld, flushWorld, kick, openWorld, patchEvent, patchWorld, setHeroClock, startCatcher, subscribeCatcher, subscribeWorld, type CatcherStatus } from "../series/catcher";
 import { clockParts, type EventTimes } from "../series/timetable";
@@ -54,6 +57,7 @@ export function SeriesScreen({
   careerKey,
   careerSeed,
   heroName,
+  heroCountry,
   career,
   events,
   calendar,
@@ -67,6 +71,8 @@ export function SeriesScreen({
   careerKey: string;
   careerSeed: number;
   heroName: string;
+  /** Your country (Tag Team partner suggestions). */
+  heroCountry: string;
   career: Career;
   events: readonly EventDef[];
   calendar: readonly CalendarEvent[];
@@ -95,6 +101,8 @@ export function SeriesScreen({
   /** The popup put away: the catch-up carries on, the schedule is usable meanwhile. */
   const [hidden, setHidden] = useState(false);
   const [picking, setPicking] = useState<number | null>(null);
+  /** Tag Team: registering, waiting for you to pick your partner. */
+  const [partnerFor, setPartnerFor] = useState<{ e: EventDef; entryMs: number | null; flight?: number } | null>(null);
   /** The finished event whose dashboard is open. */
   const [reviewing, setReviewing] = useState<number | null>(null);
   const [catching, setCatching] = useState<CatcherStatus | null>(null);
@@ -205,11 +213,17 @@ export function SeriesScreen({
    * event (only) to that moment, pays, and seats you. The other events catch up
    * in the background, while you play.
    */
-  const register = async (e: EventDef, entryMs: number | null, chosenFlight?: number) => {
+  const register = async (e: EventDef, entryMs: number | null, chosenFlight?: number, partner?: Player) => {
     const w = worldRef.current!;
     const times = timesOf(e, w.season)!;
-    const why = cantAfford(career, e.buyIn);
+    // Tag Team: you pay half the buy-in (your partner pays the other half), and pick your partner first.
+    const buyIn = e.buyIn * (isTagTeam(e) ? 0.5 : 1);
+    const why = cantAfford(career, buyIn);
     if (why) return window.alert(why);
+    if (isTagTeam(e) && !partner && entriesOf(w.events[e.number]?.tour ?? { players: [], arrivals: [] }, HERO) === 0) {
+      setPartnerFor({ e, entryMs, flight: chosenFlight });
+      return;
+    }
     // Flights on their own dates: the one chosen, else the first still open (now, or the next to start).
     const flight = times.flightStarts ? (chosenFlight ?? openFlights(e, times, w.clock)[0] ?? 0) : undefined;
     const startOf = flight === undefined ? times.dayStarts[0]! : times.flightStarts![flight]!;
@@ -227,22 +241,30 @@ export function SeriesScreen({
     const first = entriesOf(tour, HERO) === 0;
     if (first ? !canRegister(tour, HERO, flight) : !canReEnter(tour, HERO, flight)) return window.alert("Registration has closed for this event.");
     // The world started the event with a stand-in for your name: yours goes in as you register.
-    const named: Tournament = { ...tour, options: { ...tour.options, names: [heroName, ...tour.options.names.slice(1)] }, players: tour.players.map((p) => (p.person === HERO ? { ...p, name: p.entry > 1 ? `${heroName} #${p.entry}` : heroName } : p)) };
+    let named: Tournament = { ...tour, options: { ...tour.options, names: [heroName, ...tour.options.names.slice(1)] }, players: tour.players.map((p) => (p.person === HERO ? { ...p, name: p.entry > 1 ? `${heroName} #${p.entry}` : heroName } : p)) };
+    let field = now.fields[e.number] ?? [];
+    if (partner && first) {
+      // Your partner takes the seat kept for them in the field.
+      const joined = withPartner(named, field, partner, heroName);
+      named = joined.tour;
+      field = joined.field;
+      patchWorld(careerKey, (x) => ({ ...x, fields: { ...x.fields, [e.number]: joined.field } }));
+    }
     const seated = first ? registerLate(named, HERO, at, flight) : reEnter(named, HERO, at, flight);
     changeCareer((c) => {
-      const pay = { number: e.number, name: e.name, buyIn: e.buyIn, date: new Date(times.from).toISOString().slice(0, 10) };
-      const owe = c.bankroll - e.buyIn;
+      const pay = { number: e.number, name: e.name, buyIn, date: new Date(times.from).toISOString().slice(0, 10) };
+      const owe = c.bankroll - buyIn;
       if (owe < 0) return c;
       const list = pendingOf(c);
       const open = list.find((a) => a.eventNumber === e.number);
-      const pending = open ? list.map((a) => (a === open ? { ...a, entries: a.entries + 1 } : a)) : [...list, { eventNumber: e.number, eventName: e.name, date: pay.date, buyIn: e.buyIn, entries: 1, startedAt: Date.now() }];
+      const pending = open ? list.map((a) => (a === open ? { ...a, entries: a.entries + 1 } : a)) : [...list, { eventNumber: e.number, eventName: e.name, date: pay.date, buyIn, entries: 1, startedAt: Date.now() }];
       return { ...c, bankroll: owe, pending, active: undefined };
     });
     const next: WorldEvent = { ...ev, tour: seated, heroAlive: true };
     patchEvent(careerKey, next);
     await flushWorld();
     setHeroClock(target);
-    onPlay({ event: e, tour: seated, banks: (ev.banks ?? []).slice(), opponents: (now.fields[e.number] ?? []).map((id) => byId.get(id)!), hero: ev.hero });
+    onPlay({ event: e, tour: seated, banks: (ev.banks ?? []).slice(), opponents: field.map((id) => byId.get(id)!), hero: ev.hero });
   };
 
   /** Moves the clock on (when you choose to let time pass) and catches every event up. */
@@ -315,6 +337,37 @@ export function SeriesScreen({
         <EventDashboard e={defOf(reviewing)!} ev={world.events[reviewing]!} times={timesOf(defOf(reviewing)!, world.season)!} career={career} onClose={() => setReviewing(null)} />
       )}
       {busy && !hidden && <BusyPopup busy={busy} onHide={() => setHidden(true)} />}
+      {partnerFor &&
+        (() => {
+          // Anyone not already playing this event (bar the seat kept for your partner) or one whose days overlap it.
+          const times = timesOf(partnerFor.e, world.season);
+          const field = world.fields[partnerFor.e.number] ?? [];
+          const offset = totalEntries({ ...eventOptions(partnerFor.e), seed: world.events[partnerFor.e.number]?.seed ?? 1 });
+          const busyIds = new Set<number>();
+          for (const other of playable) {
+            const ot = timesOf(other, world.season);
+            if (!ot || !times || !overlap(ot, times)) continue;
+            for (const id of world.fields[other.number] ?? []) busyIds.add(id);
+          }
+          const kept = field[Math.max(0, (world.events[partnerFor.e.number]?.tour?.options.tagTeam?.offset ?? offset) - 1)];
+          if (kept !== undefined) busyIds.delete(kept);
+          const candidates = pool.filter((p) => !busyIds.has(p.id));
+          return (
+            <PartnerPicker
+              candidates={candidates}
+              country={heroCountry}
+              seed={careerSeed ^ partnerFor.e.number}
+              seeSkill={false}
+              eventName={partnerFor.e.name}
+              onPick={(p) => {
+                const pick = partnerFor;
+                setPartnerFor(null);
+                void register(pick.e, pick.entryMs, pick.flight, p);
+              }}
+              onCancel={() => setPartnerFor(null)}
+            />
+          );
+        })()}
       {busy && hidden && (
         <button className="series-busy-mini" onClick={() => setHidden(false)}>
           {busy.event ? `Simulating ${busy.event}` : busy.label}… {Math.round(((busy.step + busy.frac) / Math.max(1, busy.steps)) * 100)}%

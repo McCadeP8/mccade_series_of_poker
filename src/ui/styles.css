@@ -152,6 +152,9 @@ body {
 .board { display: flex; gap: clamp(4px, 0.6vw, 8px); }
 /* Board cards shrink with the table so logo, cards and pot always fit inside the line. */
 .board .card { --card-w: min(clamp(38px, 4.8vw, 68px), 23cqh); }
+/* Double Board Bomb Pot: two boards, one above the other, a little smaller so both fit. */
+.board.board-double .card { --card-w: min(clamp(34px, 4.4vw, 62px), 18cqh); }
+.board-second { margin-top: calc(-1 * clamp(2px, 0.4vw, 6px)); }
 
 .pot { display: flex; align-items: center; gap: 8px; min-height: 26px; }
 .pot-label {
@@ -1592,3 +1595,39 @@ body {
 
 /* Structure levels past the printed sheet */
 .lvl-est { margin-left: 6px; font-size: 10px; color: var(--muted, #8a93a6); font-style: italic; }
+
+/* Tag Team: the teammate waiting behind peeks out above the one playing. */
+.plate-stack { position: relative; padding-top: 15px; width: max-content; min-width: 100%; }
+.plate-stack > .plate:not(.plate-behind) { position: relative; z-index: 1; }
+.plate.plate-behind {
+  position: absolute; top: 0; left: 10px; right: -10px; z-index: 0;
+  padding: 1px 8px 14px; min-width: 0; width: auto; max-width: none;
+  display: flex; align-items: center; justify-content: flex-end; gap: 5px;
+  font-size: 11px; font-weight: 600; opacity: 0.85; filter: saturate(0.75);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+.plate-behind-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.plate.plate-behind .flag { width: 14px; height: 10.5px; }
+.plate-solo { display: contents; }
+
+.tag-bar { display: flex; align-items: center; gap: 12px; padding: 6px 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--panel-edge); font-size: 13px; }
+.tag-bar-who { line-height: 1.35; }
+.tag-bar-blinds { color: var(--muted); }
+.tag-bar-last { color: var(--gold); font-size: 12px; }
+
+/* Picking your Tag Team partner. */
+.partner-picker { width: min(640px, 100%); display: flex; flex-direction: column; gap: 10px; }
+.partner-search { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--panel-edge); background: rgba(0, 0, 0, 0.25); color: var(--text); }
+.partner-group { display: flex; flex-direction: column; gap: 4px; }
+.partner-group-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin-top: 4px; }
+.partner-row {
+  display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto; column-gap: 8px; align-items: center; text-align: left;
+  font: inherit; color: var(--text); cursor: pointer; padding: 6px 10px; border-radius: 8px;
+  background: linear-gradient(160deg, color-mix(in srgb, var(--main) 70%, #10162a), color-mix(in srgb, var(--main) 35%, #0a0f1f));
+  border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
+}
+.partner-row .flag { grid-row: span 2; }
+.partner-row.chosen { outline: 2px solid var(--gold); }
+.partner-name { font-weight: 700; }
+.partner-meta { font-size: 12px; color: var(--muted); }
+.partner-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; position: sticky; bottom: -1px; padding: 10px 0 2px; background: linear-gradient(transparent, var(--panel, #0b1430) 30%); }

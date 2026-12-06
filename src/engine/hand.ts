@@ -28,6 +28,8 @@ export interface HandConfig extends HandSetup {
   readonly game?: GameKind;
   /** Stud: the bring-in amount (the small bet is `bigBlind`; antes from everyone, `anteType` "each"). Missing: `smallBlind`, as tournament levels give it. */
   readonly bringIn?: number;
+  /** Two boards (Double Board Bomb Pot): each pot is split in half, one half to the best hand on each board. */
+  readonly boards?: 2;
 }
 
 export interface Hand {
@@ -40,6 +42,8 @@ export interface Hand {
   readonly holeCards: readonly (readonly Card[])[];
   /** Community cards dealt so far. Stud: none, or the one seventh-street card when the deck runs short. */
   readonly board: readonly Card[];
+  /** The second board, with two boards (`HandConfig.boards`): dealt alongside the first, card for card. */
+  readonly board2?: readonly Card[];
   /** Cards still in the deck, top first. */
   readonly deck: readonly Card[];
 }
@@ -48,15 +52,17 @@ const BOARD_CARDS: Record<Street, number> = { preflop: 0, flop: 3, turn: 4, rive
 /** Stud: cards each player holds once a street is dealt. */
 const STUD_CARDS: Partial<Record<Street, number>> = { third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7 };
 
-/** Deals board cards to match where the betting has got to. */
-function dealBoard(betting: BettingState, board: readonly Card[], deck: readonly Card[]) {
+/** Deals board cards to match where the betting has got to (each street to the first board, then the second). */
+function dealBoard(betting: BettingState, board: readonly Card[], deck: readonly Card[], board2?: readonly Card[]) {
   let target = BOARD_CARDS[betting.street];
   // When betting ends early with players all-in, the rest of the board runs out.
   if (betting.status === "showdown") target = 5;
   if (betting.status === "uncontested") target = board.length;
   const remaining = deck.slice();
   const dealt = deal(remaining, Math.max(0, target - board.length));
-  return { board: [...board, ...dealt], deck: remaining };
+  if (!board2) return { board: [...board, ...dealt], deck: remaining };
+  const dealt2 = deal(remaining, Math.max(0, target - board2.length));
+  return { board: [...board, ...dealt], board2: [...board2, ...dealt2], deck: remaining };
 }
 
 /** Shuffles, posts blinds and antes, and deals the hole cards (two each in Hold'em, four in Omaha). */
@@ -76,14 +82,14 @@ export function dealHand(config: HandConfig): Hand {
     }
   }
 
-  return { config, betting, holeCards, ...dealBoard(betting, [], deck) };
+  return { config, betting, holeCards, ...dealBoard(betting, [], deck, config.boards === 2 ? [] : undefined) };
 }
 
 /** Applies the action of the player to act, dealing the next street when a round ends. */
 export function actInHand(hand: Hand, action: Action): Hand {
   const betting = applyAction(hand.betting, action);
   if (isStud(hand.config.game)) return studDealt(hand, betting);
-  return { ...hand, betting, ...dealBoard(betting, hand.board, hand.deck) };
+  return { ...hand, betting, ...dealBoard(betting, hand.board, hand.deck, hand.board2) };
 }
 
 /** Seats from the dealer's left round to the button: Stud deals each street in this order. */
@@ -150,5 +156,5 @@ export function isHandOver(hand: Hand): boolean {
 
 /** Pays out a finished hand. */
 export function finishHand(hand: Hand): HandResult {
-  return resolveHand(hand.betting, hand.holeCards, hand.board, hand.config.game);
+  return resolveHand(hand.betting, hand.holeCards, hand.board, hand.config.game, hand.board2);
 }

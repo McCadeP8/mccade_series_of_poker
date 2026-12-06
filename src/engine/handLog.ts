@@ -67,6 +67,10 @@ export interface HandRow {
    * hand ended early: the cards that would have come off the deck next.
    */
   fullBoard: string;
+  /** Two boards (Double Board Bomb Pot): the second board, as `board`. */
+  board2?: string;
+  /** Bomb pot: everyone anted and the hand began on the flop. */
+  bombPot?: boolean;
   /** The last street that had betting. */
   street: Street;
   /** "showdown" or "uncontested" (everyone else folded). */
@@ -308,6 +312,8 @@ export function buildHandLog(hand: Hand, result: HandResult, meta: HandLogMeta):
     ...(config.deadSmallBlind ? { deadSmallBlind: true } : {}),
     board: hand.board.map(cardToString).join(" "),
     fullBoard: stud ? hand.board.map(cardToString).join(" ") : [...hand.board, ...hand.deck.slice(0, 5 - hand.board.length)].map(cardToString).join(" "),
+    ...(hand.board2 ? { board2: hand.board2.map(cardToString).join(" ") } : {}),
+    ...(betting.bombPot ? { bombPot: true } : {}),
     street: betting.street,
     ending: showdown ? "showdown" : "uncontested",
     totalPot: potTotal(betting),

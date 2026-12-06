@@ -126,12 +126,16 @@ export interface Library {
 }
 
 /** Games the engine can play today. */
-export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU", "LHE", "PLO", "PLO8", "O8", "BIG O", "PLO5", "STUD", "STUD8", "RAZZ"]);
+export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU", "NLH TAG TEAM", "LHE", "PLO", "PLO BOMB POT", "PLO8", "O8", "BIG O", "PLO5", "STUD", "STUD8", "RAZZ"]);
+
+/** Tag Team events: two players to an entry, one stack, one seat (`src/game/tagTeam.ts`). */
+export const isTagTeam = (e: Pick<EventDef, "game">) => e.game === "NLH TAG TEAM";
 
 /** How each playable game in the sheet's `game` column is dealt and bet. */
-const GAME_RULES: Record<string, Pick<TournamentOptions, "limit" | "potLimit" | "game">> = {
+const GAME_RULES: Record<string, Pick<TournamentOptions, "limit" | "potLimit" | "game" | "bombPot">> = {
   LHE: { limit: true },
   PLO: { game: "omaha", potLimit: true },
+  "PLO BOMB POT": { game: "omaha", potLimit: true, bombPot: true },
   PLO8: { game: "omaha8", potLimit: true },
   O8: { game: "omaha8", limit: true },
   "BIG O": { game: "bigO", potLimit: true },
@@ -434,6 +438,7 @@ export function eventOptions(e: EventDef): Omit<TournamentOptions, "seed" | "nam
     fieldToughness: toughnessForBuyIn(e.buyIn),
     ...(e.bounty ? { bounty: e.bounty } : {}),
     ...(GAME_RULES[e.game] ?? {}),
+    ...(isTagTeam(e) ? { tagTeam: {} } : {}),
     ...(e.thinkScale ? { thinkScale: e.thinkScale } : {}),
     ...(e.flightLevelMinutes?.some((m) => m) ? { flightLevelMs: e.flightLevelMinutes.map((m) => (m ? m * 60_000 : null)) } : {}),
     ...(e.flightStarts ? { flightOffsetMs: flightOffsets(e.flightStarts) } : {}),

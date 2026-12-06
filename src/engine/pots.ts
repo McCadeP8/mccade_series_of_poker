@@ -26,6 +26,8 @@ export interface PotResult extends Pot {
   readonly winners: readonly number[];
   /** Hi-lo: the low half's winners; missing when nobody qualified for low (the high hand scooped). */
   readonly lowWinners?: readonly number[];
+  /** Two boards: the second board's half's winners (`winners` then hold the first board's). */
+  readonly winners2?: readonly number[];
 }
 
 export interface HandResult {
@@ -40,6 +42,8 @@ export interface HandResult {
   readonly ranks: readonly (HandRank | null)[];
   /** Hi-lo: each showdown low, by seat (null without one). */
   readonly lows?: readonly (LowHand | null)[];
+  /** Two boards: each showdown hand on the second board, by seat (`ranks` are the first board's). */
+  readonly ranks2?: readonly (HandRank | null)[];
 }
 
 /**
@@ -153,11 +157,13 @@ export function resolveHand(
   holeCards: readonly (readonly Card[] | null | undefined)[],
   board: readonly Card[],
   game: GameKind = "holdem",
+  board2?: readonly Card[],
 ): HandResult {
   if (state.status === "betting") {
     throw new Error("Cannot resolve a hand while betting is still going on");
   }
   const { pots, refunds } = buildPots(state);
+  if (board2 && state.status === "showdown") return resolveTwoBoards(state, pots, refunds, holeCards, board, board2, game);
 
   let ranks: (HandRank | null)[] = state.players.map(() => null);
   let scores: (number | null)[];
@@ -199,6 +205,43 @@ export function resolveHand(
     (p) => p.stack + winnings[p.seat]! + refunds[p.seat]!,
   );
   return { pots: results, refunds, winnings, finalStacks, ranks };
+}
+
+/**
+ * Two boards (Double Board Bomb Pot): each pot is split in half, the first half
+ * (with the odd chip) to the best hand on the first board, the second to the
+ * best on the second. Winning both is a scoop.
+ */
+function resolveTwoBoards(
+  state: BettingState,
+  pots: readonly Pot[],
+  refunds: readonly number[],
+  holeCards: readonly (readonly Card[] | null | undefined)[],
+  board: readonly Card[],
+  board2: readonly Card[],
+  game: GameKind,
+): HandResult {
+  if (board.length !== 5 || board2.length !== 5) throw new Error("A showdown needs both boards dealt");
+  const rankOn = (cards: readonly Card[]) =>
+    state.players.map((p) => {
+      if (p.folded) return null;
+      const hole = holeCards[p.seat];
+      if (!hole || hole.length !== holeCardCount(game)) throw new Error(`Seat ${p.seat} is at showdown without ${holeCardCount(game)} hole cards`);
+      return rankHigh(game, hole, cards);
+    });
+  const ranks = rankOn(board);
+  const ranks2 = rankOn(board2);
+  const winnings = state.players.map(() => 0);
+  const results = pots.map((pot) => {
+    const second = Math.floor(pot.amount / 2);
+    const a = awardPots([{ ...pot, amount: pot.amount - second }], ranks.map((r) => r?.score ?? null), state.button);
+    const b = awardPots([{ ...pot, amount: second }], ranks2.map((r) => r?.score ?? null), state.button);
+    a.winnings.forEach((x, i) => (winnings[i]! += x));
+    b.winnings.forEach((x, i) => (winnings[i]! += x));
+    return { ...pot, winners: a.results[0]!.winners, winners2: b.results[0]!.winners };
+  });
+  const finalStacks = state.players.map((p) => p.stack + winnings[p.seat]! + refunds[p.seat]!);
+  return { pots: results, refunds, winnings, finalStacks, ranks, ranks2 };
 }
 
 /**

@@ -320,6 +320,7 @@ export function Menu({
                 careerKey={careerNotesKey(chosen.id, career.startedAt)}
                 careerSeed={career.startedAt >>> 0}
                 heroName={fullName(chosen)}
+                heroCountry={chosen.country}
                 career={career}
                 events={events}
                 calendar={calendar}

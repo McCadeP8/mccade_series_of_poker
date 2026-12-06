@@ -204,7 +204,7 @@ export function depthWeight(effectiveBb: number): number {
 
 /** The effective stack at the start of the hand, in big blinds: mine, or the biggest other still in if smaller. */
 function effectiveBigBlinds(view: BotView): number {
-  const bb = view.smallBlind * 2;
+  const bb = view.betting.bombPot ? view.betting.bigBlind * BOMB_POT_UNIT : view.smallBlind * 2;
   const mine = view.startingStacks[view.seat] ?? 0;
   let biggest = 0;
   view.betting.players.forEach((p, i) => {
@@ -524,14 +524,25 @@ function rangeEquity(ctx: Ctx, trials: number): number {
       minMade *= betRead;
       bluffShare = 1 - (1 - bluffShare) * betRead;
       const board = view.board;
+      const board2 = view.board2;
       const game = ctx.game;
       return (cards: readonly Card[]) => {
         if (minPreflop > 0 && preflopPercentile(cards, game) < minPreflop) return false;
-        const made = minMade > 0 || weakCap < 1 ? madeStrength(cards, board, game) : 0;
+        // Two boards: a player bets on the board they're best on.
+        const made = minMade > 0 || weakCap < 1 ? Math.max(madeStrength(cards, board, game), board2 ? madeStrength(cards, board2, game) : 0) : 0;
         if (weakCap < 1 && made > weakCap && rng() > trapShare) return false;
         return minMade === 0 || bluffShare >= 1 || made >= minMade || rng() < bluffShare;
       };
     });
+  if (view.board2) {
+    // Half the pot rides on each board.
+    const half = Math.max(1, Math.round(trials / 2));
+    return (
+      (estimateEquityVsRanges(view.holeCards, view.board, accepts, half, rng, ctx.hiLo, view.board2) +
+        estimateEquityVsRanges(view.holeCards, view.board2, accepts, half, rng, ctx.hiLo, view.board)) /
+      2
+    );
+  }
   return estimateEquityVsRanges(view.holeCards, view.board, accepts, trials, rng, ctx.hiLo);
 }
 
@@ -576,6 +587,13 @@ const BIG_POT = 0.45;
  * then kept too many.
  */
 const DEEP_POT = 1.5;
+/**
+ * Bomb pots: what a bot treats as a big blind, in antes. Everyone's ante makes
+ * the flop pot (8 antes 8-handed) about what a raised pot is in Hold'em, and
+ * the WSOP's 25,000 stack then starts about 100 of these deep. Measured in bare
+ * antes, every bomb pot looked like a deep-stack monster and nobody stacked off early.
+ */
+const BOMB_POT_UNIT = 2.5;
 const bigPotFactor = (potChips: number, bigBlind: number) => clamp(Math.log2(Math.max(1, potChips / Math.max(1, bigBlind)) / 25) / 3);
 
 interface Ctx {
@@ -857,7 +875,7 @@ function postflopAction(ctx: Ctx): Action {
   // How big the pot would be after a call, in big blinds: big pots want big hands.
   // Omaha's equities run closer (a wrap or a nut draw is often a favourite against a
   // set), so big pots are played with more hands: stacks go in on the flop far more often.
-  const bigPot = BIG_POT * (1 + (ctx.hiLo ? 0 : DEEP_POT) * depthWeight(effectiveBigBlinds(view))) * bigPotFactor(pot + legal.callAmount, input.bigBlind!) * (1 - 0.6 * s("showdown")) * (ctx.omaha ? OMAHA_BIG_POT : 1);
+  const bigPot = BIG_POT * (1 + (ctx.hiLo ? 0 : DEEP_POT) * depthWeight(effectiveBigBlinds(view))) * bigPotFactor(pot + legal.callAmount, input.bigBlind! * (view.betting.bombPot ? BOMB_POT_UNIT : 1)) * (1 - 0.6 * s("showdown")) * (ctx.omaha ? OMAHA_BIG_POT : 1);
 
   // How good a bluffing spot this is: few opponents, position, a scary board, draws.
   const scaryBoard = input.boardMaxSuit! >= 3 || input.boardPaired === 1 || input.boardHighCard! >= 13 ? 1.2 : 1;

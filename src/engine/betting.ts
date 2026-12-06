@@ -75,6 +75,14 @@ export interface HandSetup {
    * (`openStreet`), by the cards showing. `limit` is implied; `smallBlind` is ignored.
    */
   readonly stud?: { readonly bringIn: number; readonly bringInSeat: number };
+  /**
+   * Bomb pot (the WSOP's Double Board Bomb Pot PLO deals one every hand): no
+   * blinds and no betting before the flop. Everyone posts `ante` (whatever
+   * `anteType` says), the flop comes at once, and betting starts there, left
+   * of the button. After the flop the smallest bet is the ante (`bigBlind`
+   * should be the ante). `smallBlindSeat` and `bigBlindSeat` are -1.
+   */
+  readonly bombPot?: boolean;
 }
 
 /** A bet and three raises a street (the big blind counts as the bet before the flop). */
@@ -151,6 +159,8 @@ export interface BettingState {
   readonly bringInDue?: number;
   /** Stud: the bring-in amount (calling it is all third street costs until someone completes). */
   readonly bringIn?: number;
+  /** A bomb pot: everyone anted, there was no betting before the flop (see `HandSetup.bombPot`). */
+  readonly bombPot?: boolean;
   /**
    * Stud High, fourth street with a pair showing: the first bet may be the small
    * bet or the big bet; once one is made the street's raises are that size.
@@ -272,6 +282,7 @@ function settle(state: Draft, fromSeat: number): void {
 /** Posts antes and blinds and returns the state with the first player to act. */
 export function startHand(setup: HandSetup): BettingState {
   if (setup.stud) return startStud(setup, setup.stud);
+  if (setup.bombPot) return startBombPot(setup);
   const { stacks, button, smallBlind, bigBlind } = setup;
   const ante = setup.ante ?? 0;
   const anteType: AnteType = ante > 0 ? (setup.anteType ?? "bigBlind") : "none";
@@ -337,6 +348,37 @@ export function startHand(setup: HandSetup): BettingState {
   if (anteType === "bigBlind" && !setup.anteFirst) postBigBlindAnte();
 
   settle(state, bigBlindSeat);
+  return state;
+}
+
+/** A bomb pot: everyone antes, then the flop is bet first, left of the button. */
+function startBombPot(setup: HandSetup): BettingState {
+  const { stacks, button, bigBlind } = setup;
+  const ante = setup.ante ?? 0;
+  const count = stacks.length;
+  if (count < 2) throw new Error("A hand needs at least two players");
+  if (!stacks.every((stack) => isChipCount(stack) && stack > 0)) throw new Error("Every stack must be a whole number above zero");
+  if (!Number.isInteger(button) || button < 0 || button >= count) throw new Error(`Button seat ${button} is not at the table`);
+  if (!isChipCount(bigBlind) || bigBlind <= 0 || !isChipCount(ante) || ante <= 0) throw new Error("A bomb pot needs an ante and a smallest bet above zero");
+  const state: Draft = {
+    players: stacks.map((stack, seat) => ({ seat, stack, committed: 0, totalCommitted: 0, folded: false, allIn: false, actedAtBet: null })),
+    button,
+    smallBlindSeat: -1,
+    bigBlindSeat: -1,
+    bigBlind,
+    street: "flop",
+    status: "betting",
+    currentBet: 0,
+    minRaise: bigBlind,
+    toAct: null,
+    deadMoney: 0,
+    log: [],
+    bombPot: true,
+    ...(setup.limit ? { limit: true, bets: 0, limitBase: 0 } : {}),
+    ...(setup.potLimit && !setup.limit ? { potLimit: true } : {}),
+  };
+  for (const player of state.players) pay(player, ante, false);
+  settle(state, button);
   return state;
 }
 

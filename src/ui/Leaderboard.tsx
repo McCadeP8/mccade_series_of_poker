@@ -34,6 +34,8 @@ export interface LeaderDetail {
   icm: number | null;
   /** The table they sit at (0-based), or null once out. */
   table: number | null;
+  /** Tag Team: the one playing, then the one behind, by last name and country. */
+  team?: readonly { readonly name: string; readonly country: string }[];
 }
 
 const pct = (x: number | null) => (x === null ? "–" : `${(x * 100).toFixed(1)}%`);
@@ -93,7 +95,18 @@ export function Leaderboard({
       <tr key={r.tableSeat} className={`${r.isHero ? "lb-hero" : ""}${open ? " lb-open" : ""}`} onClick={open ? () => onOpen(r.tableSeat) : undefined}>
         <td className="lb-rank">{rank}</td>
         <td className="lb-name">
-          {r.name} <span className={`fi fi-${countryCode(d.country)} flag`} />
+          {d.team ? (
+            d.team.map((m, i) => (
+              <span key={i}>
+                {i > 0 && " / "}
+                {m.name} <span className={`fi fi-${countryCode(m.country)} flag`} />
+              </span>
+            ))
+          ) : (
+            <>
+              {r.name} <span className={`fi fi-${countryCode(d.country)} flag`} />
+            </>
+          )}
         </td>
         <td className={`lb-num lb-muted${d.table !== null && d.table === yourTable ? " lb-same-table" : ""}`}>{d.table !== null ? d.table + 1 : ""}</td>
         <td className="lb-num">{r.stack !== null ? amount(r.stack) : d.bustHand ? `Hand ${d.bustHand}` : "–"}</td>

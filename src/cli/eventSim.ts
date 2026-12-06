@@ -12,10 +12,11 @@ import { chooseSkilledAction } from "../bots/skilledBot";
 import { tempoFor, thinkTime } from "../bots/thinkTime";
 import { createRng } from "../engine/rng";
 import { bankAfter, TIME_BANK_MS, TURN_DELAY_MS } from "../game/clock";
-import { clockText, handLogSink, newTournament, playerToAct, playOut, startingPlayers, totalEntries, tourInfo, type Decider } from "../game/tournament";
+import { clockText, handLogSink, newTournament, playerToAct, seatedPerson, playOut, startingPlayers, totalEntries, tourInfo, type Decider } from "../game/tournament";
 import { eventOptions, readLibrary } from "../events/library";
 import { levelNumberAt } from "../game/session";
 import { drawField } from "../players/field";
+import { drawTeams, memberOf } from "../players/teams";
 import { isExpertIn, playSkills, SPECIALTY_NAMES, specialtyOf } from "../players/expertise";
 import { decodePool } from "../players/pool";
 
@@ -50,13 +51,17 @@ console.log(`Model: ${base.flightStarters ? base.flightStarters.join(" / ") : ba
 for (let run = 0; run < RUNS; run++) {
   const seed = FIRST_SEED + run;
   const started = Date.now();
-  const people = drawField(pool, totalEntries({ ...base, seed }), seed, base.fieldToughness ?? 0, base.buyInDollars, base.game ?? "holdem");
+  const entries = totalEntries({ ...base, seed });
+  // Tag Team: two people to an entry (persons 0..entries-1, then each one's partner).
+  const people = base.tagTeam
+    ? drawTeams(pool, entries, seed, base.fieldToughness ?? 0, base.buyInDollars, base.game ?? "holdem")
+    : drawField(pool, entries, seed, base.fieldToughness ?? 0, base.buyInDollars, base.game ?? "holdem");
   const rng = createRng(seed);
   const banks: number[] = [];
   const decide: Decider = (t, tableId, legal) => {
     const id = playerToAct(t, tableId)!;
     const table = t.tables[tableId]!;
-    const p = people[t.players[id]!.person]!;
+    const p = people[seatedPerson(t, id)]!;
     const bank = banks[id] ?? TIME_BANK_MS;
     const action = chooseSkilledAction(botView(table.hand!, legal.seat), legal, playSkills(p, table.hand!.config.game), rng, { equityTrials: 12, tournament: tourInfo(t, id) });
     const ms = thinkTime({ betting: table.hand!.betting, legal, action, tempo: tempoFor(p.id) * (t.options.thinkScale ?? 1), bankLeft: bank, delay: TURN_DELAY_MS, rng, game: table.hand!.config.game });
@@ -141,6 +146,7 @@ for (let run = 0; run < RUNS; run++) {
       heroId: null,
       names: people.map((p) => `${p.firstName} ${p.lastName}`),
       reEntry: base.reEntry ? { ...base.reEntry, skills: people.map((p) => p.skills) } : undefined,
+      ...(base.tagTeam ? { tagTeam: { offset: entries, members: people.map(memberOf) } } : {}),
     }),
     decide,
     (now) => {

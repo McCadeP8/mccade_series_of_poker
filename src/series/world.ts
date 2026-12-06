@@ -19,6 +19,7 @@ import type { EventDef } from "../events/library";
 import { eventOptions } from "../events/library";
 import type { Player } from "../players/createPlayer";
 import { drawField, fieldToughness, type Quality } from "../players/field";
+import { drawTeams, memberOf } from "../players/teams";
 import { createRng } from "../engine/rng";
 import { describeHand, rankHand } from "../engine/handRank";
 import { cardFromString } from "../engine/cards";
@@ -89,7 +90,12 @@ export function planFields(events: readonly EventDef[], pool: readonly Player[],
     const busy = new Set<number>();
     for (const p of placed) if (overlap(p.times, times)) for (const id of p.ids) busy.add(id);
     const free = busy.size ? pool.filter((p) => !busy.has(p.id)) : pool;
-    const field = drawField(free, count, seed, fieldToughness(options.fieldToughness ?? 0, quality), e.buyIn, options.game ?? "holdem");
+    const toughness = fieldToughness(options.fieldToughness ?? 0, quality);
+    // Tag Team: two players to an entry. The field holds persons 1 and up: the other entries' players, then every
+    // partner, the first of them waiting for you (you choose your own when you register: `withPartner`).
+    const field = options.tagTeam
+      ? drawTeams(free, count + 1, seed, toughness, e.buyIn, options.game ?? "holdem").slice(1)
+      : drawField(free, count, seed, toughness, e.buyIn, options.game ?? "holdem");
     const ids = field.map((p) => p.id);
     out.set(e.number, ids);
     placed.push({ times, ids: new Set(ids) });
@@ -106,7 +112,36 @@ export function fieldInit(opponentIds: readonly number[], byId: ReadonlyMap<numb
 export function startEvent(e: EventDef, seed: number, heroName: string, opponents: readonly Player[]): Tournament {
   const options = worldOptions(e, seed);
   const reEntry = options.reEntry ? { ...options.reEntry, skills: [null, ...opponents.map((p) => p.skills)] } : undefined;
-  return newTournament({ ...options, reEntry, names: [heroName, ...opponents.map((p) => `${p.firstName} ${p.lastName}`)] });
+  const tagTeam = options.tagTeam ? { tagTeam: { offset: totalEntries(options), members: [null, ...opponents.map(memberOf)] } } : {};
+  return newTournament({ ...options, reEntry, ...tagTeam, names: [heroName, ...opponents.map((p) => `${p.firstName} ${p.lastName}`)] });
+}
+
+/**
+ * Tag Team: you and the partner you chose, put into the event as you register.
+ * Your partner takes the place in the field kept for yours (person `offset`):
+ * the field's ids, the tournament's names and the team plan's view of them.
+ * Returns the new field (pool ids, persons 1 and up) and tournament.
+ */
+export function withPartner(t: Tournament, field: readonly number[], partner: Player, heroName: string): { field: number[]; tour: Tournament } {
+  const offset = t.options.tagTeam?.offset ?? 0;
+  const slot = offset - 1;
+  const ids = field.slice();
+  // Whoever held the slot gives it up; if your partner was in the field already (as someone else's), they swap.
+  const was = ids.indexOf(partner.id);
+  if (was >= 0 && was !== slot) ids[was] = ids[slot]!;
+  ids[slot] = partner.id;
+  const names = t.options.names.slice();
+  const partnerName = `${partner.firstName} ${partner.lastName}`;
+  if (was >= 0 && was !== slot) names[was + 1] = names[offset]!;
+  names[0] = heroName;
+  names[offset] = partnerName;
+  const members = (t.options.tagTeam?.members ?? []).slice();
+  if (was >= 0 && was !== slot) members[was + 1] = members[offset] ?? null;
+  members[offset] = memberOf(partner);
+  const options = { ...t.options, names, tagTeam: { ...t.options.tagTeam, offset, members } };
+  const name = (person: number) => `${names[person] ?? ""} / ${names[person + offset] ?? ""}`;
+  const players = t.players.map((p) => (p.team ? { ...p, name: name(p.person) } : p));
+  return { field: ids, tour: { ...t, options, players } };
 }
 
 /** The series time a tournament has reached: its day's start plus the time played that day. */
@@ -275,7 +310,9 @@ export function finalSummary(t: Tournament): FinalSummary {
     .map((p) => {
       const place = placeIn(t, p.id) ?? t.players.length;
       const bounties = t.bounties?.won[p.id] ?? 0;
-      return { entry: p.entry, place, prize: t.payouts[place - 1] ?? 0, ...(bounties > 0 ? { bounties } : {}) };
+      // Tag Team: the prize is split evenly with your partner.
+      const share = t.options.tagTeam ? 0.5 : 1;
+      return { entry: p.entry, place, prize: (t.payouts[place - 1] ?? 0) * share, ...(bounties > 0 ? { bounties } : {}) };
     });
   return {
     kind: "final",

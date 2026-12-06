@@ -26,7 +26,8 @@ import { buildHandLog, type HandLog } from "../engine/handLog";
 import type { HandResult } from "../engine/pots";
 import { createRng } from "../engine/rng";
 import { bountyValue, drawEnvelope, knockedOutBy, mysteryEnvelopes, splitBounty, type BountyPaid, type BountyRules, type BountyState } from "./bounty";
-import { DEFAULT_LEVELS, gameSetup, levelIndexAt, levelNumberAt, levelStartMs, type BlindLevel, type Session, type SessionOptions } from "./session";
+import { dealtTo, manualPlan, newTeamSeat, tagged, tagNow, teamPlan, AVERAGE_MEMBER, type TagMember, type TagPlan, type TagReason, type TeamSeat } from "./tagTeam";
+import { DEFAULT_LEVELS, gameSetup, levelIndexAt, levelNumberAt, levelStartMs, type BlindLevel, type Session, type SessionOptions, type TablePlayer } from "./session";
 
 export interface TournamentOptions {
   readonly seed: number;
@@ -150,6 +151,8 @@ export interface TournamentOptions {
   readonly potLimit?: boolean;
   /** The game dealt: Hold'em if missing, or Omaha (four hole cards; `omaha8` splits the pot high and low). */
   readonly game?: GameKind;
+  /** Double Board Bomb Pot: every hand everyone antes, the flop comes with no betting before it, and two boards split each pot (see `HandSetup.bombPot`). */
+  readonly bombPot?: boolean;
   /**
    * Each flight's Day 1 level length (ms), where it differs from the structure's
    * (the WSOP's late-night flight F of the Mini Mystery Millions plays 20-minute
@@ -195,6 +198,17 @@ export interface TournamentOptions {
    * See `bracketStages`.
    */
   readonly bracket?: { readonly rounds: readonly BracketRound[] };
+  /**
+   * Tag Team: each entry is a team of two sharing one stack and one seat
+   * (`tagTeam.ts`). The partner of person p is person p + `offset` (the names
+   * and the field hold both; `newTournament` sets `offset` to the total entries
+   * when it's missing). `members`: each person as their team's plan sees them
+   * (null for you: an average player). Between hands each team may tag; yours
+   * tags when you ask (`requestTag`), your partner hands the seat back after
+   * their stint, and both of you must play a round of blinds before late
+   * registration closes.
+   */
+  readonly tagTeam?: { readonly offset?: number; readonly members?: readonly (TagMember | null)[] };
   readonly reEntry?: {
     readonly maxReEntries: number;
     /**
@@ -519,6 +533,8 @@ export interface TourPlayer {
   readonly name: string;
   readonly stack: number;
   readonly isHero: boolean;
+  /** Tag Team: who of the team is in the seat, and what each has done. */
+  readonly team?: TeamSeat;
 }
 
 export interface TableState {
@@ -573,6 +589,8 @@ export type TourEvent =
   | { readonly type: "registrationClosed"; readonly entries: number; readonly clockMs: number }
   /** A bracket match is seated (`match`: index into `bracket.matches`). */
   | { readonly type: "match"; readonly match: number; readonly table: number; readonly clockMs: number }
+  /** Tag Team: `person` tags in for their teammate at entry `player`. */
+  | { readonly type: "tag"; readonly player: number; readonly person: number; readonly reason: TagReason; readonly table: number; readonly clockMs: number }
   /** A day is over: chips bagged, then everyone left redrawn over `tables` tables for day `day + 1`. */
   | {
       readonly type: "dayEnd";
@@ -630,6 +648,42 @@ export interface Arrival {
 /** An entry's name: the person's, with "#2" and up on re-entries. */
 export const entryName = (name: string, entry: number) => (entry > 1 ? `${name} #${entry}` : name);
 
+// ---------------------------------------------------------------- tag team
+
+/** Tag Team: the partner of a team's own person. */
+export const partnerOf = (o: Pick<TournamentOptions, "tagTeam">, person: number) => person + (o.tagTeam?.offset ?? 0);
+/** Who is in an entry's seat: its own person, or (Tag Team) their partner. */
+export function seatedPerson(t: Pick<Tournament, "players" | "options">, id: number): number {
+  const p = t.players[id];
+  if (!p) return id;
+  return p.team?.playing === 1 ? partnerOf(t.options, p.person) : p.person;
+}
+const personName = (o: Pick<TournamentOptions, "names">, person: number) => o.names[person] ?? `Player ${person + 1}`;
+/** The name of whoever is in an entry's seat. */
+export const seatedName = (t: Pick<Tournament, "players" | "options">, id: number) => (t.players[id]?.team ? personName(t.options, seatedPerson(t, id)) : (t.players[id]?.name ?? ""));
+/** A team's name, as the WSOP lists them: "Andy Chen / Jie Chen". */
+export const teamName = (o: Pick<TournamentOptions, "names" | "tagTeam">, person: number) => `${personName(o, person)} / ${personName(o, partnerOf(o, person))}`;
+/** A new entry's name and (Tag Team) seat. */
+const entryIdentity = (o: TournamentOptions, person: number, entry: number, atMs: number) =>
+  o.tagTeam ? { name: teamName(o, person), team: newTeamSeat(atMs) } : { name: entryName(personName(o, person), entry) };
+
+/** The plan a team swaps by: yours is up to you (`manualPlan`); the others' from their two players. */
+export function planOf(t: Pick<Tournament, "options">, person: number): TagPlan {
+  const o = t.options;
+  const member = (p: number) => o.tagTeam?.members?.[p] ?? AVERAGE_MEMBER;
+  const partner = partnerOf(o, person);
+  return person === o.heroId ? manualPlan(o.seed, member(partner)) : teamPlan(o.seed, person, member(person), member(partner));
+}
+
+/** Tag Team: asks to tag your partner in (or yourself back in) at your next hand. Asking again takes it back. */
+export function requestTag(t: Tournament, id: number): Tournament {
+  const p = t.players[id];
+  if (!p?.team) return t;
+  const players = t.players.slice();
+  players[id] = { ...p, team: { ...p.team, request: !p.team.request } };
+  return { ...t, players };
+}
+
 // ---------------------------------------------------------------- setup
 
 function shuffled<T>(items: readonly T[], rng: () => number): T[] {
@@ -673,6 +727,7 @@ export function newTournament(options: TournamentOptions): Tournament {
   if (playerCount < 2) throw new Error("A tournament needs at least two players");
   if (seatsPerTable < 2) throw new Error("A table needs at least two seats");
   if (options.bracket) return newBracket(options);
+  if (options.tagTeam && options.tagTeam.offset === undefined) options = { ...options, tagTeam: { ...options.tagTeam, offset: totalEntries(options) } };
   const flights = options.flights ?? 1;
   if (flights > 1 && dayPlans(options).length === 0) throw new Error("Starting flights need tournament days (days or dayLevels)");
   const rng = createRng(options.seed);
@@ -692,7 +747,7 @@ export function newTournament(options: TournamentOptions): Tournament {
       person,
       entry: 1,
       flight: flightOfPerson(person),
-      name: options.names[person] ?? `Player ${person + 1}`,
+      ...entryIdentity(options, person, 1, 0),
       stack: options.startingStack,
       isHero: person === options.heroId,
     }));
@@ -1140,6 +1195,8 @@ export function dealAt(t: Tournament, tableId: number): Tournament {
   const levelClock = levelClockOf(t, table);
   const levelIndex = levelIndexAt(levelClock, clockMs);
   const blinds = levelClock.levels[levelIndex]!;
+  // Tag Team: between hands each team at the table may tag; then the hand and its blinds go to whoever is in.
+  if (o.tagTeam) t = tagAtTable(t, table, order, { button, small, big, previousBig: table.bigBlindChair }, clockMs, blinds.bigBlind);
   const hand = dealHand({
     stacks: seats.map((id) => t.players[id]!.stack),
     button: engineButton,
@@ -1170,6 +1227,41 @@ export function dealAt(t: Tournament, tableId: number): Tournament {
     handForHandFrom,
   };
   return settleTable({ ...t, handsDealt: handNumber }, dealt);
+}
+
+/** Tag Team, as a hand is dealt: each team at the table tags if it wants to, then hands and blinds go to whoever is in. */
+function tagAtTable(t: Tournament, table: TableState, order: readonly number[], at: { button: number; small: number; big: number; previousBig: number }, clockMs: number, bigBlind: number): Tournament {
+  const players = t.players.slice();
+  const events: TourEvent[] = [];
+  const close = t.registrationOpen ? closeFor(t, laneOf(t, table.flight)) : -Infinity;
+  const levelMs = levelClockOf(t, table).levelMs;
+  const left = playersLeft(t);
+  const paid = t.payouts.length;
+  const bigMoment = activeTables(t).length === 1 || (!t.registrationOpen && left > paid && left <= Math.ceil(paid * 1.12) + 1);
+  const dayLeftMs = dayEndFor(t, table) - clockMs;
+  for (const chair of order) {
+    const id = table.chairs[chair];
+    if (id === null || id === undefined) continue;
+    const p = players[id]!;
+    if (!p.team) continue;
+    let seat = p.team;
+    const reason = tagNow(planOf(t, p.person), seat, {
+      clockMs,
+      dayStartMs: t.dayStartMs,
+      closeMs: close,
+      levelMs,
+      stackBb: p.stack / Math.max(1, bigBlind),
+      blindsJustPassed: at.previousBig === chair,
+      bigMoment,
+      dayLeftMs,
+    });
+    if (reason) {
+      seat = tagged(seat, clockMs, reason);
+      events.push({ type: "tag", player: id, person: seat.playing === 1 ? partnerOf(t.options, p.person) : p.person, reason, table: table.id, clockMs });
+    }
+    players[id] = { ...p, team: dealtTo(seat, chair === at.small && at.small !== at.button, chair === at.big) };
+  }
+  return { ...t, players, events: events.length ? [...t.events, ...events] : t.events };
 }
 
 /** Applies the action of the player to act at a table, which took `elapsedMs` of tournament time. */
@@ -1279,7 +1371,7 @@ function settleTable(t: Tournament, table: TableState): Tournament {
     label: handLabel(table),
     startClockMs: table.handStartMs,
     endClockMs: clockMs,
-    players: table.seats.map((id) => ({ name: players[id]!.name, tableSeat: id, isHero: players[id]!.isHero, place: placeFor(id) })),
+    players: table.seats.map((id) => ({ name: seatedName({ players, options: t.options }, id), tableSeat: id, isHero: players[id]!.isHero, place: placeFor(id) })),
   });
   handLogSink.current?.(log);
   // Bots who bust while registration is open may buy in again (you choose on screen: `reEnter`).
@@ -1524,7 +1616,7 @@ function registration(t: Tournament): Tournament {
       person: arrival.person,
       entry: arrival.entry,
       flight: arrival.flight,
-      name: entryName(t.options.names[arrival.person] ?? `Player ${arrival.person + 1}`, arrival.entry),
+      ...entryIdentity(t.options, arrival.person, arrival.entry, arrival.atMs),
       stack: t.options.startingStack,
       isHero: arrival.person === t.options.heroId,
     };
@@ -1960,7 +2052,7 @@ export function tableView(t: Tournament, tableId: number, opponentNames: readonl
   });
   return {
     options,
-    players: t.players.map((p) => ({ name: p.name, stack: p.stack, isHero: p.isHero })),
+    players: t.players.map((p) => ({ name: seatedName(t, p.id), stack: p.stack, isHero: p.isHero, ...(p.team ? { team: teamView(t, p) } : {}) })),
     button: table.chairs[table.buttonChair] ?? -1,
     handNumber: table.handNumber,
     levelIndex: table.levelIndex,
@@ -1978,6 +2070,14 @@ export function tableView(t: Tournament, tableId: number, opponentNames: readonl
     handLabel: handLabel(table),
     handStartMs: table.handStartMs,
   };
+}
+
+/** Tag Team: who is in front at the seat and who sits behind. */
+function teamView(t: Tournament, p: TourPlayer): NonNullable<TablePlayer["team"]> {
+  const own = p.person;
+  const partner = partnerOf(t.options, own);
+  const [playingPerson, behindPerson] = p.team!.playing === 1 ? [partner, own] : [own, partner];
+  return { playing: personName(t.options, playingPerson), behind: personName(t.options, behindPerson), playingPerson, behindPerson };
 }
 
 /**

@@ -18,8 +18,21 @@ import type { HandResult } from "../engine/pots";
 import { createRng } from "../engine/rng";
 
 /** The game and betting a hand is dealt with, from the event's options (only what's set, so Hold'em hands stay as they were). */
-export function gameSetup(o: { readonly limit?: boolean; readonly potLimit?: boolean; readonly game?: GameKind }): { limit?: true; potLimit?: true; game?: GameKind } {
-  return { ...(o.limit ? { limit: true } : {}), ...(o.potLimit && !o.limit ? { potLimit: true } : {}), ...(o.game && o.game !== "holdem" ? { game: o.game } : {}) };
+export function gameSetup(o: { readonly limit?: boolean; readonly potLimit?: boolean; readonly game?: GameKind; readonly bombPot?: boolean }): {
+  limit?: true;
+  potLimit?: true;
+  game?: GameKind;
+  bombPot?: true;
+  boards?: 2;
+  anteType?: "each";
+} {
+  return {
+    ...(o.limit ? { limit: true } : {}),
+    ...(o.potLimit && !o.limit ? { potLimit: true } : {}),
+    ...(o.game && o.game !== "holdem" ? { game: o.game } : {}),
+    // A bomb pot: the level's ante from everyone, two boards.
+    ...(o.bombPot ? { bombPot: true, boards: 2, anteType: "each" } : {}),
+  };
 }
 
 export interface BlindLevel {
@@ -65,6 +78,8 @@ export interface TablePlayer {
   readonly name: string;
   readonly stack: number;
   readonly isHero: boolean;
+  /** Tag Team: the teammate in the seat (in front) and the one behind them. */
+  readonly team?: { readonly playing: string; readonly behind: string; readonly playingPerson: number; readonly behindPerson: number };
 }
 
 export interface SessionOptions {
@@ -101,6 +116,8 @@ export interface SessionOptions {
   readonly potLimit?: boolean;
   /** The game dealt: Hold'em if missing, or Omaha (four hole cards; `omaha8` splits the pot high and low). */
   readonly game?: GameKind;
+  /** Double Board Bomb Pot: every hand everyone antes, the flop comes with no betting before it, and two boards split each pot (see `HandSetup.bombPot`). */
+  readonly bombPot?: boolean;
 }
 
 export interface Session {
