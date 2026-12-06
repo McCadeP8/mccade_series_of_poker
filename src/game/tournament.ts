@@ -301,12 +301,14 @@ export function entryPlan(options: Pick<TournamentOptions, "seed" | "lateRegistr
   const count = poisson(late.poolSize * late.joinChance, rng);
   // Given how many come, a Poisson process puts their times uniformly at random; the rush lands at the end.
   const draw = () => Math.floor(rng() < late.rushShare ? late.rushFromMs + rng() * (late.closeMs - late.rushFromMs) : rng() * late.rushFromMs);
-  // Day 2 arrivals are thinned (a time drawn there is kept at `nextDayRate`, else drawn again).
+  // Day 2 arrivals come at `nextDayRate` times the Day 1 rate: a time drawn is
+  // kept with chance (its day's rate ÷ the higher rate), else drawn again.
   const from = late.nextDayFromMs ?? Infinity;
   const rate = late.nextDayRate ?? 1;
+  const top = Math.max(1, rate);
   return Array.from({ length: count }, () => {
     let at = draw();
-    for (let i = 0; i < 20 && at >= from && rng() >= rate; i++) at = draw();
+    for (let i = 0; i < 20 && rng() >= (at >= from ? rate : 1) / top; i++) at = draw();
     return at;
   }).sort((a, b) => a - b);
 }

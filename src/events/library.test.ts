@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { levelStartMs } from "../game/session";
 import { entryPlan, newTournament, totalEntries } from "../game/tournament";
-import { eventOptions, extendLevels, MIN_LEVELS, NEXT_DAY_RATE, parseCsv, readLibrary } from "./library";
+import { eventOptions, extendLevels, LATE_NEXT_DAY_RATE, MIN_LEVELS, NEXT_DAY_RATE, parseCsv, readLibrary } from "./library";
 
 const library = readLibrary(readFileSync("data/events/events.csv", "utf8"), readFileSync("data/events/structures.csv", "utf8"));
 
@@ -81,8 +81,15 @@ describe("event library", () => {
     expect(share({ ...late, nextDayRate: 1 })).toBeGreaterThan(0.4);
     expect(share(late)).toBeGreaterThan(0.15);
     expect(share(late)).toBeLessThan(0.33);
-    // One Day 1 (high rollers take many Day 2 entries): the even rate.
-    expect(eventOptions(library.events.find((x) => x.number === 2)!).lateRegistration!.nextDayFromMs).toBeUndefined();
+    // Other events (one Day 1, or a small flighted field such as a high roller): Day 2 takes more, as pros skip Day 1.
+    const two = eventOptions(library.events.find((x) => x.number === 2)!).lateRegistration!;
+    expect(two.nextDayRate).toBe(LATE_NEXT_DAY_RATE);
+    expect(eventOptions(library.events.find((x) => x.number === 11)!).lateRegistration!.nextDayRate).toBe(LATE_NEXT_DAY_RATE);
+    const day2Share = (l: typeof two) => {
+      const times = [1, 2, 3, 4].flatMap((seed) => entryPlan({ seed, lateRegistration: { ...l, joinChance: 2000 / l.poolSize } }));
+      return times.filter((t) => t >= two.nextDayFromMs!).length / times.length;
+    };
+    expect(day2Share(two)).toBeGreaterThan(day2Share({ ...two, nextDayRate: 1 }) + 0.15);
   });
 
   it("sizes each flight from its real entries (the Main Event's 1D was six times 1A), late entries too", () => {

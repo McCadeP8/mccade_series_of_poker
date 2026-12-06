@@ -54,8 +54,10 @@ export interface EventDef {
    * set from real results. 1.35 is about 20 hands an hour at a full table
    * instead of 25: the Main Event (no shot clock, the biggest buy-in most of its
    * players ever pay) and the big recreational and Seniors fields play slower.
-   * Below 1 is quicker: the $10,000 Omaha Hi-Lo and Big O fields are pros
-   * (0.7 and 0.8: about 24 hands an hour instead of 20).
+   * Below 1 is quicker: pro fields. The $10,000 Omaha Hi-Lo and Big O (0.7 and
+   * 0.8: about 24 hands an hour instead of 20); the high rollers and $10,000
+   * championships that bust faster than the usual pace allows (0.7: about 30
+   * hands an hour, as a shot clock and pros give).
    */
   readonly thinkScale?: number;
   /**
@@ -359,20 +361,28 @@ export function reEntryShare(allowed: number, closeMs: number): number {
 export const START_SHARE = 0.55;
 
 /**
- * Registration open into Day 2 in an event with Day 1 flights: Day 2 arrivals
- * come at this rate (per hour) against Day 1's. With flights to pick from, most
- * players start on one; a Day 2 entry is the exception. (One-day-1 events, high
- * rollers above all, take many Day 2 entries and keep the even rate.) The 2026 Main Event took 1,131 of its 9,208 entries on Day 2
+ * Registration open into Day 2 in a big flighted field (2,000 entries or more):
+ * Day 2 arrivals come at this rate (per hour) against Day 1's. With flights to
+ * pick from, most players start on one; a Day 2 entry is the exception. The 2026 Main Event took 1,131 of its 9,208 entries on Day 2
  * (12%); arriving evenly over the whole window would put about 21% there.
  */
 export const NEXT_DAY_RATE = 0.43;
+/**
+ * Every other event whose registration runs into Day 2 (one Day 1, or a small
+ * flighted field): Day 2 arrivals come at three times Day 1's rate. Pros skip
+ * Day 1 and buy in as Day 2 starts: real 2026 Day 1s took 58-75% of entries
+ * (#11 64%, #19 72%, #24 69%, #36 58%, #90 65%, #94 64%); arriving evenly put
+ * 77-91% there.
+ */
+export const LATE_NEXT_DAY_RATE = 3;
 
 /** Late registration that runs past Day 1's last level: when Day 2 starts, and its slower arrival rate. */
 function nextDay(e: EventDef, closeMs: number): { nextDayFromMs?: number; nextDayRate?: number } {
   const day1 = e.days?.[0]?.levels;
-  if (!day1 || e.flights < 2) return {};
+  if (!day1) return {};
   const end = levelStartMs({ levels: e.levels }, day1);
-  return end < closeMs ? { nextDayFromMs: end, nextDayRate: NEXT_DAY_RATE } : {};
+  const rate = e.flights > 1 && e.expectedEntries >= 2000 ? NEXT_DAY_RATE : LATE_NEXT_DAY_RATE;
+  return end < closeMs ? { nextDayFromMs: end, nextDayRate: rate } : {};
 }
 
 /** Each flight's share of the field, from its real entries. */

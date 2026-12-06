@@ -29,7 +29,16 @@ const SCALE = Number(process.argv.find((a) => a.startsWith("--scale="))?.split("
 const found = library.events.find((e) => e.number === NUMBER);
 if (!found) throw new Error(`No event ${NUMBER} in the library`);
 const event =
-  SCALE === 1 ? found : { ...found, expectedEntries: Math.round(found.expectedEntries * SCALE), placesPaid: Math.max(9, Math.round(found.placesPaid * SCALE)), prizes: found.prizes * SCALE };
+  SCALE === 1
+    ? found
+    : {
+        ...found,
+        expectedEntries: Math.round(found.expectedEntries * SCALE),
+        placesPaid: Math.max(9, Math.round(found.placesPaid * SCALE)),
+        prizes: found.prizes * SCALE,
+        // A day that ends at a count ("F715") shrinks with the field; final-table counts (10 or fewer) stay.
+        days: found.days?.map((d) => (d.playersLeft !== undefined && d.playersLeft > 10 ? { ...d, playersLeft: Math.max(10, Math.round(d.playersLeft * SCALE)) } : d)),
+      };
 const pool = decodePool(JSON.parse(readFileSync("public/players.json", "utf8")));
 const base = eventOptions(event);
 const money = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;

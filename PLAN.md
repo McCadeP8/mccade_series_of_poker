@@ -668,6 +668,20 @@ The series becomes a live world: every event runs on one series clock whether yo
     - The $10K-$25K high rollers #11, #19 and #47 keep 40-66% of entries so far at the end of Day 1, against about 32-50% real.
     - A scaled sim of #87 ends Day 1 at once, because its day ends at 715 players left, a count that `--scale` doesn't shrink.
 
+**All 75 playable events against real Day 1s (December 5, 2026)**: every playable event simmed twice (big fields at `--scale`) against its real 2026 Day 1 survival from PokerNews: players bagged ÷ Day 1 entries, 67 events with a real figure.
+  - High rollers and $10,000 championships kept too many players. Two causes:
+    - They seat too many entries on Day 1. Real ones seat 58-75% (pros skip Day 1 and buy in as Day 2 starts); arriving evenly put 77-91% there, and fresh late stacks bag easily. Now every event whose registration runs into Day 2, except big flighted fields (2,000+ entries: the Main, #18, #89), takes Day 2 arrivals at three times the Day 1 rate (`LATE_NEXT_DAY_RATE`).
+    - They bust faster than the usual pace allows: `think_scale` 0.7 (about 30 hands an hour, as a shot clock and pros give) for #11, 24, 38, 41, 47, 48, 55, 75; 0.9 for #19.
+  - `--scale` now shrinks a day that ends at a player count (#87's "F715"), so a scaled #87 no longer ends Day 1 at once. #87 now lands at 15-17% (real 15%).
+  - Result, real % / sim % (two seeds; * more than 3 points and 15% off):
+    #1 3.9 / 3-4; #2 34 / 33-36; #3 15 / 16; #4 22 / 22-23; #5 17 / 16-18; #6 17.3 / 17-21; #9 48 / 50-53; #10 5 / 6; #11 50.4 / 56-57; #13 7.3 / 7-8; #15 4.4 / 3-4; #16 17.7 / 21-24 *; #19 31.6 / 34-42 *; #21 16 / 16-17; #22 13.7 / 10 *; #23 48.5 / 49-54; #24 27.1 / 28-29; #25 4 / 4-5; #26 16.5 / 17-18; #30 20.6 / 23-24; #32 30 / 28; #33 39 / 37-41; #34 19.1 / 23 *; #35 7.4 / 6; #36 46.3 / 41-47; #38 46 / 51-53; #39 36.8 / 32-34; #40 20 / 19-20; #41 55 / 58-60; #42 36 / 36-41; #43 5.9 / 7; #46 22.5 / 24-26; #47 33.4 / 43-44 *; #48 45.8 / 46-49; #50 26 / 30-31 *; #53 5.8 / 5-8; #55 37 / 40-42; #56 4.6 / 6; #57 5.7 / 3-5; #59 15 / 13-14; #61 25 / 25-28; #62 18 / 17; #63 5.4 / 6; #65 15.7 / 14-16; #68 22.8 / 20-21; #69 22.6 / 20-22; #70 37 / 34-36; #72 7.4 / 8-9; #73 34.2 / 34; #75 48.1 / 47; #76 38 / 40-45; #78 10.7 / 13-14; #79 12.6 / 13-14; #81 5 / 6; #82 76 / 76-77; #85 3.1 / 3-4; #86 7.5 / 7-8; #87 15 / 15-17; #88 3.4 / 3; #89 30 / 31-32; #90 38.9 / 33-37; #93 11.3 / 13-14; #94 36.4 / 33-39; #95 13.5 / 14; #96 18 / 18; #98 6.3 / 7-8; #99 8.1 / 11-12 *.
+  - Matched within 3 points (or 15%): 60 of 67. Still off:
+    - #47 $25K PLO: 43-44 against 33; pace doesn't move it.
+    - #22 $1,500 Big O: 10 against 13.7.
+    - Four cheap Hold'em Day 1s, 3-5 points high: #16, #34, #50, #99. A quicker pace would fix them, but these are recreational fields and that story doesn't fit.
+    - #19 swings 34-42 by seed.
+  - No real Day 1 figure for #29, the bounty super turbos (#31, 44, 84, 100) or #51 (checked by end level before), or the heads-up bracket #7.
+
 **Readiness of the 100 events (December 5, 2026)**: ready to roll: the 75 playable events, the seven above included (the Main's Day 2 and 3 still run fast). Not started (25):
   - 17 mixed: #14, 20, 27, 28, 37, 45, 52, 54, 60, 64, 71, 74, 77, 80, 91, 92, 97. This counts Mixed Triple Draw and Pick Your PLO.
   - 5 draw: #8, 12, 17, 58, 67.
