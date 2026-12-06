@@ -5,6 +5,7 @@
 import type { BettingState } from "./betting";
 import type { Card } from "./cards";
 import { holeCardCount, isHiLo, rankHigh, rankLow, type GameKind, type LowHand } from "./games";
+import { isDraw, rankDraw } from "./draw";
 import type { HandRank } from "./handRank";
 import { isStud, rankRazz } from "./stud";
 
@@ -170,6 +171,17 @@ export function resolveHand(
   if (state.status === "uncontested") {
     // The last player standing wins without showing a hand.
     scores = state.players.map((p) => (p.folded ? null : 0));
+  } else if (isDraw(game)) {
+    // Draw games: no board; the lowest hand wins (scored negated, so the best is the highest).
+    const lows = state.players.map((p) => {
+      if (p.folded) return null;
+      const cards = holeCards[p.seat];
+      if (!cards || cards.length !== holeCardCount(game)) throw new Error(`Seat ${p.seat} is at showdown without ${holeCardCount(game)} cards`);
+      return rankDraw(game, cards);
+    });
+    const { results, winnings } = awardPots(pots, lows.map((l) => (l ? -l.score : null)), state.button);
+    const finalStacks = state.players.map((p) => p.stack + winnings[p.seat]! + refunds[p.seat]!);
+    return { pots: results, refunds, winnings, finalStacks, ranks: state.players.map(() => null), lows };
   } else {
     const stud = isStud(game);
     // Stud: seven cards each, or six and the one community card when the deck ran short.

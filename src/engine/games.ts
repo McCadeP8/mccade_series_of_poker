@@ -14,11 +14,17 @@ import { bestFive, rankHand, scoreFive, type HandRank } from "./handRank";
  * stud: Seven Card Stud, the best five of a player's seven cards. stud8: the pot
  * split high and low (8 or better). razz: the best ace-to-five low wins.
  */
-export type GameKind = "holdem" | "omaha" | "omaha8" | "omaha5" | "bigO" | "stud" | "stud8" | "razz";
+export type GameKind = "holdem" | "omaha" | "omaha8" | "omaha5" | "bigO" | "stud" | "stud8" | "razz" | "draw27" | "triple27" | "tripleA5" | "badugi";
+
+/** The draw games (`draw.ts`): no board, cards swapped between betting rounds, low wins. */
+export const isDrawGame = (game: GameKind = "holdem") => game === "draw27" || game === "triple27" || game === "tripleA5" || game === "badugi";
 
 /** Cards a player holds at the end: two in Hold'em, four or five in Omaha, seven in Stud. */
 export const holeCardCount = (game: GameKind = "holdem") =>
-  game === "holdem" ? 2 : game === "omaha5" || game === "bigO" ? 5 : game === "stud" || game === "stud8" || game === "razz" ? 7 : 4;
+  game === "holdem" ? 2
+  : game === "omaha5" || game === "bigO" || game === "draw27" || game === "triple27" || game === "tripleA5" ? 5
+  : game === "stud" || game === "stud8" || game === "razz" ? 7
+  : 4;
 export const isHiLo = (game: GameKind = "holdem") => game === "omaha8" || game === "bigO" || game === "stud8";
 /** The Omaha games (exactly two hole cards in every hand). */
 export const isOmaha = (game: GameKind = "holdem") => game === "omaha" || game === "omaha8" || game === "omaha5" || game === "bigO";
@@ -170,6 +176,17 @@ export function paceOf(game: GameKind = "holdem", limit = false): GamePace {
       handOverheadMs: 45_000 + (hiLo ? 4_000 : 0),
       overheadPerPlayerMs: 900,
       think: { preflop: 0.8, postflop: 0.6 + (hiLo ? 0.05 : 0) },
+    };
+  }
+  // Draw: no board to read, but every draw is a pass round the table, cards counted
+  // out and pitched (three in the triple draws), and players stop to decide what
+  // to keep. Single draw plays two betting rounds and often ends before the draw.
+  if (isDrawGame(game)) {
+    const triple = game !== "draw27";
+    return {
+      handOverheadMs: triple ? 50_000 : 45_000,
+      overheadPerPlayerMs: triple ? 1_200 : 700,
+      think: { preflop: triple ? 0.85 : 1, postflop: triple ? 0.6 : 1 },
     };
   }
   const extraCards = holeCardCount(game) - 2;

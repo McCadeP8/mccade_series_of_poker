@@ -162,7 +162,8 @@ export function measureHands(obs: readonly Observation[]): MeasureCounts {
     const me = log.players.find((p) => p.seat === seat);
     if (!me) continue;
     // Stud hands aren't measured yet: these measures read a Hold'em or Omaha board.
-    if (log.hand.variant === "STUD" || log.hand.variant === "STUD8" || log.hand.variant === "RAZZ") continue;
+    // Stud and the draw games aren't measured yet (no board to run out against the known hands).
+    if (["STUD", "STUD8", "RAZZ", "27SD", "27TD", "A5TD", "BADUGI"].includes(log.hand.variant)) continue;
     const mine = log.actions.filter((a) => a.seat === seat);
     const pre = mine.filter((a) => a.street === "preflop");
     const vpip = pre.some((a) => a.action === "call" || a.action === "raise" || a.action === "bet");

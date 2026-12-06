@@ -16,7 +16,7 @@ import {
   type Street,
 } from "./betting";
 import { createDeck, deal, shuffle, type Card } from "./cards";
-import { holeCardCount, type GameKind } from "./games";
+import { holeCardCount, isDrawGame, type GameKind } from "./games";
 import { resolveHand, type HandResult } from "./pots";
 import { createRng } from "./rng";
 import { bringInSeat, hasOpenPair, isStud, openerSeat } from "./stud";
@@ -46,6 +46,8 @@ export interface Hand {
   readonly board2?: readonly Card[];
   /** Cards still in the deck, top first. */
   readonly deck: readonly Card[];
+  /** Draw games: the cards thrown away so far (shuffled into a new deck if the deck runs out). */
+  readonly muck?: readonly Card[];
 }
 
 const BOARD_CARDS: Record<Street, number> = { preflop: 0, flop: 3, turn: 4, river: 5, third: 0, fourth: 0, fifth: 0, sixth: 0, seventh: 0 };
@@ -68,6 +70,7 @@ function dealBoard(betting: BettingState, board: readonly Card[], deck: readonly
 /** Shuffles, posts blinds and antes, and deals the hole cards (two each in Hold'em, four in Omaha). */
 export function dealHand(config: HandConfig): Hand {
   if (isStud(config.game)) return dealStud(config);
+  if (isDrawGame(config.game)) config = { ...config, draws: config.game === "draw27" ? 1 : 3 };
   const betting = startBetting(config);
   const deck = shuffle(createDeck(), createRng(config.seed));
   const seatCount = config.stacks.length;
@@ -82,14 +85,48 @@ export function dealHand(config: HandConfig): Hand {
     }
   }
 
+  if (isDrawGame(config.game)) return { config, betting, holeCards, board: [], deck, muck: [] };
   return { config, betting, holeCards, ...dealBoard(betting, [], deck, config.boards === 2 ? [] : undefined) };
 }
 
 /** Applies the action of the player to act, dealing the next street when a round ends. */
 export function actInHand(hand: Hand, action: Action): Hand {
+  if (action.type === "draw" || hand.betting.drawing?.length) return drawInHand(hand, action.type === "draw" ? action.discard : []);
   const betting = applyAction(hand.betting, action);
+  if (isDrawGame(hand.config.game)) return { ...hand, betting };
   if (isStud(hand.config.game)) return studDealt(hand, betting);
   return { ...hand, betting, ...dealBoard(betting, hand.board, hand.deck, hand.board2) };
+}
+
+/**
+ * Draw games: the player to draw throws away the cards at `discard` and gets as
+ * many new ones in their places. When the deck runs short, the discards (not
+ * this player's) and the folded hands are shuffled into a new deck, as dealers do.
+ */
+function drawInHand(hand: Hand, discard: readonly number[]): Hand {
+  const seat = hand.betting.toAct;
+  if (seat === null) throw new Error("Nobody is drawing");
+  const betting = applyAction(hand.betting, { type: "draw", discard });
+  const hole = hand.holeCards[seat]!;
+  if (discard.some((i) => i >= hole.length)) throw new Error(`Seat ${seat} has only ${hole.length} cards`);
+  let deck = hand.deck.slice();
+  let muck = (hand.muck ?? []).slice();
+  if (deck.length < discard.length) {
+    const dead = hand.betting.players.filter((p) => p.folded && p.seat !== seat).flatMap((p) => hand.holeCards[p.seat]!);
+    // Every card thrown away so far is dead, and so are folded hands: none is in a live hand.
+    const reshuffle = [...muck, ...dead];
+    deck = [...deck, ...shuffle(reshuffle, createRng((hand.config.seed ^ Math.imul(hand.betting.log.length + 1, 0x9e3779b1)) >>> 0))];
+    muck = [];
+  }
+  const holeCards = hand.holeCards.map((h) => h.slice());
+  const thrown: Card[] = [];
+  for (const i of [...discard].sort((a, b) => a - b)) {
+    thrown.push(hole[i]!);
+    // A deck that can't cover the draw (only possible with almost every card live) leaves the card where it is.
+    const [card] = deck.length > 0 ? deal(deck, 1) : [hole[i]!];
+    holeCards[seat]![i] = card!;
+  }
+  return { ...hand, betting, holeCards, deck, muck: [...muck, ...thrown.filter((c) => !holeCards[seat]!.includes(c))] };
 }
 
 /** Seats from the dealer's left round to the button: Stud deals each street in this order. */

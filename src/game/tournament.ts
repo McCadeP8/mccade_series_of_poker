@@ -151,6 +151,11 @@ export interface TournamentOptions {
   readonly potLimit?: boolean;
   /** The game dealt: Hold'em if missing, or Omaha (four hole cards; `omaha8` splits the pot high and low). */
   readonly game?: GameKind;
+  /**
+   * Mixed games: the games dealt in turn, each for a round (a hand per seat at
+   * the table) before the next. `game` is the first. All limit here (Mixed Triple Draw).
+   */
+  readonly rotation?: readonly GameKind[];
   /** Double Board Bomb Pot: every hand everyone antes, the flop comes with no betting before it, and two boards split each pot (see `HandSetup.bombPot`). */
   readonly bombPot?: boolean;
   /**
@@ -1205,7 +1210,7 @@ export function dealAt(t: Tournament, tableId: number): Tournament {
     ante: blinds.ante,
     anteType: "bigBlind",
     deadSmallBlind: deadSmall,
-    ...gameSetup(o),
+    ...gameSetup({ ...o, game: gameAt(o, table) }),
     seed: (o.seed + handNumber * 7919) >>> 0,
   });
   const dealt: TableState = {
@@ -1227,6 +1232,13 @@ export function dealAt(t: Tournament, tableId: number): Tournament {
     handForHandFrom,
   };
   return settleTable({ ...t, handsDealt: handNumber }, dealt);
+}
+
+/** The game the next hand at this table deals: a mixed event's rotation moves on a round (a hand per seat) at a time. */
+export function gameAt(o: Pick<TournamentOptions, "game" | "rotation" | "seatsPerTable">, table: Pick<TableState, "tableHands">): GameKind | undefined {
+  if (!o.rotation?.length) return o.game;
+  const round = Math.max(2, o.seatsPerTable ?? 6);
+  return o.rotation[Math.floor(table.tableHands / round) % o.rotation.length];
 }
 
 /** Tag Team, as a hand is dealt: each team at the table tags if it wants to, then hands and blinds go to whoever is in. */

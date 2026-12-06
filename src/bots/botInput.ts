@@ -25,7 +25,7 @@ import { createRng } from "../engine/rng";
 export const MAX_OPPONENTS = 8;
 const STREETS: readonly Street[] = ["preflop", "flop", "turn", "river"];
 const SUIT_NUM: Record<string, number> = { c: 1, d: 2, h: 3, s: 4 };
-const ACTION_NUM: Record<ActionRecord["type"], number> = { fold: 1, check: 2, call: 3, bet: 4, raise: 5, bringIn: 3 };
+const ACTION_NUM: Record<ActionRecord["type"], number> = { fold: 1, check: 2, call: 3, bet: 4, raise: 5, bringIn: 3, draw: 0 };
 
 /** The 22 player skills, each 0 to 100. See PLAN.md section 5. */
 export const SKILL_NAMES = [

@@ -14,6 +14,8 @@ import type { HandLog } from "../engine/handLog";
 import { emptyCell, handClass, type HandCell, type HandGrid } from "./analytics";
 import { describeLow, type GameKind } from "../engine/games";
 import { isStud } from "../engine/stud";
+import { describeDraw, isDraw } from "../engine/draw";
+import { dealtCards, drawGroup } from "./studStarts";
 import { studGroup, VARIANT_GAME } from "./studStarts";
 
 export interface HandRow {
@@ -105,13 +107,13 @@ export function handRow(hand: Hand, result: HandResult, seat: number, startStack
     if (winner) {
       const theirs = result.ranks[winner.i];
       const theirLow = result.lows?.[winner.i];
-      const what = game === "razz" && theirLow ? `${describeLow(theirLow)} low` : theirs ? describeHand(theirs) : "";
+      const what = isDraw(game) && theirLow ? describeDraw(game, theirLow) : game === "razz" && theirLow ? `${describeLow(theirLow)} low` : theirs ? describeHand(theirs) : "";
       beatBy = `${ctx.names[winner.i] ?? "Opponent"} (${hand.holeCards[winner.i]!.map(cardToString).join(" ")}${what ? `, ${what}` : ""})`;
     }
   }
   // Razz is won by the low hand; hi-lo games show both halves.
-  const made = !showdown ? null : game === "razz" && lowHand ? `${describeLow(lowHand)} low` : rank ? `${describeHand(rank)}${result.lows ? (lowHand ? `, low ${describeLow(lowHand)}` : ", no low") : ""}` : null;
-  const madeRank = !showdown ? null : game === "razz" && lowHand ? [-lowHand.score] : rank ? [rank.category, ...rank.tiebreak] : null;
+  const made = !showdown ? null : isDraw(game) && lowHand ? describeDraw(game, lowHand) : game === "razz" && lowHand ? `${describeLow(lowHand)} low` : rank ? `${describeHand(rank)}${result.lows ? (lowHand ? `, low ${describeLow(lowHand)}` : ", no low") : ""}` : null;
+  const madeRank = !showdown ? null : (game === "razz" || isDraw(game)) && lowHand ? [-lowHand.score] : rank ? [rank.category, ...rank.tiebreak] : null;
   return {
     ...(game !== "holdem" ? { game } : {}),
     label: ctx.label,
@@ -121,7 +123,7 @@ export function handRow(hand: Hand, result: HandResult, seat: number, startStack
     entry: ctx.entry,
     players: b.players.length,
     position: stud ? (seat === b.bigBlindSeat ? "Bring-in" : "") : (positionNames(b.players.length, b.button)[seat] ?? ""),
-    cls: stud ? studGroup(game, hand.holeCards[seat]!.slice(0, 3)) : handClass(hand.holeCards[seat]!),
+    cls: stud ? studGroup(game, hand.holeCards[seat]!.slice(0, 3)) : isDraw(game) ? drawGroup(game, dealtCards(hand, seat)) : handClass(hand.holeCards[seat]!),
     cards: hand.holeCards[seat]!.map(cardToString).join(" "),
     bigBlind: b.bigBlind,
     startStack,

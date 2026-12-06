@@ -10,6 +10,11 @@
 import type { Card } from "../engine/cards";
 import type { GameKind } from "../engine/games";
 import { isStud } from "../engine/stud";
+import { isDraw, rankDraw, type DrawGame } from "../engine/draw";
+import { dealHand, type Hand } from "../engine/hand";
+
+/** A player's cards as dealt: in draw games the hand changes, so it is dealt again from the hand's seed. */
+export const dealtCards = (hand: Hand, seat: number): readonly Card[] => (isDraw(hand.config.game) ? dealHand(hand.config).holeCards[seat]! : hand.holeCards[seat]!);
 
 /** Each Stud game's groups, best first. */
 export const STUD_GROUPS: Record<"stud" | "stud8" | "razz", readonly string[]> = {
@@ -53,14 +58,35 @@ export function studGroup(game: GameKind, three: readonly Card[]): string {
 /** A hand's starting group, as the career grid keys it: the Hold'em class as it was, "stud:Rolled up" for Stud. */
 export const studKey = (game: GameKind, group: string) => `${game}:${group}`;
 
+/**
+ * Draw games: the group a hand falls in as dealt, by its best cards now
+ * ("Pat 8 or better", "Four to a 7", "Three-card Badugi to a 7"). Kept apart
+ * from Hold'em's classes by the game's name, as Stud is.
+ */
+export function drawGroup(game: DrawGame, hand: readonly Card[]): string {
+  const low = rankDraw(game, hand);
+  if (game === "badugi") {
+    if (low.ranks.length === 4) return "Badugi dealt";
+    if (low.ranks.length === 3) return low.ranks[0]! <= 7 ? "Three-card to a 7" : "Three-card, 8 or worse";
+    return "Two cards or fewer";
+  }
+  const made = new Set(low.ranks).size === 5 && (game === "tripleA5" || Math.floor(low.score / 16 ** 5) === 0);
+  if (made && low.ranks[0]! <= 8) return "Pat 8 or better";
+  if (made && low.ranks[0]! <= 10) return "Pat 9 or 10";
+  // Draws: the most different cards of 7 or lower (aces low in A-5 only).
+  const val = (c: Card) => (c.rank === 14 ? (game === "tripleA5" ? 1 : 14) : c.rank);
+  const smooth = new Set(hand.map(val).filter((r) => r <= 7 && (game === "tripleA5" || r >= 2))).size;
+  return smooth >= 4 ? "Four to a 7" : smooth === 3 ? "Three to a 7" : "Two or fewer to a 7";
+}
+
 /** The games the career page knows, by the hand log's name for them. */
 export const VARIANT_GAME: Record<string, GameKind> = {
-  NLHE: "holdem", LHE: "holdem", PLO: "omaha", PLO8: "omaha8", LO: "omaha", O8: "omaha8", PLO5: "omaha5", BIGO: "bigO", STUD: "stud", STUD8: "stud8", RAZZ: "razz",
+  NLHE: "holdem", LHE: "holdem", PLO: "omaha", PLO8: "omaha8", LO: "omaha", O8: "omaha8", PLO5: "omaha5", BIGO: "bigO", STUD: "stud", STUD8: "stud8", RAZZ: "razz", "27SD": "draw27", "27TD": "triple27", A5TD: "tripleA5", BADUGI: "badugi",
 };
 
 /** Names for each game on the career page. */
 export const GAME_NAMES: Record<GameKind, string> = {
-  holdem: "Hold'em", omaha: "Omaha", omaha8: "Omaha Hi-Lo", omaha5: "5-card PLO", bigO: "Big O", stud: "Stud", stud8: "Stud Hi-Lo", razz: "Razz",
+  holdem: "Hold'em", omaha: "Omaha", omaha8: "Omaha Hi-Lo", omaha5: "5-card PLO", bigO: "Big O", stud: "Stud", stud8: "Stud Hi-Lo", razz: "Razz", draw27: "2-7 Single Draw", triple27: "2-7 Triple Draw", tripleA5: "A-5 Triple Draw", badugi: "Badugi",
 };
 
 export const isStudGame = (game: GameKind) => isStud(game);

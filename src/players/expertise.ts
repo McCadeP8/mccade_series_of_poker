@@ -18,19 +18,23 @@
  * the Omaha feel: reading what's showing and remembering the dead cards come
  * naturally to some players and never to others.
  *
+ * The draw games have two: "2-7 Lowball expert" (2-7 Single Draw, 2-7 and
+ * A-5 Triple Draw) and "Badugi expert", again mostly the mixed-game crowd,
+ * and everyone else a draw feel.
+ *
  * All of it comes from the player's id, overall and bankroll, so the frozen
  * pool and old saves need nothing new, and the same player is always the same.
  */
 import type { Skills } from "../bots/botInput";
 import { CENTRE, goodPlayTargets } from "../bots/skilledBot";
-import { isHiLo, type GameKind } from "../engine/games";
+import { isDrawGame, isHiLo, type GameKind } from "../engine/games";
 import { isStud } from "../engine/stud";
 import type { Player } from "./createPlayer";
 
-export type Specialty = "holdem" | "omaha" | "omahaHiLo" | "stud" | "studHiLo" | "razz";
+export type Specialty = "holdem" | "omaha" | "omahaHiLo" | "stud" | "studHiLo" | "razz" | "lowball" | "badugi";
 
 /** Each specialty's name on the badge. */
-export const SPECIALTY_NAMES: Record<Specialty, string> = { holdem: "Hold'em", omaha: "Omaha", omahaHiLo: "Omaha Hi-Lo", stud: "Stud", studHiLo: "Stud Hi-Lo", razz: "Razz" };
+export const SPECIALTY_NAMES: Record<Specialty, string> = { holdem: "Hold'em", omaha: "Omaha", omahaHiLo: "Omaha Hi-Lo", stud: "Stud", studHiLo: "Stud Hi-Lo", razz: "Razz", lowball: "2-7 Lowball", badugi: "Badugi" };
 
 export interface Expertise {
   readonly holdem: boolean;
@@ -48,6 +52,12 @@ export interface Expertise {
   readonly razz: boolean;
   /** -1 to 1, like Omaha feel: how naturally Stud comes. Any Stud badge sits near the top. */
   readonly studFeel: number;
+  /** The 2-7 draw games and A-5 Triple Draw. */
+  readonly lowball: boolean;
+  /** Badugi. */
+  readonly badugi: boolean;
+  /** -1 to 1: how naturally the draw games come (what to keep, reading draws). Either draw badge sits near the top. */
+  readonly drawFeel: number;
 }
 
 /** A steady number in [0, 1) from a player's id and a salt. */
@@ -76,6 +86,9 @@ export const EXPERT_ODDS = {
   stud: { base: -5.5, skill: 1.5, bankroll: 0.8, omahaBonus: 0 },
   studHiLo: { base: -5.9, skill: 1.45, bankroll: 0.8, omahaBonus: 2.2 },
   razz: { base: -6.1, skill: 1.45, bankroll: 0.8, omahaBonus: 2.4 },
+  // Draw: the mixed-game crowd again (a Stud badge makes one likelier, as does the other draw badge).
+  lowball: { base: -5.8, skill: 1.5, bankroll: 0.8, omahaBonus: 2.0 },
+  badugi: { base: -6.2, skill: 1.45, bankroll: 0.8, omahaBonus: 2.6 },
 } as const;
 
 export function expertChance(p: Pick<Player, "overall" | "skills">, game: Specialty, omahaExpert = false): number {
@@ -101,7 +114,11 @@ export function expertiseOf(p: Pick<Player, "id" | "overall" | "skills">): Exper
     const razz = hash01(p.id, 9) < expertChance(p, "razz", stud || studHiLo);
     const studRaw = (hash01(p.id, 10) + hash01(p.id, 11)) - 1 + (p.overall - 43.8) / 18.4 * 0.15;
     const studFeel = stud || studHiLo || razz ? 0.85 + 0.15 * hash01(p.id, 12) : Math.max(-1, Math.min(1, studRaw));
-    e = { holdem, omaha, omahaHiLo, omahaFeel, stud, studHiLo, razz, studFeel };
+    const lowball = hash01(p.id, 13) < expertChance(p, "lowball", stud || studHiLo || razz);
+    const badugi = hash01(p.id, 14) < expertChance(p, "badugi", lowball);
+    const drawRaw = (hash01(p.id, 15) + hash01(p.id, 16)) - 1 + (p.overall - 43.8) / 18.4 * 0.15;
+    const drawFeel = lowball || badugi ? 0.85 + 0.15 * hash01(p.id, 17) : Math.max(-1, Math.min(1, drawRaw * 0.7 + studFeel * 0.3));
+    e = { holdem, omaha, omahaHiLo, omahaFeel, stud, studHiLo, razz, studFeel, lowball, badugi, drawFeel };
     cache.set(p, e);
   }
   return e;
@@ -109,7 +126,8 @@ export function expertiseOf(p: Pick<Player, "id" | "overall" | "skills">): Exper
 
 /** Which specialty a game belongs to. */
 export const specialtyOf = (game: GameKind = "holdem"): Specialty =>
-  game === "holdem" ? "holdem" : game === "stud" ? "stud" : game === "stud8" ? "studHiLo" : game === "razz" ? "razz" : isHiLo(game) ? "omahaHiLo" : "omaha";
+  game === "holdem" ? "holdem" : game === "stud" ? "stud" : game === "stud8" ? "studHiLo" : game === "razz" ? "razz"
+  : game === "badugi" ? "badugi" : isDrawGame(game) ? "lowball" : isHiLo(game) ? "omahaHiLo" : "omaha";
 
 /** Whether the player is an expert in this game. */
 export const isExpertIn = (p: Pick<Player, "id" | "overall" | "skills">, game: GameKind = "holdem") => expertiseOf(p)[specialtyOf(game)];
@@ -143,9 +161,10 @@ function uncentre(name: keyof Skills, internal: number): number {
 export function playSkills(p: Pick<Player, "id" | "overall" | "skills">, game: GameKind = "holdem"): Skills {
   const e = expertiseOf(p);
   const stud = isStud(game);
-  const omaha = game !== "holdem" && !stud;
+  const draw = isDrawGame(game);
+  const omaha = game !== "holdem" && !stud && !draw;
   const expert = e[specialtyOf(game)];
-  if (!expert && !omaha && !stud) return p.skills;
+  if (!expert && !omaha && !stud && !draw) return p.skills;
   const s = { ...p.skills };
   if (expert) {
     for (const [name, by] of Object.entries(EXPERT_BOOST) as [keyof typeof EXPERT_BOOST, number][]) {
@@ -157,6 +176,9 @@ export function playSkills(p: Pick<Player, "id" | "overall" | "skills">, game: G
       const sound = uncentre(name, target);
       s[name] = clampSkill(s[name] + (sound - s[name]) * EXPERT_LEAK_FIX);
     }
+  } else if (draw) {
+    // An expert in the other draw badge has a strong feel; everyone else their own.
+    s.accuracy = clampSkill(s.accuracy + e.drawFeel * STUD_FEEL_ACCURACY);
   } else if (stud) {
     // An expert in another Stud game has a strong feel (0.85 and up); everyone else their own.
     s.accuracy = clampSkill(s.accuracy + e.studFeel * STUD_FEEL_ACCURACY);
@@ -175,6 +197,13 @@ export function playSkills(p: Pick<Player, "id" | "overall" | "skills">, game: G
  */
 export function entryWeight(p: Pick<Player, "id" | "overall" | "skills">, game: GameKind = "holdem"): number {
   const e = expertiseOf(p);
+  if (isDrawGame(game)) {
+    // Draw fields are the mixed-game crowd too: draw experts come in numbers, Stud players often, Hold'em specialists rarely.
+    if (e[specialtyOf(game)]) return 2.4;
+    if (e.lowball || e.badugi) return 1.7;
+    if (e.stud || e.studHiLo || e.razz) return 1.3;
+    return (e.holdem ? 0.4 : 1) * (1 + 0.4 * e.drawFeel);
+  }
   if (isStud(game)) {
     // Stud fields are mostly the mixed-game crowd: its experts come in numbers, Hold'em specialists mostly stay away.
     if (e[specialtyOf(game)]) return 2.2;

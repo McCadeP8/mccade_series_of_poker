@@ -66,6 +66,15 @@ export interface EventDef {
    * share. Blank: every flight the same size.
    */
   readonly flightEntries?: readonly number[];
+  /**
+   * The share of all entries that are re-entries (`re_entry_share`; blank: the
+   * usual share for the re-entries allowed and how long registration stays
+   * open, `reEntryShare`). Set from the simulation where the field re-enters
+   * less than usual, so the unique players are sized to reach the real entries:
+   * a $10,000 buy-in puts players off a second bullet (#17), and bomb pots
+   * rarely bust anyone early (#83).
+   */
+  readonly reEntryShare?: number;
   /** Day 2 on, when they start (`day_starts`: "31-May 13:00; 1-Jun 13:00"). Absent: each the next day at the start time. */
   readonly dayStarts?: readonly { readonly date: string; readonly time: string }[];
   /**
@@ -126,13 +135,13 @@ export interface Library {
 }
 
 /** Games the engine can play today. */
-export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU", "NLH TAG TEAM", "LHE", "PLO", "PLO BOMB POT", "PLO8", "O8", "BIG O", "PLO5", "STUD", "STUD8", "RAZZ"]);
+export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU", "NLH TAG TEAM", "LHE", "PLO", "PLO BOMB POT", "PLO8", "O8", "BIG O", "PLO5", "STUD", "STUD8", "RAZZ", "BADUGI", "27NL", "27TD", "TRIPLE DRAW MIX"]);
 
 /** Tag Team events: two players to an entry, one stack, one seat (`src/game/tagTeam.ts`). */
 export const isTagTeam = (e: Pick<EventDef, "game">) => e.game === "NLH TAG TEAM";
 
 /** How each playable game in the sheet's `game` column is dealt and bet. */
-const GAME_RULES: Record<string, Pick<TournamentOptions, "limit" | "potLimit" | "game" | "bombPot">> = {
+const GAME_RULES: Record<string, Pick<TournamentOptions, "limit" | "potLimit" | "game" | "bombPot" | "rotation">> = {
   LHE: { limit: true },
   PLO: { game: "omaha", potLimit: true },
   "PLO BOMB POT": { game: "omaha", potLimit: true, bombPot: true },
@@ -143,6 +152,11 @@ const GAME_RULES: Record<string, Pick<TournamentOptions, "limit" | "potLimit" | 
   STUD: { game: "stud", limit: true },
   STUD8: { game: "stud8", limit: true },
   RAZZ: { game: "razz", limit: true },
+  BADUGI: { game: "badugi", limit: true },
+  "27NL": { game: "draw27" },
+  "27TD": { game: "triple27", limit: true },
+  // Mixed Triple Draw: 2-7, A-5 and Badugi in turn, a round of each at every table.
+  "TRIPLE DRAW MIX": { game: "triple27", limit: true, rotation: ["triple27", "tripleA5", "badugi"] },
 };
 
 /** The game an event deals (Hold'em for every game not yet playable). */
@@ -299,6 +313,9 @@ export function readLibrary(eventsCsv: string, structuresCsv: string, headsUpCsv
     const flightEntries = flightEntriesText ? flightEntriesText.split(/[;|]/).map((x) => Number(x.trim())) : undefined;
     if (flightEntries && (flightEntries.length !== flights || flightEntries.some((n) => !(n > 0))))
       problems.push(`${where}: \`flight_entries\` should give ${flights} positive numbers, one a flight ("${flightEntriesText}"); playing flights of equal size`);
+    const reEntryShareText = (r.re_entry_share ?? "").trim();
+    const reEntryShareSet = reEntryShareText ? Number(reEntryShareText) : undefined;
+    if (reEntryShareSet !== undefined && !(reEntryShareSet >= 0 && reEntryShareSet < 1)) problems.push(`${where}: \`re_entry_share\` should be a share from 0 up to 1 ("${reEntryShareText}")`);
     const thinkScale = Number((r.think_scale ?? "").trim() || 1);
     if (!(thinkScale > 0)) problems.push(`${where}: \`think_scale\` should be a positive number ("${r.think_scale}")`);
     const flightLevelMinutes = (r.flight_level_minutes ?? "").trim() ? (r.flight_level_minutes ?? "").split(/[;|]/).map((x) => (x.trim() === "" ? null : Number(x))) : undefined;
@@ -332,6 +349,7 @@ export function readLibrary(eventsCsv: string, structuresCsv: string, headsUpCsv
       ...(flightStarts ? { flightStarts } : {}),
       ...(flightLevelMinutes ? { flightLevelMinutes } : {}),
       ...(thinkScale !== 1 ? { thinkScale } : {}),
+      ...(reEntryShareSet !== undefined && reEntryShareSet >= 0 && reEntryShareSet < 1 ? { reEntryShare: reEntryShareSet } : {}),
       ...(flightEntries && flightEntries.length === flights && flightEntries.every((n) => n > 0) ? { flightEntries } : {}),
       ...(laterDays ? { dayStarts: laterDays } : {}),
       ...(rounds ? { rounds } : {}),
@@ -407,7 +425,7 @@ export function eventOptions(e: EventDef): Omit<TournamentOptions, "seed" | "nam
   // Open through the listed level: it closes when that level ends.
   const closeMs = levelStartMs({ levels: e.levels }, Math.max(0, e.lateRegCloseLevel));
   // Re-entries are this share of all entries, so the unique players are the rest.
-  const unique = e.expectedEntries * (1 - reEntryShare(e.reEntries, closeMs));
+  const unique = e.expectedEntries * (1 - (e.reEntries > 0 ? (e.reEntryShare ?? reEntryShare(e.reEntries, closeMs)) : 0));
   const perFlight = unique / e.flights;
   const start = Math.max(2, Math.round(perFlight * START_SHARE));
   const late = Math.max(0, perFlight - start);

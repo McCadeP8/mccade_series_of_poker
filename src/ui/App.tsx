@@ -16,7 +16,8 @@ import eventsCsv from "../../data/events/events.csv?raw";
 import structuresCsv from "../../data/events/structures.csv?raw";
 import headsUpCsv from "../../data/events/heads_up.csv?raw";
 import { gridHoleCards, sortHoleCards } from "./sortCards";
-import { bestHighFive, describeLow } from "../engine/games";
+import { bestHighFive, describeLow, isDrawGame } from "../engine/games";
+import { describeDraw, DRAW_NAMES, type DrawGame } from "../engine/draw";
 import { isStud, isUpCard } from "../engine/stud";
 import { eventOptions as libraryEventOptions, isTagTeam, parseCsv, PLAYABLE_GAMES, readLibrary } from "../events/library";
 import { drawTeams, memberOf } from "../players/teams";
@@ -49,7 +50,7 @@ import { legalActions, potTotal, type Action, type ActionRecord, type LegalActio
 import type { Card } from "../engine/cards";
 import { combineLogs, positionNames } from "../engine/handLog";
 import { icmEquities } from "../engine/icm";
-import { bestFive, describeHand } from "../engine/handRank";
+import { bestFive, describeHand, type HandRank } from "../engine/handRank";
 import { createRng, randomSeed } from "../engine/rng";
 import { chipsFor, chipsForStack, chipsInBb, money } from "./chips";
 import { pointOnTable, seatAngle, tableGeometry, tableInsets } from "./tableGeometry";
@@ -247,10 +248,14 @@ function handLogLines(session: Session, withResult = true): LogLine[] {
   // Stud has no blinds or fixed positions: who acts first goes by the cards.
   const who = (seat: number) => (isStud(hand.config.game) ? nameOf(seat) : `${positions[seat]} ${nameOf(seat)}`);
   let street = "";
+  const drawGame = isDrawGame(hand.config.game);
+  // Draw games have no flop: each betting round after the first follows a draw.
+  const streetName = (s: string) =>
+    drawGame ? (hand.config.game === "draw27" ? (s === "preflop" ? "Before the draw" : "The draw") : ({ preflop: "Before the draw", flop: "First draw", turn: "Second draw", river: "Third draw" } as Record<string, string>)[s] ?? s) : s[0]!.toUpperCase() + s.slice(1);
   hand.betting.log.forEach((record, index) => {
     if (record.street !== street) {
       street = record.street;
-      lines.push({ key: `${n}s${index}`, text: street[0]!.toUpperCase() + street.slice(1), kind: "street" });
+      lines.push({ key: `${n}s${index}`, text: streetName(street), kind: "street" });
     }
     const took = session.turnMs[index];
     lines.push({ key: `${n}a${index}`, text: `${who(record.seat)}: ${actionText(record)}`, took: took ? `${(took / 1000).toFixed(1)}s` : undefined });
@@ -294,17 +299,20 @@ function handLogLines(session: Session, withResult = true): LogLine[] {
       return lines;
     }
     // At a showdown, lay the hands out: each player's best five cards, winners first.
-    if (hand.betting.status === "showdown" && (hand.board.length === 5 || isStud(hand.config.game))) {
-      const razz = hand.config.game === "razz";
+    if (hand.betting.status === "showdown" && (hand.board.length === 5 || isStud(hand.config.game) || drawGame)) {
+      // Razz and the draw games are lows: the lowest score wins.
+      const razz = hand.config.game === "razz" || drawGame;
       const winning = new Set(result.pots.flatMap((pot) => [...pot.winners, ...(pot.lowWinners ?? [])]));
       const shown = hand.betting.players
-        .map((p, seat) => ({ seat, rank: result.ranks[seat] }))
+        .map((p, seat) => ({ seat, rank: drawGame ? result.lows?.[seat] : result.ranks[seat] }))
         .filter((x) => !hand.betting.players[x.seat]!.folded && x.rank)
         .sort((x, y) => Number(winning.has(y.seat)) - Number(winning.has(x.seat)) || (razz ? result.lows![x.seat]!.score - result.lows![y.seat]!.score : y.rank!.score - x.rank!.score));
       shown.forEach(({ seat, rank }, i) => {
         const low = result.lows?.[seat];
-        const five = (razz ? low!.cards : bestHighFive(hand.config.game ?? "holdem", hand.holeCards[seat]!, hand.board)).map(cardText).join(" ");
-        const what = razz ? `${describeLow(low!)} low` : `${describeHand(rank!)}${result.lows ? `; ${low ? `low ${describeLow(low)}` : "no low"}` : ""}`;
+        // Draw hands read top card first ("Q 7 6 3 2"), aces low except in 2-7.
+        const lowRank = (c: Card) => (c.rank === 14 && hand.config.game !== "draw27" && hand.config.game !== "triple27" ? 1 : c.rank);
+        const five = (drawGame ? [...hand.holeCards[seat]!].sort((a, b) => lowRank(b) - lowRank(a)) : razz ? low!.cards : bestHighFive(hand.config.game ?? "holdem", hand.holeCards[seat]!, hand.board)).map(cardText).join(" ");
+        const what = drawGame ? describeDraw(hand.config.game as DrawGame, low!) : razz ? `${describeLow(low!)} low` : `${describeHand(rank as HandRank)}${result.lows ? `; ${low ? `low ${describeLow(low)}` : "no low"}` : ""}`;
         const verb = winning.has(seat) ? "won with" : i > 0 && winning.size > 0 ? "over" : "showed";
         const text = winning.has(seat) ? `${who(seat)} won with ${five} (${what})` : `${verb} ${who(seat)} ${five} (${what})`;
         lines.push({ key: `${n}sd${seat}`, text, kind: winning.has(seat) ? "win" : undefined });
@@ -629,6 +637,8 @@ function actionText(record: ActionRecord): string {
       return `Raise to ${chips(record.to)}${allIn}`;
     case "bringIn":
       return `Bring-in ${chips(record.amount)}${allIn}`;
+    case "draw":
+      return record.drew ? `Draws ${record.drew}` : "Stands pat";
   }
 }
 
@@ -1216,6 +1226,8 @@ function Game({
   useEffect(() => unlockOnGesture(), []);
   /** Sort Cards: the hand whose hole cards are sorted (once both have landed); when your second card lands. */
   const [sortedHand, setSortedHand] = useState(-1);
+  /** Draw games: the cards you've picked to throw away, for the draw they were picked in. */
+  const [picked, setPicked] = useState<{ key: string; cards: number[] }>({ key: "", cards: [] });
   const heroLandsMs = useRef(DEAL_STEP * 2 + DEAL_LAND_MS);
   useEffect(() => {
     const n = session.handNumber;
@@ -1388,6 +1400,15 @@ function Game({
   // Your turn only if the live tournament agrees (the screen never shows an out-of-date hand as yours to act in).
   const heroToAct = toAct === HERO && heroSeated && session === freshView && playerToAct(tour, tableId) === HERO;
   const legal = useMemo(() => legalActions(betting), [betting]);
+  // Your draw: click cards to throw them away (click again to keep), then Draw or Stand pat.
+  const pickKey = `${session.handNumber}-${betting.drawsDone ?? 0}`;
+  const pickedNow = picked.key === pickKey ? picked.cards : [];
+  const canDraw = heroToAct && !!legal?.draw;
+  const togglePick = (round: number) =>
+    setPicked({ key: pickKey, cards: pickedNow.includes(round) ? pickedNow.filter((r) => r !== round) : [...pickedNow, round] });
+  /** How many times the card in this place has been thrown away and replaced (so a new card deals in). */
+  const swapsAt = (handSeat: number, round: number) =>
+    betting.log.filter((r) => r.type === "draw" && r.seat === handSeat && ((r.discard ?? 0) & (1 << round))).length;
   const sessionOver = isSessionOver(session);
   const heroOut = session.players[HERO]!.stack === 0 && result !== null;
   const [declinedReEntry, setDeclinedReEntry] = useState(restore?.declinedReEntry ?? false);
@@ -1420,13 +1441,14 @@ function Game({
   // tabled at once; after a pause the flop comes one card a second, then the
   // turn, then the river, each after a longer wait.
   const stud = isStud(hand.config.game);
+  const draw = isDrawGame(hand.config.game);
   const runoutFrom = useMemo(() => {
-    // Stud has no board to run out: the cards to come are dealt to the players at once.
-    if (!result || betting.status !== "showdown" || stud) return null;
+    // Stud has no board to run out: the cards to come are dealt to the players at once. Draw games have no board at all.
+    if (!result || betting.status !== "showdown" || stud || draw) return null;
     const last = betting.log[betting.log.length - 1];
     const shownAtEnd = last ? BOARD_CARDS[last.street] : 0;
     return shownAtEnd < 5 ? shownAtEnd : null;
-  }, [result, betting, stud]);
+  }, [result, betting, stud, draw]);
   const [runout, setRunout] = useState({ hand: 0, shown: 0, done: true });
   useEffect(() => {
     if (runoutFrom === null) return;
@@ -1926,7 +1948,9 @@ function Game({
   // After a showdown: the five cards that won the main pot (each winner's, if it was split).
   const cardKey = (c: Card) => `${c.rank}${c.suit}`;
   const winningCards = new Set<string>(
-    showdown && hand.config.game === "razz"
+    showdown && draw
+      ? (shownResult!.pots[0]?.winners ?? []).flatMap((seat) => shownResult!.lows![seat]!.cards.map(cardKey))
+      : showdown && hand.config.game === "razz"
       ? (shownResult!.pots[0]?.winners ?? []).flatMap((seat) => shownResult!.lows![seat]!.cards.map(cardKey))
       : showdown && (hand.board.length === 5 || stud)
       ? [
@@ -1954,7 +1978,7 @@ function Game({
 
   // ---- Animation bookkeeping ----
   const potY = table.cy + 77;
-  const burns = stud ? 0 : boardShown.length >= 5 ? 3 : boardShown.length >= 4 ? 2 : boardShown.length >= 3 ? 1 : 0;
+  const burns = stud || draw ? 0 : boardShown.length >= 5 ? 3 : boardShown.length >= 4 ? 2 : boardShown.length >= 3 ? 1 : 0;
   // In a runout from preflop the flop comes a card a second, so its cards don't stagger.
   const flopTogether = !(runoutFrom !== null && runoutFrom < 3);
   const streetKey = `${session.handNumber}-${betting.street}-${result ? "end" : "live"}`;
@@ -2108,6 +2132,8 @@ function Game({
         <div className="tournament-info">
           <span className="info-main">
             {dayLabel}Level {session.levelIndex + 1} ·{" "}
+            {/* Draw games say which is being played (Mixed Triple Draw changes game every round). */}
+            {draw && `${DRAW_NAMES[hand.config.game as DrawGame]} · `}
             {options.bombPot
               ? `Bomb pot · Ante ${plain(blinds.ante)} each · Two boards`
               : isStud(options.game)
@@ -2272,7 +2298,7 @@ function Game({
                     ))}
                   </div>
                   {/* Stud: no board, only the one community card when the deck runs short on seventh street. */}
-                  {(stud ? boardShown.map((_, i) => i) : [0, 1, 2, 3, 4]).map((index) => {
+                  {(stud || draw ? boardShown.map((_, i) => i) : [0, 1, 2, 3, 4]).map((index) => {
                     const card = boardShown[index];
                     if (!card) return <span key={index} className="card card-empty" />;
                     // The flop's three cards land one after another, after the burn.
@@ -2390,6 +2416,8 @@ function Game({
             // What the plate says under the name: a finishing place, a shown hand, or the last action.
             const plateLine = out
               ? `Out · ${ordinal(place)}`
+              : showdown && draw && dealtIn && result!.lows?.[handSeat] && !state!.folded
+                ? describeDraw(hand.config.game as DrawGame, result!.lows[handSeat]!)
               : rank && hand.config.game === "razz"
                 ? `${describeLow(result!.lows![handSeat]!)} low`
                 : rank && result!.ranks2?.[handSeat]
@@ -2438,7 +2466,7 @@ function Game({
                     </div>
                   ) : (
                   <div
-                    className={`seat-cards${holeCount > 2 ? " seat-cards-four" : ""}${holeCount > 2 && tableSeat === HERO && display.sortCards ? " hole-grid" : ""}`}
+                    className={draw && tableSeat === HERO ? `seat-cards draw-hand${canDraw ? " draw-picking" : ""}` : `seat-cards${holeCount > 2 ? " seat-cards-four" : ""}${holeCount > 2 && tableSeat === HERO && display.sortCards ? " hole-grid" : ""}`}
                     style={{ "--cols": Math.max(2, holeCount - 2) } as CSSProperties}
                   >
                     {dealtIn &&
@@ -2447,20 +2475,35 @@ function Game({
                         // on a fold the cards slide back toward the middle and vanish.
                         const n = session.seats.length;
                         const order = round * n + ((handSeat - session.seats.indexOf(session.button) - 1 + n) % n);
+                        // Draw games: a card thrown away is replaced by a new one dealt in from the middle.
+                        const swaps = draw ? swapsAt(handSeat, round) : 0;
                         const style = {
                           "--dx": `${table.cx - seatPoint.x}px`,
                           "--dy": `${table.cy - seatPoint.y}px`,
-                          "--deal-delay": `${order * dealStep}ms`,
+                          "--deal-delay": `${swaps > 0 ? round * 90 : order * dealStep}ms`,
                         } as CSSProperties;
                         const card = (
                           <CardView
-                            key={`${session.handNumber}-${round}`}
+                            key={`${session.handNumber}-${round}-${swaps}`}
                             card={reveal ? hand.holeCards[handSeat]![round] : undefined}
                             small={tableSeat !== HERO}
                             className={(state!.folded ? "deal-in muck" : "deal-in") + highlight(reveal ? hand.holeCards[handSeat]![round] : undefined, tableSeat)}
                             style={style}
                           />
                         );
+                        if (draw && tableSeat === HERO) {
+                          const chosen = canDraw && pickedNow.includes(round);
+                          return (
+                            <span
+                              key={`${session.handNumber}-${round}-${swaps}`}
+                              className={`draw-slot${chosen ? " draw-chosen" : ""}`}
+                              onClick={canDraw ? () => togglePick(round) : undefined}
+                              title={canDraw ? (chosen ? "Keep this card" : "Throw this card away") : undefined}
+                            >
+                              {card}
+                            </span>
+                          );
+                        }
                         if (tableSeat !== HERO || !display.sortCards) return card;
                         // Sort Cards: each card slides to its place (once all are dealt).
                         if (round === holeCount - 1) heroLandsMs.current = order * dealStep + DEAL_LAND_MS;
@@ -2549,6 +2592,11 @@ function Game({
                       );
                     })()}
                     {allInNow && <span className="allin-badge">ALL-IN</span>}
+                    {draw && dealtIn && !state!.folded && (() => {
+                      // How many cards they drew each time ("2 · 1 · pat"), what everyone at the table can see.
+                      const drew = betting.log.filter((r) => r.type === "draw" && r.seat === handSeat).map((r) => (r.drew ? String(r.drew) : "pat"));
+                      return drew.length > 0 && !allInNow ? <span className="draw-badge" title="Cards drawn each time">{drew.join(" · ")}</span> : null;
+                    })()}
                   </div>
                   </div>
                 </div>
@@ -3057,7 +3105,21 @@ function Game({
             onTag={() => setTourState(requestTag(tour, HERO))}
           />
         )}
-        {heroToAct && legal && heroHandSeat >= 0 && (
+        {canDraw && heroHandSeat >= 0 && (
+          // Your draw: the cards you've clicked go, as many new ones come.
+          <div className="action-bar draw-bar">
+            <div className="action-buttons">
+              <button className="btn btn-call" onClick={() => act(session, { type: "draw", discard: [...pickedNow].sort((a, b) => a - b) })}>
+                {pickedNow.length === 0 ? "Stand pat" : `Draw ${pickedNow.length}`}
+              </button>
+              {pickedNow.length > 0 && <button className="btn btn-fold" onClick={() => setPicked({ key: pickKey, cards: [] })}>Keep all</button>}
+            </div>
+            <span className="draw-hint">
+              {betting.draws === 1 ? "The only draw." : `Draw ${(betting.drawsDone ?? 0) + 1} of ${betting.draws}.`} Click the cards you want to throw away.
+            </span>
+          </div>
+        )}
+        {heroToAct && legal && !legal.draw && heroHandSeat >= 0 && (
           <ActionBar
             key={betting.log.length}
             legal={legal}

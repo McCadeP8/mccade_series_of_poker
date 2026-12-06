@@ -29,6 +29,13 @@ const PACE = 1.8;
 const STREET_FACTOR = { preflop: 1, flop: 1.25, turn: 1.45, river: 1.7, third: 1, fourth: 1.2, fifth: 1.35, sixth: 1.5, seventh: 1.7 } as const;
 
 export function thinkTime({ betting, legal, action, tempo, bankLeft, delay, rng, game }: ThinkInput): number {
+  // A draw: pick what to throw (a beat longer for a hard choice: break a made hand or not), and wait for the cards.
+  if (action.type === "draw") {
+    const n = action.discard.length;
+    const seconds = n === 0 ? 2 : n === 1 ? 2.6 : 2.2;
+    const ms = seconds * tempo * Math.exp(gaussian(rng) * 0.3) * PACE * 1000 * paceOf(game, betting.limit).think.postflop;
+    return Math.round(Math.max(400, Math.min(ms, delay + bankLeft - 1000)));
+  }
   const me = betting.players[legal.seat]!;
   const stack = Math.max(1, me.stack);
   const pot = betting.players.reduce((sum, p) => sum + p.totalCommitted, 0);

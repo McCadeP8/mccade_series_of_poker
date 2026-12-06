@@ -26,6 +26,8 @@ function actionWords(a: HandLog["actions"][number], money: (n: number) => string
       return `${a.street === "third" ? "Completes to" : "Bets"} ${money(a.to)}${allIn}`;
     case "raise":
       return `Raises to ${money(a.to)}${allIn}`;
+    case "draw":
+      return a.drew ? `Draws ${a.drew}${a.cards ? ` (${a.cards})` : ""}` : "Stands pat";
   }
 }
 
@@ -48,6 +50,10 @@ export function HandViewer({ log, money, onClose }: { log: HandLog; money: (amou
   const full = log.hand.fullBoard ? log.hand.fullBoard.split(" ") : [];
   // Stud: no board (but the one community card when the deck ran short), a bring-in and limits.
   const stud = ["STUD", "STUD8", "RAZZ"].includes(log.hand.variant);
+  // Draw games: no board; each betting round after the first follows a draw.
+  const draw = ["27SD", "27TD", "A5TD", "BADUGI"].includes(log.hand.variant);
+  const streetName = (s: string) =>
+    draw ? (log.hand.variant === "27SD" ? (s === "preflop" ? "Before the draw" : "After the draw") : ({ preflop: "Before the draw", flop: "First draw", turn: "Second draw", river: "Third draw" } as Record<string, string>)[s] ?? s) : STREET_NAMES[s] ?? s;
   const players = log.players.slice().sort((a, b) => a.seat - b.seat);
   return (
     <div className="card-backdrop" onClick={onClose}>
@@ -74,7 +80,7 @@ export function HandViewer({ log, money, onClose }: { log: HandLog; money: (amou
           <button className="player-card-close" onClick={onClose} aria-label="Close">×</button>
         </header>
         <div className="player-card-body">
-          {full.length > 0 && <section>
+          {full.length > 0 && !draw && <section>
             <h3>{stud ? "Community card" : log.hand.board2 ? "Boards" : "Board"}<small> · dimmed cards were never dealt</small></h3>
             <div className="viewer-board">
               {full.map((text, i) => (
@@ -103,7 +109,7 @@ export function HandViewer({ log, money, onClose }: { log: HandLog; money: (amou
                       ))}
                     </td>
                     <td className="viewer-what">
-                      {p.handDescription ?? (p.foldedOn ? `Folded ${p.foldedOn}` : p.wonAPot ? "Won uncontested" : "")}
+                      {p.handDescription ?? (p.foldedOn ? (draw ? `Folded: ${streetName(p.foldedOn).toLowerCase()}` : `Folded ${p.foldedOn}`) : p.wonAPot ? "Won uncontested" : "")}
                     </td>
                     <td className={`viewer-net${p.net > 0 ? " up" : p.net < 0 ? " down" : ""}`}>
                       {p.net > 0 ? "+" : p.net < 0 ? "−" : ""}
@@ -123,10 +129,16 @@ export function HandViewer({ log, money, onClose }: { log: HandLog; money: (amou
                   const newStreet = i === 0 || log.actions[i - 1]!.street !== a.street;
                   return (
                     <div key={i}>
-                      {newStreet && <div className="viewer-street">{STREET_NAMES[a.street] ?? a.street} <small>pot {money(a.potBefore)}</small></div>}
+                      {newStreet && <div className="viewer-street">{streetName(a.street)} <small>pot {money(a.potBefore)}</small></div>}
                       <div className={`viewer-action${who?.isHero ? " viewer-hero" : ""}`}>
                         <span>{who?.name ?? `Seat ${a.seat + 1}`}</span>
-                        <span>{actionWords(a, money)}</span>
+                        <span>
+                          {actionWords(a, money)}
+                          {/* A draw: the hand it left them with. */}
+                          {a.action === "draw" && a.cards && (
+                            <span className="viewer-drawn">{a.cards.split(" ").map((text, k) => <MiniCard key={k} text={text} />)}</span>
+                          )}
+                        </span>
                       </div>
                     </div>
                   );

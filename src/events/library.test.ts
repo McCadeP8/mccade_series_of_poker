@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { levelStartMs } from "../game/session";
 import { entryPlan, newTournament, totalEntries } from "../game/tournament";
-import { eventOptions, extendLevels, LATE_NEXT_DAY_RATE, MIN_LEVELS, NEXT_DAY_RATE, parseCsv, readLibrary } from "./library";
+import { eventOptions, extendLevels, LATE_NEXT_DAY_RATE, MIN_LEVELS, NEXT_DAY_RATE, parseCsv, readLibrary, START_SHARE } from "./library";
 
 const library = readLibrary(readFileSync("data/events/events.csv", "utf8"), readFileSync("data/events/structures.csv", "utf8"));
 
@@ -59,6 +59,19 @@ describe("event library", () => {
     expect(t.tables.every((x) => x.chairs.length === 8)).toBe(true);
     // Unique players planned: fewer than the real entries, which include re-entries.
     expect(totalEntries({ ...o, seed: 1 })).toBeLessThan(e.expectedEntries);
+  });
+
+  it("sizes the unique field from an event's own re-entry share (`re_entry_share`) where it has one", () => {
+    const planned = (n: number) => {
+      const e = library.events.find((x) => x.number === n)!;
+      return { e, unique: eventOptions(e).playerCount! / START_SHARE };
+    };
+    // #17 re-enters less than usual ($10,000 a bullet): 38% of entries, not the usual 47%, so more unique players.
+    const nl27 = planned(17);
+    expect(nl27.e.reEntryShare).toBe(0.38);
+    expect(nl27.unique / nl27.e.expectedEntries).toBeCloseTo(0.62, 1);
+    // Without the column, the usual share for the re-entries allowed and the window.
+    expect(library.events.find((x) => x.number === 12)!.reEntryShare).toBeUndefined();
   });
 
   it("gives slow and quick fields their own pace (`think_scale`)", () => {

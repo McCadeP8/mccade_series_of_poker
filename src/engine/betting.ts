@@ -83,6 +83,15 @@ export interface HandSetup {
    * should be the ante). `smallBlindSeat` and `bigBlindSeat` are -1.
    */
   readonly bombPot?: boolean;
+  /**
+   * Draw games: how many draws the hand has (1 for Single Draw, 3 for the
+   * triple draws and Badugi). Before each betting round after the first,
+   * everyone still in (all-in players too) draws in turn from the button's
+   * left: `toAct` is the drawer, and the only action is `{ type: "draw" }`.
+   * Triple draw bets preflop, flop, turn and river (small, small, big, big);
+   * Single Draw bets preflop and river.
+   */
+  readonly draws?: 1 | 3;
 }
 
 /** A bet and three raises a street (the big blind counts as the bet before the flop). */
@@ -110,13 +119,19 @@ export type Action =
   | { readonly type: "check" }
   | { readonly type: "call" }
   /** `to` is the player's total for this street, not the amount added. */
-  | { readonly type: "bet" | "raise"; readonly to: number };
+  | { readonly type: "bet" | "raise"; readonly to: number }
+  /** Draw games, in a draw: the hole cards (by index) thrown away; none is standing pat. */
+  | { readonly type: "draw"; readonly discard: readonly number[] };
 
 export interface ActionRecord {
   readonly seat: number;
   readonly street: Street;
   /** Stud: "bringIn" is the forced bring-in on third street (completing it is a "bet"). */
-  readonly type: "fold" | "check" | "call" | "bet" | "raise" | "bringIn";
+  readonly type: "fold" | "check" | "call" | "bet" | "raise" | "bringIn" | "draw";
+  /** A draw: how many cards were thrown away and drawn (0: stood pat). Everyone sees this. */
+  readonly drew?: number;
+  /** A draw: which hole cards went (bit i for card i), for replaying the hand. */
+  readonly discard?: number;
   /** Chips this action added to the pot. */
   readonly amount: number;
   /** The player's total for the street after the action. */
@@ -168,7 +183,16 @@ export interface BettingState {
   readonly openPair?: boolean;
   /** Limit: this street's bet size once set by an open-pair bet on fourth street. */
   readonly streetBet?: number;
+  /** Draw games: draws in the hand (see `HandSetup.draws`). */
+  readonly draws?: 1 | 3;
+  /** Draw games, during a draw: the seats still to draw, in order (the first is `toAct`). */
+  readonly drawing?: readonly number[];
+  /** Draw games: draws finished so far. */
+  readonly drawsDone?: number;
 }
+
+/** Draw games: a draw is under way (the player to act draws rather than bets). */
+export const isDrawing = (state: Pick<BettingState, "drawing">) => (state.drawing?.length ?? 0) > 0;
 
 /** Limit: the one bet size on this street (Stud: the small bet on third and fourth, the big bet after). */
 export function limitBetSize(state: Pick<BettingState, "street" | "bigBlind" | "streetBet">): number {
@@ -192,6 +216,8 @@ export interface LegalActions {
   readonly minRaiseTo: number;
   /** The player's all-in total for this street. */
   readonly maxRaiseTo: number;
+  /** Draw games: it's a draw, not a bet. The only action is `{ type: "draw" }` (a fold or check stands pat). */
+  readonly draw?: true;
 }
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -201,7 +227,8 @@ type Draft = Mutable<Omit<BettingState, "players" | "log">> & {
 };
 
 const STREETS: readonly Street[] = ["preflop", "flop", "turn", "river"];
-const streetsOf = (state: Pick<BettingState, "stud">) => (state.stud ? STUD_STREETS : STREETS);
+const SINGLE_DRAW_STREETS: readonly Street[] = ["preflop", "river"];
+export const streetsOf = (state: Pick<BettingState, "stud" | "draws">) => (state.stud ? STUD_STREETS : state.draws === 1 ? SINGLE_DRAW_STREETS : STREETS);
 
 function isChipCount(value: number): boolean {
   return Number.isInteger(value) && value >= 0;
@@ -256,7 +283,9 @@ function settle(state: Draft, fromSeat: number): void {
     // the river, there is no more betting in this hand.
     const streets = streetsOf(state);
     const streetIndex = streets.indexOf(state.street);
-    if (streetIndex === streets.length - 1 || state.players.filter(canAct).length <= 1) {
+    // Draw games draw before every later street, even with nobody left to bet (all-in hands still draw).
+    const drawNext = !!state.draws && streetIndex < streets.length - 1;
+    if (!drawNext && (streetIndex === streets.length - 1 || state.players.filter(canAct).length <= 1)) {
       state.status = "showdown";
       state.toAct = null;
       return;
@@ -273,6 +302,13 @@ function settle(state: Draft, fromSeat: number): void {
     for (const player of state.players) {
       player.committed = 0;
       player.actedAtBet = null;
+    }
+    if (drawNext) {
+      // Everyone still in draws, from the button's left.
+      const count = state.players.length;
+      state.drawing = Array.from({ length: count }, (_, i) => (state.button + 1 + i) % count).filter((s) => !state.players[s]!.folded);
+      state.toAct = state.drawing[0]!;
+      return;
     }
     // After the flop the first player left of the button acts first.
     fromSeat = state.button;
@@ -329,6 +365,7 @@ export function startHand(setup: HandSetup): BettingState {
     log: [],
     ...(setup.limit ? { limit: true, bets: 1, limitBase: bigBlind } : {}),
     ...(setup.potLimit && !setup.limit ? { potLimit: true } : {}),
+    ...(setup.draws ? { draws: setup.draws, drawsDone: 0 } : {}),
   };
 
   const bigBlindPlayer = state.players[bigBlindSeat]!;
@@ -469,6 +506,7 @@ function potForRaise(state: BettingState): number {
 /** What the player to act may do, or null when nobody is to act. */
 export function legalActions(state: BettingState): LegalActions | null {
   if (state.status !== "betting" || state.toAct === null) return null;
+  if (isDrawing(state)) return { seat: state.drawing![0]!, canFold: true, canCheck: false, callAmount: 0, canRaise: false, minRaiseTo: 0, maxRaiseTo: 0, draw: true };
   const player = state.players[state.toAct]!;
   const owed = Math.max(0, state.currentBet - player.committed);
   const callAmount = Math.min(owed, player.stack);
@@ -517,8 +555,41 @@ export function legalActions(state: BettingState): LegalActions | null {
   };
 }
 
+/** Draw games: the drawer throws away `discard` (the hand layer swaps the cards); then the next drawer, or the betting. */
+function applyDraw(state: BettingState, action: Action): BettingState {
+  if (!isDrawing(state)) throw new Error("Nobody is drawing");
+  if (action.type !== "draw") throw new Error("It's a draw: the only action is to draw (or stand pat)");
+  const seat = state.drawing![0]!;
+  const discard = action.discard;
+  if (new Set(discard).size !== discard.length || discard.some((i) => !Number.isInteger(i) || i < 0 || i > 4)) throw new Error(`Can't throw away cards ${discard.join(", ")}`);
+  const next: Draft = { ...state, players: state.players.map((p) => ({ ...p })), log: state.log.slice() };
+  next.log.push({
+    seat,
+    street: state.street,
+    type: "draw",
+    amount: 0,
+    to: 0,
+    allIn: state.players[seat]!.allIn,
+    drew: discard.length,
+    discard: discard.reduce((m, i) => m | (1 << i), 0),
+  });
+  const rest = state.drawing!.slice(1);
+  if (rest.length > 0) {
+    next.drawing = rest;
+    next.toAct = rest[0]!;
+    return next;
+  }
+  delete next.drawing;
+  next.drawsDone = (state.drawsDone ?? 0) + 1;
+  settle(next, next.button);
+  return next;
+}
+
 /** Applies the action of the player to act. Throws if the action is not legal. */
 export function applyAction(state: BettingState, action: Action): BettingState {
+  // In a draw, anything but a draw (a timed-out fold or check) stands pat.
+  if (isDrawing(state)) return applyDraw(state, action.type === "draw" ? action : { type: "draw", discard: [] });
+  if (action.type === "draw") throw new Error("Nobody is drawing");
   const legal = legalActions(state);
   if (!legal) throw new Error("No player is to act");
 

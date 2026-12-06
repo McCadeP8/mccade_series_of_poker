@@ -6,7 +6,7 @@
  * Stacks are reset to the same size every hand, so the stats measure style
  * rather than how a tournament happened to go.
  */
-import { rankHole, type GameKind } from "../engine/games";
+import { isDrawGame, rankHole, type GameKind } from "../engine/games";
 import { legalActions, potTotal, type Action, type BettingState } from "../engine/betting";
 import { actInHand, dealHand, finishHand, isHandOver, type Hand } from "../engine/hand";
 import { rankHand } from "../engine/handRank";
@@ -165,8 +165,8 @@ function record(stats: BotStats, hand: Hand, seat: number, action: Action, flags
     stats.aggression.chances++;
     if (aggressive(action)) stats.aggression.taken++;
   }
-  // Stud's bluffs and bet sizes aren't measured yet (fixed limits; no board to pair).
-  if (isStud(hand.config.game)) return;
+  // Stud's and the draw games' bluffs and bet sizes aren't measured yet (fixed limits; no board to pair).
+  if (isStud(hand.config.game) || isDrawGame(hand.config.game)) return;
   // Bluff: no pair made with a hole card and no strong draw.
   const hole = hand.holeCards[seat]!;
   const made = rankHole(hole, hand.board);
@@ -275,7 +275,12 @@ export class StatTracker {
     const n = this.ids.length;
     // Stud has no flop: reaching fourth street plays its part.
     const studHand = isStud(hand.config.game);
-    const sawFlop = studHand ? b.log.some((r) => r.street !== "third") || b.status === "showdown" : hand.board.length >= 3;
+    // Draw games: staying in for the first draw plays its part.
+    const sawFlop = studHand
+      ? b.log.some((r) => r.street !== "third") || b.status === "showdown"
+      : isDrawGame(hand.config.game)
+        ? b.log.some((r) => r.street !== "preflop")
+        : hand.board.length >= 3;
     const showdown = b.players.filter((p) => !p.folded).length >= 2;
     this.ids.forEach((id, seat) => {
       const st = this.of(id);
@@ -456,7 +461,13 @@ export function trackFromLog(into: StatTracker, log: HandLog, idOf: (tableSeat: 
   tracker.startHand(bySeat.map((p) => idOf(p.tableSeat)));
   for (const row of log.actions.slice().sort((a, b) => a.actionIndex - b.actionIndex)) {
     const action: Action =
-      row.action === "bet" || row.action === "raise" ? { type: row.action, to: row.to } : row.action === "bringIn" ? { type: "call" } : { type: row.action };
+      row.action === "bet" || row.action === "raise"
+        ? { type: row.action, to: row.to }
+        : row.action === "bringIn"
+          ? { type: "call" }
+          : row.action === "draw"
+            ? { type: "draw", discard: [0, 1, 2, 3, 4].filter((i) => (row.discard ?? 0) & (1 << i)) }
+            : { type: row.action };
     tracker.action(hand, row.seat, action);
     hand = actInHand(hand, action);
   }

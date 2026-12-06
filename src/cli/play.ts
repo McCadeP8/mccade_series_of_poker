@@ -60,6 +60,8 @@ function describeAction(hand: Hand, record: ActionRecord): string {
       return `${who} bet${s} ${chips(record.to)}${allIn}`;
     case "raise":
       return `${who} raise${s} to ${chips(record.to)}${allIn}`;
+    case "draw":
+      return record.drew ? `${who} draw${s} ${record.drew}` : `${who} stand${s} pat`;
     case "bringIn":
       return `${who} bring${s} it in for ${chips(record.amount)}${allIn}`;
   }

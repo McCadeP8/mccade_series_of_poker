@@ -1631,3 +1631,20 @@ body {
 .partner-name { font-weight: 700; }
 .partner-meta { font-size: 12px; color: var(--muted); }
 .partner-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; position: sticky; bottom: -1px; padding: 10px 0 2px; background: linear-gradient(transparent, var(--panel, #0b1430) 30%); }
+
+/* Draw games: your cards side by side; click the ones to throw away and they lift. */
+.seat-cards.draw-hand { gap: 4px; }
+.draw-slot { display: inline-block; transition: translate 0.15s ease; }
+.draw-picking .draw-slot { cursor: pointer; }
+.draw-picking .draw-slot:hover { translate: 0 -4px; }
+.draw-slot.draw-chosen, .draw-picking .draw-slot.draw-chosen:hover { translate: 0 -16px; }
+.draw-slot.draw-chosen .card { opacity: 0.7; box-shadow: 0 0 0 2px #f5c542; }
+.draw-badge {
+  position: absolute; top: -10px; right: -6px;
+  background: #1f3d6b; color: #fff; font-size: 10px; font-weight: 800; letter-spacing: 0.04em;
+  padding: 2px 6px; border-radius: 6px; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6); white-space: nowrap;
+}
+.draw-bar { align-items: center; }
+.draw-hint { font-size: 13px; opacity: 0.8; margin-left: 12px; }
+
+.viewer-drawn { display: inline-flex; gap: 2px; margin-left: 8px; vertical-align: middle; }

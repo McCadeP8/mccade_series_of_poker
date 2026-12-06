@@ -8,7 +8,7 @@
  */
 import type { Action, LegalActions } from "../engine/betting";
 import type { Card } from "../engine/cards";
-import { isHiLo, type GameKind } from "../engine/games";
+import { isDrawGame, isHiLo, type GameKind } from "../engine/games";
 import { estimateEquity, estimateEquityVsRanges, strengthNow } from "../engine/handStrength";
 import { beatenShare, madeStrength, omahaPercentile } from "../engine/omahaStrength";
 import { icmCallNeed } from "../engine/icm";
@@ -16,6 +16,7 @@ import type { Rng } from "../engine/rng";
 import { createRng } from "../engine/rng";
 import { isStud } from "../engine/stud";
 import { chooseStudAction } from "./studBot";
+import { chooseDrawAction } from "./drawBot";
 import { buildBotInput, SKILL_NAMES, type BotInput, type BotView, type OpponentRead, type Skills, type TournamentInfo } from "./botInput";
 
 /** What a bot carries from hand to hand. */
@@ -190,7 +191,8 @@ export const GOOD_PLAY_STUD: Partial<Skills> = {
 
 /** The good-play target for each style skill in this game at this depth (0 shallow to 1 deep). */
 export function goodPlayTargets(game: GameKind = "holdem", deep = 0): Partial<Skills> {
-  if (isStud(game)) return GOOD_PLAY_STUD;
+  // Draw games are played by the Stud bot's scale (`drawBot.ts` shares its centres).
+  if (isStud(game) || isDrawGame(game)) return GOOD_PLAY_STUD;
   if (game !== "holdem") return GOOD_PLAY_OMAHA;
   const out: { -readonly [K in keyof Skills]?: number } = {};
   for (const [name, shallow] of Object.entries(GOOD_PLAY) as [keyof Skills, number][]) out[name] = shallow + ((GOOD_PLAY_DEEP[name] ?? shallow) - shallow) * deep;
@@ -414,6 +416,14 @@ export function chooseSkilledAction(
     const ladder = t && t.placesPaid > 0 && t.playersLeft <= t.placesPaid && !t.payouts?.length ? clamp(1 - t.playersLeft / t.placesPaid) : 0;
     const caution = (moneyPressure(t) * unit(played, "bubbleTightness") * 0.6 + ladder * 0.15) * unit(played, "icmAwareness") * 2;
     return chooseStudAction(view, legal, played, rng, context.equityTrials ?? 40, { caution: clamp(caution) });
+  }
+  // Draw games have their own play (`drawBot.ts`), with the same tournament caution as Stud.
+  if (isDrawGame(view.game)) {
+    const played = gambling(effectiveSkills(baseSkills, context.memory, 0, view.game), gambleFactor(baseSkills, context.tournament));
+    const t = context.tournament;
+    const ladder = t && t.placesPaid > 0 && t.playersLeft <= t.placesPaid && !t.payouts?.length ? clamp(1 - t.playersLeft / t.placesPaid) : 0;
+    const caution = (moneyPressure(t) * unit(played, "bubbleTightness") * 0.6 + ladder * 0.15) * unit(played, "icmAwareness") * 2;
+    return chooseDrawAction(view, legal, played, rng, context.equityTrials ?? 40, { caution: clamp(caution) });
   }
   // Near the end of re-entry, players who would happily buy in again gamble for a big stack.
   const gamble = gambleFactor(baseSkills, context.tournament);

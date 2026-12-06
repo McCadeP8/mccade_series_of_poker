@@ -3,7 +3,7 @@
  * with the real event: entries (re-entries included), places paid, prize pool,
  * and how each day went.
  *
- * Run: npm run event-sim -- <event number> [runs] [first seed] [--scale=0.1]
+ * Run: npm run event-sim -- <event number> [runs] [first seed] [--scale=0.1] [--think=0.8]
  *   --scale: a smaller copy of the event (entries, places paid and prizes times this), for quick checks of big fields
  */
 import { readFileSync } from "node:fs";
@@ -41,7 +41,9 @@ const event =
         days: found.days?.map((d) => (d.playersLeft !== undefined && d.playersLeft > 10 ? { ...d, playersLeft: Math.max(10, Math.round(d.playersLeft * SCALE)) } : d)),
       };
 const pool = decodePool(JSON.parse(readFileSync("public/players.json", "utf8")));
-const base = eventOptions(event);
+// --think=0.8: try a pace (the event's think_scale) without editing events.csv.
+const THINK = process.argv.find((a) => a.startsWith("--think="))?.split("=")[1];
+const base = THINK ? { ...eventOptions(event), thinkScale: Number(THINK) } : eventOptions(event);
 const money = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
 
 console.log(`\n${event.name}`);
