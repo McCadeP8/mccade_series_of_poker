@@ -24,7 +24,7 @@ import { createDeck, type Card } from "../engine/cards";
 import type { GameKind } from "../engine/games";
 import { rankHand } from "../engine/handRank";
 import type { Rng } from "../engine/rng";
-import { fastLow8Score, fastRazzScore, startQuality, studStrength } from "../engine/stud";
+import { fastLow8Score, fastRazz27Score, fastRazzScore, startQuality, studStrength } from "../engine/stud";
 import type { BotView, Skills } from "./botInput";
 
 const key = (c: Card) => c.rank * 4 + "cdhs".indexOf(c.suit);
@@ -41,7 +41,17 @@ function shares(game: GameKind, hands: readonly (readonly Card[])[]): number[] {
     award(hands.map((h) => -fastRazzScore(h)), 1);
     return out;
   }
+  if (game === "razz27") {
+    award(hands.map((h) => -fastRazz27Score(h)), 1);
+    return out;
+  }
   const highs = hands.map((h) => rankHand(h.length > 7 ? h.slice(0, 7) : h).score);
+  // Stud Hi-Lo Regular: no qualifier, so the best ace-to-five low always takes half.
+  if (game === "studHL") {
+    award(highs, 0.5);
+    award(hands.map((h) => -fastRazzScore(h)), 0.5);
+    return out;
+  }
   if (game === "stud8") {
     const lows = hands.map(fastLow8Score);
     if (lows.some((l) => l < Infinity)) {
@@ -233,7 +243,7 @@ export function chooseStudAction(view: BotView, legal: LegalActions, skills: Ski
     if (bringInVsSteal) need -= 0.15 + 0.3 * d("blindDefense");
     need -= short * 0.4;
     // Stud Hi-Lo: low draws play well in many-way pots, so its fields come in with more hands (#69, #75's Day 1s).
-    if (game === "stud8") need -= HI_LO_LOOSER;
+    if (game === "stud8" || game === "studHL") need -= HI_LO_LOOSER;
     need += caution * 0.3;
     const price = legal.callAmount / (pot + legal.callAmount);
     if (rel >= need && equity >= price * 0.9) return { type: "call" };
@@ -245,7 +255,7 @@ export function chooseStudAction(view: BotView, legal: LegalActions, skills: Ski
   if (legal.callAmount > 0) {
     const price = legal.callAmount / (pot + legal.callAmount);
     // A call now is a call for the streets still to come too (bigger bets from fifth): the price is more than this bet.
-    const ahead = (street === "fourth" ? 1.6 : street === "fifth" ? 1.4 : street === "sixth" ? 1.15 : 1) * (game === "stud8" ? 0.85 : 1);
+    const ahead = (street === "fourth" ? 1.6 : street === "fifth" ? 1.4 : street === "sixth" ? 1.15 : 1) * (game === "stud8" || game === "studHL" ? 0.85 : 1);
     // Folding to bets: calling stations call too much, nits fold too much.
     let need = price * ahead * (1 + 0.6 * d("foldToBets")) + 0.03 * Math.max(0, aggressionHere - 1);
     // Seventh street: the last call (Showdown: some players can't let a hand go at the end).

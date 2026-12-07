@@ -150,12 +150,15 @@ export interface CardProfile {
   colors: PlayerColors;
   /** Pool player: shown with skills when See Skill is on. Absent for you. */
   player?: Player;
+  /** Their bankroll in this world (yours in career mode). */
+  bankroll?: number | null;
 }
 
 export function PlayerCard({
   profile,
   stats: seenStats,
   fullStats,
+  scopeLabel,
   startWith = "seen",
   knockedOut,
   onViewHand,
@@ -172,6 +175,8 @@ export function PlayerCard({
   fullStats?: BotStats | null;
   /** Which view opens first. */
   startWith?: "seen" | "full";
+  /** What the stats cover, where it isn't a tournament ("This session" in a Quick Game: one table, so no switch). */
+  scopeLabel?: string;
   /** For a player knocked out: the hand they went out on. */
   knockedOut?: {
     place: number;
@@ -206,6 +211,11 @@ export function PlayerCard({
               {profile.country}
               {player && showSkills && <> · {player.gender === "woman" ? "Woman" : "Man"} · {player.style} · #{player.id}</>}
             </div>
+            {profile.bankroll != null && (
+              <div className="player-card-bankroll" title="Their money for the series: buy-ins come off it, prizes go into it">
+                Bankroll <b>${Math.round(profile.bankroll).toLocaleString("en-US")}</b>
+              </div>
+            )}
             {player && <ExpertBadges player={player} />}
           </div>
           {player && showSkills && (
@@ -244,10 +254,10 @@ export function PlayerCard({
             <section>
               <h3 className="stats-head">
                 <span>
-                  {view === "full" ? "Whole tournament" : "At your table"}
+                  {scopeLabel ?? (view === "full" ? "Whole tournament" : "At your table")}
                   <small> · {stats.hands} {stats.hands === 1 ? "hand" : "hands"}</small>
                 </span>
-                {fullStats && (
+                {fullStats && !scopeLabel && (
                   <span className="stats-switch" role="tablist">
                     <button className={view === "seen" ? "on" : ""} onClick={() => setView("seen")}>At your table</button>
                     <button className={view === "full" ? "on" : ""} onClick={() => setView("full")}>Whole tournament</button>

@@ -7,13 +7,14 @@ import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { measureHands, moneyPressure, type Observation } from "../career/handMeasures";
 import type { History } from "../career/scouting";
 import { EventReview, HandList, Situations, Summary } from "./Situations";
-import { GAME_NAMES, STUD_GROUPS, studKey } from "../career/studStarts";
+import { GAME_NAMES, groupsOf, STAT_GAME_NAMES, studKey } from "../career/studStarts";
+import { holeCardCount, isDrawGame } from "../engine/games";
 import { isStud } from "../engine/stud";
 import type { GameKind } from "../engine/games";
 import { ScoutingReport } from "./Scouting";
 import type { Player } from "../players/createPlayer";
 import { loadEventHands } from "../career/handStore";
-import { rowGame, type HandRow } from "../career/handRows";
+import { statGame, type HandRow, type StatGame } from "../career/handRows";
 import {
   addStats,
   bankrollHistory,
@@ -31,6 +32,7 @@ import {
 import { emptyStats, type BotStats } from "../bots/skillStats";
 import { addGrids, classAt, combos, emptyCell, GRID_RANKS, gridTotal, holdemGrid, type HandCell, type HandGrid } from "../career/analytics";
 import { STATS } from "./PlayerCard";
+import { GameTabs, heroStatsByGame, HowYouPlayed, scoutingGames, SituationsSection, useGamesPlayed } from "./GameAnalytics";
 
 const money = (n: number) => `${n < 0 ? "−" : ""}$${Math.round(Math.abs(n)).toLocaleString("en-US")}`;
 const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th")}`;
@@ -251,7 +253,7 @@ const count = (n: number) => n.toLocaleString("en-US");
 const bb = (n: number) => `${n >= 0 ? "+" : "−"}${Math.abs(n).toLocaleString("en-US", { maximumFractionDigits: 1 })} BB`;
 
 /** A figure with what it's out of: "23.5%" over "290 of 1,234". */
-function Figure({ label, value, detail, title, tone }: { label: string; value: string; detail?: string; title?: string; tone?: "up" | "down" }) {
+export function Figure({ label, value, detail, title, tone }: { label: string; value: string; detail?: string; title?: string; tone?: "up" | "down" }) {
   return (
     <div className="career-tile" title={title}>
       <span className={tone === "up" ? "finish-up" : tone === "down" ? "finish-down" : undefined}>{value}</span>
@@ -271,7 +273,7 @@ const METRICS: { id: GridMetric; label: string; note: string }[] = [
 ];
 
 /** The 13 × 13 starting-hand grid: A at the top left, pairs on the diagonal, suited above it, offsuit below. */
-function HandGridView({
+export function HandGridView({
   grid,
   onFilterHand,
   handsOf,
@@ -411,20 +413,27 @@ function HandGridView({
   );
 }
 
+/** What each game's starting hand is, for the note over its table. */
+function startsNote(game: GameKind): string {
+  if (isStud(game)) return "Your first three cards (two down, one up), grouped. Results are in small bets, each hand in its own level's small bet. Click a group for its hands.";
+  if (isDrawGame(game)) return "Your five cards as dealt, before any draw, grouped. Results are in big blinds, each hand in its own level's big blind. Click a group for its hands.";
+  return `Your ${holeCardCount(game)} hole cards, grouped. Results are in big blinds, each hand in its own level's big blind. Click a group for its hands.`;
+}
+
 /**
- * Stud's starting hands: one line per group of first three cards (best first),
- * how often you were dealt it, played it, completed or raised with it, won, and
- * your result in small bets. Click a group for its hands.
+ * Starting hands in groups, for every game but Hold'em (which has the 13 × 13
+ * grid): one line per group (best first), how often you were dealt it, played
+ * it, raised with it, won, and your result. Click a group for its hands.
  */
-function StudStartsView({
+export function StudStartsView({
   game,
   grid,
   onFilterHand,
   handsOf,
   openHand,
 }: {
-  game: "stud" | "stud8" | "razz";
-  /** By group name (from hand records), or by "stud:group" (career totals). */
+  game: GameKind;
+  /** By group name (from hand records), or by "game:group" (career totals). */
   grid: HandGrid;
   onFilterHand?: (cls: string) => void;
   handsOf?: (cls: string) => HandRow[];
@@ -432,20 +441,21 @@ function StudStartsView({
 }) {
   const [picked, setPicked] = useState<string | null>(null);
   const cellOf = (g: string) => grid[g] ?? grid[studKey(game, g)];
-  const groups = STUD_GROUPS[game];
+  const groups = groupsOf(game) ?? [];
+  const stud = isStud(game);
   const scale = Math.max(1e-9, ...groups.map((g) => Math.abs(cellOf(g)?.netBb ?? 0)));
-  const sb = (n: number) => `${n >= 0 ? "+" : "−"}${Math.abs(n).toLocaleString("en-US", { maximumFractionDigits: 1 })} SB`;
+  const sb = (n: number) => `${n >= 0 ? "+" : "−"}${Math.abs(n).toLocaleString("en-US", { maximumFractionDigits: 1 })} ${stud ? "SB" : "BB"}`;
   const dealt = groups.reduce((s, g) => s + (cellOf(g)?.dealt ?? 0), 0);
   return (
     <div className="stud-starts">
-      <p className="career-note">Your first three cards (two down, one up), grouped. Results are in small bets, each hand in its own level's small bet. Click a group for its hands.</p>
+      <p className="career-note">{startsNote(game)}</p>
       <table className="lb-table stud-starts-table">
         <thead>
           <tr>
             <th>Starting hand</th>
             <th className="lb-num">Dealt</th>
             <th className="lb-num">Played</th>
-            <th className="lb-num">Completed or raised</th>
+            <th className="lb-num">{stud ? "Completed or raised" : "Raised"}</th>
             <th className="lb-num">Won</th>
             <th className="lb-num">Showdowns won</th>
             <th>Result</th>
@@ -494,12 +504,24 @@ function StudStartsView({
 }
 
 /** How you played: counts and every stat with what it's out of. */
-function PlayStats({ stats, grid }: { stats: BotStats; grid: HandGrid }) {
+export function PlayStats({
+  stats,
+  grid,
+  statsOnly,
+  hide = [],
+}: {
+  stats: BotStats;
+  grid: HandGrid;
+  /** Only the stat list (the counts shown elsewhere). */
+  statsOnly?: boolean;
+  /** Stats (by label) that mean nothing in this game. */
+  hide?: readonly string[];
+}) {
   const g = gridTotal(grid);
   const hasGrid = g.dealt > 0;
   return (
     <>
-      <div className="career-tiles">
+      {!statsOnly && <div className="career-tiles">
         <Figure label="Hands dealt" value={count(stats.hands)} title="Every hand you were dealt cards in" />
         <Figure label="Hands played" value={count(stats.vpip.taken)} detail={`${pct(stats.vpip.taken, stats.vpip.chances)} of ${count(stats.vpip.chances)}`} title="Put money in before the flop voluntarily" />
         <Figure label="Hands won" value={count(stats.handsWon)} detail={`${pct(stats.handsWon, stats.hands)} of ${count(stats.hands)}`} title="Finished the hand with more chips than you started it" />
@@ -512,9 +534,9 @@ function PlayStats({ stats, grid }: { stats: BotStats; grid: HandGrid }) {
             <Figure label="BB per 100 hands" value={((g.netBb / g.dealt) * 100).toFixed(1)} tone={g.netBb >= 0 ? "up" : "down"} title="The usual win rate: big blinds won per 100 hands dealt" />
           </>
         )}
-      </div>
+      </div>}
       <div className="career-stats">
-        {STATS.map((st) => {
+        {STATS.filter((st) => !hide.includes(st.label)).map((st) => {
           const r = st.rate(stats);
           const taken = st.invert ? r.chances - r.taken : r.taken;
           return (
@@ -530,7 +552,7 @@ function PlayStats({ stats, grid }: { stats: BotStats; grid: HandGrid }) {
   );
 }
 
-const sumStats = (list: readonly (BotStats | undefined)[]) => list.reduce<BotStats>((t, s) => (s ? addStats(t, s) : t), emptyStats());
+export const sumStats = (list: readonly (BotStats | undefined)[]) => list.reduce<BotStats>((t, s) => (s ? addStats(t, s) : t), emptyStats());
 
 export function CareerScreen({
   profileId,
@@ -564,18 +586,13 @@ export function CareerScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeKey, profileId]);
   const allRows = rows?.key === scopeKey ? rows.rows : null;
-  // Which game to look at: every game together, or one. Offered once your hands span more than one game.
-  const [game, setGame] = useState<GameKind | null>(null);
-  const gamesPlayed = useMemo(() => {
-    const seen = new Map<GameKind, number>();
-    for (const r of allRows ?? []) seen.set(rowGame(r), (seen.get(rowGame(r)) ?? 0) + 1);
-    return [...seen.entries()].sort((a, b) => b[1] - a[1]);
-  }, [allRows]);
-  // Only one game in view: that's the game (so Stud gets its own views without a click).
+  // Which game to look at: every game together, or one. Offered once your hands span more than one game; everything below follows it.
+  const [game, setGame] = useState<StatGame | null>(null);
+  const gamesPlayed = useGamesPlayed(allRows);
   const onlyGame = gamesPlayed.length === 1 ? gamesPlayed[0]![0] : null;
   const viewGame = game && gamesPlayed.some(([g]) => g === game) ? game : onlyGame;
-  const handRows = allRows && viewGame ? allRows.filter((r) => rowGame(r) === viewGame) : allRows;
-  const studView = viewGame && isStud(viewGame) ? (viewGame as "stud" | "stud8" | "razz") : null;
+  const handRows = allRows && viewGame ? allRows.filter((r) => statGame(r) === viewGame) : allRows;
+  const byGame = useMemo(() => heroStatsByGame(allRows ?? []), [allRows]);
   // What your hand histories and career add to the scouting report (the skills no stat shows).
   const history = useMemo<History>(() => {
     const obs: Observation[] = [];
@@ -699,35 +716,25 @@ export function CareerScreen({
         </section>
       )}
 
+      <GameTabs games={gamesPlayed} game={viewGame} onGame={setGame} />
+
       <section className="career-section">
-        <h3>Scouting report</h3>
-        <ScoutingReport stats={stats} pool={pool} history={history} />
+        <h3>Scouting report{viewGame && gamesPlayed.length > 1 ? ` · ${STAT_GAME_NAMES[viewGame]}` : gamesPlayed.length > 1 ? " · all games" : ""}</h3>
+        <ScoutingReport games={scoutingGames(byGame, viewGame, stats)} pool={pool} history={history} />
       </section>
 
       <section className="career-section">
         <h3>How you played</h3>
-        {gamesPlayed.length > 1 && (
-          <div className="career-scope career-games" role="group" aria-label="Game">
-            <button className={game === null ? "on" : ""} onClick={() => setGame(null)}>
-              All games
-            </button>
-            {gamesPlayed.map(([g, n]) => (
-              <button key={g} className={viewGame === g && game !== null ? "on" : ""} onClick={() => setGame(g)} title={`${count(n)} hands`}>
-                {GAME_NAMES[g]} <small>{count(n)}</small>
-              </button>
-            ))}
-          </div>
-        )}
-        {viewGame && (studView || gamesPlayed.length > 1) && handRows ? (
-          <>
-            <p className="career-note">{GAME_NAMES[viewGame]} only, from your hand records.</p>
-            <Summary rows={handRows} game={viewGame} />
-          </>
-        ) : stats.hands ? (
-          <PlayStats stats={stats} grid={holdemGrid(grid)} />
-        ) : (
-          <p className="career-note">No hands yet{event && !event.stats ? " (this event was played before analytics were recorded)" : ""}.</p>
-        )}
+        <HowYouPlayed
+          rows={allRows}
+          games={gamesPlayed}
+          game={viewGame}
+          onGame={setGame}
+          byGame={byGame}
+          fallbackStats={stats}
+          fallbackGrid={grid}
+          empty={<p className="career-note">No hands yet{event && !event.stats ? " (this event was played before analytics were recorded)" : ""}.</p>}
+        />
       </section>
 
       {event && handRows && handRows.length > 0 && (
@@ -739,31 +746,14 @@ export function CareerScreen({
 
       <section className="career-section">
         <h3>Situations and starting hands</h3>
-        {handRows && handRows.length > 0 ? (
-          <>
-            <p className="career-note">
-              {studView
-                ? "Filter down to a situation: table size, your starting hand, the bring-in, your stack in small bets. The numbers and the table show only the hands that match."
-                : "Filter down to a situation: table size, your position, your cards, your stack in big blinds. The numbers and the grid show only the hands that match."}
-              {!viewGame && gamesPlayed.length > 1 ? " Every game together: pick one game above for its own starting hands." : ""}
-            </p>
-            <Situations
-              key={`${scopeKey}-${viewGame ?? "all"}`}
-              rows={handRows}
-              game={viewGame}
-              renderGrid={(g, onFilterHand, handsOf, openHand) =>
-                studView ? <StudStartsView game={studView} grid={g} onFilterHand={onFilterHand} handsOf={handsOf} openHand={openHand} /> : <HandGridView grid={g} onFilterHand={onFilterHand} handsOf={handsOf} openHand={openHand} />
-              }
-            />
-          </>
-        ) : Object.keys(grid).length ? (
-          <>
-            <p className="career-note">Filters need hand-by-hand records, kept for events played from now on. These events only have totals:</p>
-            <HandGridView grid={holdemGrid(grid)} />
-          </>
-        ) : (
-          <p className="career-note">{handRows === null ? "Loading…" : "Nothing recorded yet: this fills in as you play."}</p>
-        )}
+        <SituationsSection
+          rows={allRows}
+          games={gamesPlayed}
+          game={viewGame}
+          scopeKey={scopeKey}
+          fallbackGrid={grid}
+          empty={<p className="career-note">{allRows === null ? "Loading…" : "Nothing recorded yet: this fills in as you play."}</p>}
+        />
       </section>
 
       {!event && (

@@ -18,6 +18,7 @@ import {
 import { createDeck, deal, shuffle, type Card } from "./cards";
 import { holeCardCount, isDrawGame, type GameKind } from "./games";
 import { resolveHand, type HandResult } from "./pots";
+import { drawRounds, type DrawGame } from "./draw";
 import { createRng } from "./rng";
 import { bringInSeat, hasOpenPair, isStud, openerSeat } from "./stud";
 
@@ -70,7 +71,7 @@ function dealBoard(betting: BettingState, board: readonly Card[], deck: readonly
 /** Shuffles, posts blinds and antes, and deals the hole cards (two each in Hold'em, four in Omaha). */
 export function dealHand(config: HandConfig): Hand {
   if (isStud(config.game)) return dealStud(config);
-  if (isDrawGame(config.game)) config = { ...config, draws: config.game === "draw27" ? 1 : 3 };
+  if (isDrawGame(config.game)) config = { ...config, draws: drawRounds(config.game as DrawGame) };
   const betting = startBetting(config);
   const deck = shuffle(createDeck(), createRng(config.seed));
   const seatCount = config.stacks.length;

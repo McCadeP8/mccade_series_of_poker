@@ -12,8 +12,14 @@ import type { Card, Suit } from "./cards";
 import type { GameKind } from "./games";
 import type { LowHand } from "./games";
 
-/** Stud's three games: high (`stud`), high-low 8 or better (`stud8`), and Razz (ace-to-five low). */
-export const isStud = (game: GameKind = "holdem") => game === "stud" || game === "stud8" || game === "razz";
+/**
+ * The Stud games: high (`stud`), high-low 8 or better (`stud8`), high-low with
+ * no qualifier (`studHL`, Stud Hi-Lo Regular), Razz (ace-to-five low) and 2-7
+ * Razz (`razz27`, deuce-to-seven low: aces high, straights and flushes count).
+ */
+export const isStud = (game: GameKind = "holdem") => game === "stud" || game === "stud8" || game === "studHL" || game === "razz" || game === "razz27";
+/** The Stud games won by the lowest hand. */
+export const isStudLow = (game: GameKind = "holdem") => game === "razz" || game === "razz27";
 
 /** Whether the card at this index of a Stud hand is dealt face up. */
 export const isUpCard = (index: number) => index >= 2 && index <= 5;
@@ -29,8 +35,9 @@ const razzRank = (c: Card) => (c.rank === 14 ? 1 : c.rank);
 /**
  * Who brings it in on third street: the lowest up card in Stud and Stud Hi-Lo
  * (the ace is high), the highest in Razz (the ace is low, so a king brings it
- * in); ties go by suit, clubs lowest and spades highest. Only seats in `can`
- * (those with chips left after the ante) are considered.
+ * in) and in 2-7 Razz (the ace is high there, so an ace brings it in); ties go
+ * by suit, clubs lowest and spades highest. Only seats in `can` (those with
+ * chips left after the ante) are considered.
  */
 export function bringInSeat(game: GameKind, door: readonly Card[], can: (seat: number) => boolean = () => true): number {
   let best = -1;
@@ -38,7 +45,7 @@ export function bringInSeat(game: GameKind, door: readonly Card[], can: (seat: n
   door.forEach((c, seat) => {
     if (!can(seat)) return;
     // Lower key brings it in.
-    const key = game === "razz" ? -(razzRank(c) * 4 + SUIT_ORDER[c.suit]) : c.rank * 4 + SUIT_ORDER[c.suit];
+    const key = game === "razz" ? -(razzRank(c) * 4 + SUIT_ORDER[c.suit]) : game === "razz27" ? -(c.rank * 4 + SUIT_ORDER[c.suit]) : c.rank * 4 + SUIT_ORDER[c.suit];
     if (best < 0 || key < bestKey) {
       best = seat;
       bestKey = key;
@@ -68,8 +75,8 @@ export function showingHighScore(up: readonly Card[]): number {
  * Razz: how low the cards showing are (lower is better): fewer paired cards
  * first, then the highest card, the next, and so on, the ace low.
  */
-export function showingLowScore(up: readonly Card[]): number {
-  const ranks = up.map(razzRank);
+export function showingLowScore(up: readonly Card[], aceHigh = false): number {
+  const ranks = up.map(aceHigh ? (c: Card) => c.rank : razzRank);
   const distinct = [...new Set(ranks)].sort((a, b) => b - a);
   const paired = ranks.length - distinct.length;
   let score = paired;
@@ -91,7 +98,7 @@ export function openerSeat(game: GameKind, hands: readonly (readonly Card[])[], 
     if (!live(seat)) continue;
     const up = upCards(hands[seat]!);
     if (up.length === 0) continue;
-    const score = game === "razz" ? -showingLowScore(up) : showingHighScore(up);
+    const score = game === "razz" ? -showingLowScore(up) : game === "razz27" ? -showingLowScore(up, true) : showingHighScore(up);
     if (best < 0 || score > bestScore) {
       best = seat;
       bestScore = score;
@@ -147,6 +154,93 @@ export function rankRazz(cards: readonly Card[]): LowHand {
   return best!;
 }
 
+/**
+ * 2-7 Razz: the best deuce-to-seven low of five to seven cards (aces high;
+ * straights and flushes count against a hand, as pairs do), scored as `rank27`.
+ */
+export function rankRazz27(cards: readonly Card[]): LowHand {
+  let best: LowHand | null = null;
+  for (const five of fives(cards)) {
+    const low = rank27Of(five);
+    if (!best || low.score < best.score) best = low;
+  }
+  return best!;
+}
+
+const COUNTS = new Int8Array(15);
+/** One five-card 2-7 score, the same number as `rank27Of`'s, without building anything (bots run it millions of times). */
+function score27(a: Card, b: Card, c: Card, d: Card, e: Card): number {
+  COUNTS[a.rank]!++;
+  COUNTS[b.rank]!++;
+  COUNTS[c.rank]!++;
+  COUNTS[d.rank]!++;
+  COUNTS[e.rank]!++;
+  let top = 0;
+  let second = 0;
+  let distinct = 0;
+  let hi = 0;
+  let lo = 15;
+  let tail = 0;
+  let parts = 0;
+  // Groups by size, then by rank, high first: as rank27Of orders them.
+  for (let n = 4; n >= 1; n--) {
+    for (let r = 14; r >= 2; r--) {
+      if (COUNTS[r] !== n) continue;
+      if (top === 0) top = n;
+      else if (second === 0) second = n;
+      distinct++;
+      if (r > hi) hi = r;
+      if (r < lo) lo = r;
+      tail = tail * 16 + r;
+      parts++;
+    }
+  }
+  COUNTS[a.rank] = 0;
+  COUNTS[b.rank] = 0;
+  COUNTS[c.rank] = 0;
+  COUNTS[d.rank] = 0;
+  COUNTS[e.rank] = 0;
+  for (; parts < 5; parts++) tail *= 16;
+  const flush = a.suit === b.suit && a.suit === c.suit && a.suit === d.suit && a.suit === e.suit;
+  const straight = distinct === 5 && hi - lo === 4;
+  const category = straight && flush ? 8 : top === 4 ? 7 : top === 3 && second === 2 ? 6 : flush ? 5 : straight ? 4 : top === 3 ? 3 : top === 2 && second === 2 ? 2 : top === 2 ? 1 : 0;
+  return category * 16 ** 5 + tail;
+}
+
+/** 2-7 Razz: just the best low's score (the same as `rankRazz27(cards).score`), fast, for bots' estimates. */
+export function fastRazz27Score(cards: readonly Card[]): number {
+  const n = cards.length;
+  if (n < 5) return rankRazz27(cards).score;
+  let best = Infinity;
+  for (let i = 0; i < n - 4; i++)
+    for (let j = i + 1; j < n - 3; j++)
+      for (let k = j + 1; k < n - 2; k++)
+        for (let l = k + 1; l < n - 1; l++)
+          for (let m = l + 1; m < n; m++) {
+            const s = score27(cards[i]!, cards[j]!, cards[k]!, cards[l]!, cards[m]!);
+            if (s < best) best = s;
+          }
+  return best;
+}
+
+/** Deuce-to-seven of five cards (the same as `draw.ts`'s `rank27`, here to keep Stud free of the draw module). */
+function rank27Of(five: readonly Card[]): LowHand {
+  const counts = new Map<number, number>();
+  for (const c of five) counts.set(c.rank, (counts.get(c.rank) ?? 0) + 1);
+  const groups = [...counts.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0]);
+  const flush = five.every((c) => c.suit === five[0]!.suit);
+  const straight = groups.length === 5 && groups[0]![0] - groups[4]![0] === 4;
+  const top = groups[0]![1];
+  const second = groups[1]?.[1] ?? 0;
+  const category = straight && flush ? 8 : top === 4 ? 7 : top === 3 && second === 2 ? 6 : flush ? 5 : straight ? 4 : top === 3 ? 3 : top === 2 && second === 2 ? 2 : top === 2 ? 1 : 0;
+  let score = category;
+  for (let i = 0; i < 5; i++) score = score * 16 + (groups[i]?.[0] ?? 0);
+  return { ranks: groups.flatMap(([r, n]) => new Array<number>(n).fill(r)), score, cards: five.slice() };
+}
+
+/** The low a low Stud game is won by: ace-to-five in Razz, deuce-to-seven in 2-7 Razz. */
+export const rankStudLow = (game: GameKind, cards: readonly Card[]): LowHand => (game === "razz27" ? rankRazz27(cards) : rankRazz(cards));
+
 /** Razz: just the low's score (lower wins), for bots' estimates. */
 export const razzScore = (cards: readonly Card[]) => rankRazz(cards).score;
 
@@ -157,8 +251,9 @@ export const razzScore = (cards: readonly Card[]) => rankRazz(cards).score;
  */
 export function studStrength(game: GameKind, cards: readonly Card[]): number {
   if (cards.length === 0) return 0;
-  if (game === "razz") {
-    const distinct = [...new Set(cards.map(razzRank))].sort((a, b) => a - b);
+  if (game === "razz" || game === "razz27") {
+    // 2-7 Razz counts the ace high and the deuce lowest: a deuce there is Razz's ace.
+    const distinct = [...new Set(cards.map(game === "razz27" ? (c: Card) => c.rank - 1 : razzRank))].sort((a, b) => a - b);
     const want = Math.min(5, cards.length);
     const used = distinct.slice(0, want);
     const top = used[used.length - 1]!;
@@ -228,8 +323,8 @@ export function startQuality(game: GameKind, three: readonly Card[]): number {
   for (const r of ranks) counts.set(r, (counts.get(r) ?? 0) + 1);
   const pairRank = [...counts.entries()].find(([, n]) => n >= 2)?.[0];
   const trips = [...counts.values()].some((n) => n === 3);
-  const lows = [...new Set(three.map(razzRank))];
-  if (game === "razz") {
+  const lows = [...new Set(three.map(game === "razz27" ? (c: Card) => c.rank - 1 : razzRank))];
+  if (game === "razz" || game === "razz27") {
     if (trips) return 0;
     if (pairRank !== undefined) return 0.08;
     return Math.max(0, Math.min(1, (13 - Math.max(...lows)) / 11));
@@ -238,7 +333,7 @@ export function startQuality(game: GameKind, three: readonly Card[]): number {
   const suited = new Set(three.map((c) => c.suit)).size;
   const sorted = [...new Set(ranks)].sort((a, b) => a - b);
   const straighty = sorted.length === 3 && sorted[2]! - sorted[0]! <= 4;
-  if (game === "stud8") {
+  if (game === "stud8" || game === "studHL") {
     if (trips) return 1;
     if (pairRank === 14) return 0.9;
     const low = lows.filter((r) => r <= 8);

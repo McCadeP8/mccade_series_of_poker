@@ -24,6 +24,8 @@ import type { BotStats } from "../bots/skillStats";
 import { createRng } from "../engine/rng";
 import { STYLE_CENTRES, STYLE_SKILLS, strengthScore, type Player, type Style } from "../players/createPlayer";
 import { CALIBRATION } from "./skillCalibration";
+import { GAME_CALIBRATION } from "./gameCalibration";
+import type { StatGame } from "./handRows";
 import { CORRELATION, HISTORY_CALIBRATION } from "./historyCalibration";
 import { MEASURES, type MeasureCounts, type MeasureName } from "./handMeasures";
 import { RE_ENTRY, reEntryChance } from "../bots/skilledBot";
@@ -116,8 +118,46 @@ const drawRate = (taken: number, chances: number, rng: () => number) => beta(tak
 const normal = (rng: () => number) => Math.sqrt(-2 * Math.log(rng() || 1e-12)) * Math.cos(2 * Math.PI * rng());
 
 /** A stat read back to a skill through the calibration curve (straight lines between points, extended at the ends). */
-export function statToSkill(skill: SkillName, stat: number): number | null {
-  return readCurve(CALIBRATION[skill], stat);
+export function statToSkill(skill: SkillName, stat: number, game: StatGame = "holdem"): number | null {
+  return readCurve(curveOf(game, skill), stat);
+}
+
+/** A game's curve for a skill: Hold'em's own calibration, or the game's (none where the skill doesn't show in that game). */
+export function curveOf(game: StatGame, skill: SkillName): { skill: number[]; stat: number[] } | undefined {
+  // A bomb pot has no preflop and no continuation bet: only what happens after the flop says anything, read as PLO.
+  if (game === "omahaBomb") return BOMB_POT_SKILLS.includes(skill) ? GAME_CALIBRATION.omaha?.[skill] : undefined;
+  return game === "holdem" ? CALIBRATION[skill] : GAME_CALIBRATION[game]?.[skill];
+}
+const BOMB_POT_SKILLS: readonly SkillName[] = ["foldToBets", "aggression", "bluff", "checkRaise", "showdown", "betSizing"];
+
+/**
+ * How much each game counts toward the all-games report, besides its number of
+ * chances: Hold'em is the game the skills are built around (and most of what's
+ * played), so it counts in full; every other game counts half as much per chance.
+ */
+export const GAME_WEIGHT: Record<StatGame, number> = {
+  holdem: 1, omahaBomb: 0.5, omaha: 0.5, omaha8: 0.5, omaha5: 0.5, bigO: 0.5, stud: 0.5, stud8: 0.5, razz: 0.5, draw27: 0.5, triple27: 0.5, tripleA5: 0.5, badugi: 0.5,
+  studHL: 0.5, razz27: 0.5, draw5: 0.5, badeucy: 0.5, badacey: 0.5,
+};
+
+/**
+ * How clearly a game's stat shows a skill, against Hold'em's: a stat that barely
+ * moves with the skill gives a much less certain reading (its uncertainty in
+ * skill points grows with 1 / slope², so the weight is the slope ratio squared,
+ * at most 1).
+ */
+export function clarity(game: StatGame, skill: SkillName): number {
+  const c = curveOf(game, skill);
+  const h = CALIBRATION[skill];
+  if (!c || !h) return 0;
+  const spread = (x: { stat: number[] }) => Math.abs(x.stat[x.stat.length - 1]! - x.stat[0]!);
+  return Math.min(1, (spread(c) / Math.max(1e-9, spread(h))) ** 2);
+}
+
+/** One game's stats, for the all-games report. */
+export interface GameStats {
+  readonly game: StatGame;
+  readonly stats: BotStats;
 }
 
 /** Reads a value back through a curve of typical values by skill, rising or falling. */
@@ -304,6 +344,19 @@ function drawFrom(weights: readonly number[], rng: () => number): number {
 }
 
 export function scout(stats: BotStats, pool: readonly Player[], scale = poolScale(pool), draws = 400, seed = 7, history: History = {}): Scouting {
+  return scoutGames([{ game: "holdem", stats }], pool, scale, draws, seed, history);
+}
+
+/**
+ * The scouting report from every game you've played. Each skill is read from
+ * each game's stat through that game's own curve (bots play Omaha, Stud and
+ * draw differently from Hold'em: the same Hands played skill plays far fewer
+ * hands of 2-7 Triple Draw), then the readings are averaged, each weighted by
+ * its chances, its game's weight (Hold'em heaviest) and how clearly that game's
+ * stat shows the skill. The ranges come from the same draws as before.
+ */
+export function scoutGames(games: readonly GameStats[], pool: readonly Player[], scale = poolScale(pool), draws = 400, seed = 7, history: History = {}): Scouting {
+  const hands = games.reduce((t, g) => t + g.stats.hands, 0);
   const rng = createRng(seed);
   const samples: Record<string, number[]> = Object.fromEntries(SKILL_NAMES.map((n) => [n, []]));
   const chances: Partial<Record<SkillName, number>> = {};
@@ -313,11 +366,23 @@ export function scout(stats: BotStats, pool: readonly Player[], scale = poolScal
     const other = pool[Math.floor(rng() * pool.length)]!.skills;
     const skills = { ...other } as Record<SkillName, number>;
     for (const name of SKILL_NAMES) {
-      const drawn = drawStat(name, stats, rng);
-      if (!drawn) continue;
-      chances[name] = drawn.chances;
-      const v = drawn.chances > 0 && Number.isFinite(drawn.value) ? statToSkill(name, drawn.value) : null;
-      if (v !== null) skills[name] = v;
+      let sum = 0;
+      let weight = 0;
+      let n = 0;
+      let shown = false;
+      for (const g of games) {
+        const drawn = drawStat(name, g.stats, rng);
+        if (!drawn) continue;
+        shown = true;
+        const w = drawn.chances * GAME_WEIGHT[g.game] * clarity(g.game, name);
+        const v = drawn.chances > 0 && w > 0 && Number.isFinite(drawn.value) ? statToSkill(name, drawn.value, g.game) : null;
+        if (v === null) continue;
+        sum += v * w;
+        weight += w;
+        n += drawn.chances;
+      }
+      if (shown) chances[name] = n;
+      if (weight > 0) skills[name] = sum / weight;
     }
     // The hidden skills, from your hand histories.
     const m = history.measures;
@@ -362,7 +427,7 @@ export function scout(stats: BotStats, pool: readonly Player[], scale = poolScal
       return [name, est(samples[name]!, measured, chances[name] ?? 0)];
     }),
   ) as Record<SkillName, SkillEstimate>;
-  const overall = est(overalls, true, stats.hands);
+  const overall = est(overalls, true, hands);
   const style = nearestStyle(Object.fromEntries(STYLE_SKILLS.filter((n) => skills[n].measured).map((n) => [n, skills[n].value])));
-  return { skills, overall, tier: tierOf(overall.value), style, animal: animalOf(style, overall.value), hands: stats.hands };
+  return { skills, overall, tier: tierOf(overall.value), style, animal: animalOf(style, overall.value), hands };
 }

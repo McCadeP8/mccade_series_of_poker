@@ -4,10 +4,13 @@ import { readLibrary } from "../events/library";
 import { createRng } from "../engine/rng";
 import { createPlayers } from "../players/createPlayer";
 import { canRegister, entriesOf, isTournamentOver, latestEntry, registerLate, tournamentClock } from "../game/tournament";
+import { bankrollIn, worldBankrolls, type World } from "./store";
+import { decodePool, encodePool } from "../players/pool";
 import { advanceEvent, eventSeed, fieldInit, finalSummary, HERO, liveSummary, planFields, seriesTimeOf, startEvent, timesOf } from "./world";
 
 const library = readLibrary(readFileSync("data/events/events.csv", "utf8"), readFileSync("data/events/structures.csv", "utf8"));
-const pool = createPlayers(6000, createRng(42));
+// Through the pool's loader, as the game does: that's where starting bankrolls come from.
+const pool = decodePool(JSON.parse(JSON.stringify(encodePool(createPlayers(6000, createRng(42))))));
 const byId = new Map(pool.map((p) => [p.id, p]));
 const two = library.events.find((e) => e.number === 2)!;
 const three = library.events.find((e) => e.number === 3)!;
@@ -60,5 +63,21 @@ describe("the series world", () => {
     expect(f.winningHand?.cards).toMatch(/\w\w \w\w/);
     expect(f.yours).toHaveLength(0);
     expect(latestEntry(t, HERO)).toBe(-1);
+    // The money: every person's payout less their buy-ins. Together they're down the rake; the winner is up the most.
+    const money = f.money!;
+    const paid = t.payouts.reduce((a, b) => a + b, 0);
+    const net = Object.values(money).reduce((a, b) => a + b, 0);
+    expect(Math.abs(net - (paid - f.entries * t.options.buyInDollars!))).toBeLessThan(Object.keys(money).length);
+    expect(Math.max(...Object.values(money))).toBeGreaterThan(t.payouts[1]!);
+    expect(Math.min(...Object.values(money))).toBeGreaterThanOrEqual(-t.options.buyInDollars! * 10);
+    // In this world, each person's bankroll moves by their result.
+    const world: World = { version: 1, season: 0, clock: 0, fields: { 3: fields.get(3)! }, events: { 3: { number: 3, seed, final: f } } };
+    const rolls = worldBankrolls(world, byId);
+    const [person, won] = Object.entries(money)[0]!;
+    const id = fields.get(3)![Number(person) - 1]!;
+    expect(rolls.get(id)).toBe(byId.get(id)!.bankroll! + won);
+    expect(bankrollIn(world, byId.get(id)!)).toBe(rolls.get(id));
+    const sitOut = pool.find((p) => !fields.get(3)!.includes(p.id))!;
+    expect(bankrollIn(world, sitOut)).toBe(sitOut.bankroll);
   }, 300_000);
 });

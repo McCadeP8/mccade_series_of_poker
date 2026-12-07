@@ -335,7 +335,8 @@ export function simulateTable(bots: readonly Skills[], options: SimOptions): Bot
       stacks: bots.map(() => stack), button: h % n, smallBlind: 3, bigBlind: bb, ante: 3, bringIn: 3, anteType: "each", limit: true, game: options.game, seed: (options.seed * 7919 + h) >>> 0,
     }) : dealHand({
       stacks: bots.map(() => stack), button: h % n, smallBlind: bb / 2, bigBlind: bb, ante: bb, anteType: "bigBlind", seed: (options.seed * 7919 + h) >>> 0,
-      ...(omaha ? { game: options.game, potLimit: !options.limit } : {}),
+      // Omaha is pot-limit unless `limit`; draw games are no-limit unless `limit`.
+      ...(omaha ? { game: options.game, potLimit: !options.limit && !isDrawGame(options.game) } : {}),
       ...(options.limit ? { limit: true, ante: 0 } : {}),
     });
     const flags: SeatFlags[] = bots.map(() => ({ actedPreflop: false, vpip: false, raisedPreflop: false, facedThreeBet: false, lastPreflopRaiser: false, cBetChance: false, facedCBet: false }));

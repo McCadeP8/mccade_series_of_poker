@@ -108,5 +108,31 @@ export function settle(ev: WorldEvent): WorldEvent {
   return { ...ev, final: finalSummary(ev.tour), timeline: timelineOf(ev.tour), tour: undefined, banks: undefined };
 }
 
+/**
+ * Every pool player's bankroll in this world: what they brought to the series
+ * (`Player.bankroll`), moved by each finished event's buy-ins and prizes.
+ * Each career is its own world, so the same player can be up in one and broke
+ * in another. Only the players who played a finished event are listed;
+ * everyone else still has their starting bankroll.
+ */
+export function worldBankrolls(w: World, byId: ReadonlyMap<number, Pick<Player, "bankroll">>): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const ev of Object.values(w.events)) {
+    const money = ev.final?.money;
+    const field = w.fields[ev.number];
+    if (!money || !field) continue;
+    for (const [person, amount] of Object.entries(money)) {
+      const id = field[Number(person) - 1];
+      if (id === undefined || Number(person) < 1) continue;
+      out.set(id, (out.get(id) ?? byId.get(id)?.bankroll ?? 0) + amount);
+    }
+  }
+  return out;
+}
+
+/** One player's bankroll in this world. */
+export const bankrollIn = (w: World | null, p: Pick<Player, "id" | "bankroll">, moved?: ReadonlyMap<number, number>) =>
+  (moved ?? (w ? worldBankrolls(w, new Map([[p.id, p]])) : null))?.get(p.id) ?? p.bankroll ?? 0;
+
 /** When the whole series is over: every event finished. */
 export const seriesOver = (w: World) => Object.values(w.events).every((e) => !!e.final);

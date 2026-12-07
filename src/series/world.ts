@@ -25,7 +25,7 @@ import { describeHand, rankHand } from "../engine/handRank";
 import { cardFromString } from "../engine/cards";
 import { offscreenDecider, type FieldInit } from "../game/offscreen";
 import { TIME_BANK_MS } from "../game/clock";
-import { activeTables, advanceTables, bracketStages, dayEndFor, flightClock, isTournamentOver, laneLevels, laneName, laneOf, newTournament, organise, placeIn, playersLeft, splitDay2, splitFlights, totalEntries, tournamentClock, type Tournament } from "../game/tournament";
+import { activeTables, advanceTables, bracketStages, dayEndFor, flightClock, isTournamentOver, laneLevels, laneName, laneOf, newTournament, organise, partnerOf, placeIn, playersLeft, splitDay2, splitFlights, totalEntries, tournamentClock, type Tournament } from "../game/tournament";
 import { levelNumberAt } from "../game/session";
 import { eventTimes, overlap, type EventTimes } from "./timetable";
 
@@ -250,6 +250,12 @@ export interface FinalSummary {
   readonly level: number;
   /** Your finishes, by entry (place and prize), if you played. */
   readonly yours: readonly { entry: number; place: number; prize: number; bounties?: number }[];
+  /**
+   * Each person's money from the event (prizes and bounties less every buy-in),
+   * by person; persons who broke even are left out. The world turns persons
+   * into pool players (`World.fields`) to move their bankrolls (`worldBankrolls`).
+   */
+  readonly money?: Readonly<Record<number, number>>;
   /** Bounty events: the bounty money paid out, and the biggest bounty earners. */
   readonly bounties?: { readonly total: number; readonly kind: "knockout" | "mystery"; readonly top: readonly { name: string; amount: number; knockouts: number }[]; readonly biggest: readonly { to: string; from: string; amount: number }[] };
 }
@@ -325,8 +331,33 @@ export function finalSummary(t: Tournament): FinalSummary {
     day: t.day,
     level: levelNumberAt(t.options, tournamentClock(t)) + 1,
     yours,
+    money: moneyByPerson(t),
     ...(t.options.bounty && t.bounties ? { bounties: bountySummary(t) } : {}),
   };
+}
+
+/**
+ * What each person took from the event: prizes and bounties, less a buy-in for
+ * every entry. Tag Team splits both evenly between the two teammates.
+ */
+export function moneyByPerson(t: Tournament): Record<number, number> {
+  const buyIn = t.options.buyInDollars ?? 0;
+  const net: Record<number, number> = {};
+  const add = (person: number, amount: number) => (net[person] = (net[person] ?? 0) + amount);
+  for (const p of t.players) {
+    const place = placeIn(t, p.id);
+    const won = (place !== null ? (t.payouts[place - 1] ?? 0) : 0) + (t.bounties?.won[p.id] ?? 0) - buyIn;
+    if (t.options.tagTeam) {
+      add(p.person, won / 2);
+      add(partnerOf(t.options, p.person), won / 2);
+    } else add(p.person, won);
+  }
+  for (const k of Object.keys(net)) {
+    const v = Math.round(net[Number(k)]!);
+    if (v === 0) delete net[Number(k)];
+    else net[Number(k)] = v;
+  }
+  return net;
 }
 
 /** Bounty totals for the review: everything paid, the top earners (by person) and the biggest single bounties. */

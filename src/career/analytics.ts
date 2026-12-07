@@ -14,7 +14,7 @@
 import type { Card } from "../engine/cards";
 import type { Hand } from "../engine/hand";
 import { isStud } from "../engine/stud";
-import { dealtCards, drawGroup, studGroup, studKey } from "./studStarts";
+import { dealtCards, startingClass, studKey } from "./studStarts";
 import { isDraw } from "../engine/draw";
 
 export interface HandCell {
@@ -63,7 +63,8 @@ export function recordHand(grid: HandGrid, hand: Hand, seat: number, startStack:
   const game = hand.config.game ?? "holdem";
   const stud = isStud(game);
   // Stud: kept apart from Hold'em's 169 classes by the game's name ("stud:Rolled up").
-  const cls = stud ? studKey(game, studGroup(game, cards.slice(0, 3))) : isDraw(game) ? studKey(game, drawGroup(game, dealtCards(hand, seat))) : handClass(cards);
+  // Every other game kept apart from Hold'em's 169 classes by its name ("omaha:Rundown", "stud:Rolled up").
+  const cls = game === "holdem" ? handClass(cards) : studKey(game, startingClass(game, cards, isDraw(game) ? dealtCards(hand, seat) : cards));
   const cell = (grid[cls] ??= emptyCell());
   const b = hand.betting;
   const pre = b.log.filter((x) => x.seat === seat && x.street === (stud ? "third" : "preflop"));

@@ -5,9 +5,9 @@
 import type { BettingState } from "./betting";
 import type { Card } from "./cards";
 import { holeCardCount, isHiLo, rankHigh, rankLow, type GameKind, type LowHand } from "./games";
-import { isDraw, rankDraw } from "./draw";
-import type { HandRank } from "./handRank";
-import { isStud, rankRazz } from "./stud";
+import { isDraw, isSplitDraw, rankBadugiHalf, rankDraw } from "./draw";
+import { rankHand, type HandRank } from "./handRank";
+import { isStud, isStudLow, rankStudLow } from "./stud";
 
 export interface Pot {
   readonly amount: number;
@@ -45,6 +45,8 @@ export interface HandResult {
   readonly lows?: readonly (LowHand | null)[];
   /** Two boards: each showdown hand on the second board, by seat (`ranks` are the first board's). */
   readonly ranks2?: readonly (HandRank | null)[];
+  /** Badeucy and Badacey: each showdown hand's Badugi half, by seat (`lows` hold the 2-7 or A-5 half; pots' `winners` are the Badugi half's, `lowWinners` the low's). */
+  readonly badugis?: readonly (LowHand | null)[];
 }
 
 /**
@@ -172,13 +174,28 @@ export function resolveHand(
     // The last player standing wins without showing a hand.
     scores = state.players.map((p) => (p.folded ? null : 0));
   } else if (isDraw(game)) {
-    // Draw games: no board; the lowest hand wins (scored negated, so the best is the highest).
-    const lows = state.players.map((p) => {
-      if (p.folded) return null;
-      const cards = holeCards[p.seat];
-      if (!cards || cards.length !== holeCardCount(game)) throw new Error(`Seat ${p.seat} is at showdown without ${holeCardCount(game)} cards`);
-      return rankDraw(game, cards);
-    });
+    const handOf = (seat: number) => {
+      const cards = holeCards[seat];
+      if (!cards || cards.length !== holeCardCount(game)) throw new Error(`Seat ${seat} is at showdown without ${holeCardCount(game)} cards`);
+      return cards;
+    };
+    // Five Card Draw: the best high hand wins.
+    if (game === "draw5") {
+      const highs = state.players.map((p) => (p.folded ? null : rankHand(handOf(p.seat))));
+      const { results, winnings } = awardPots(pots, highs.map((r) => r?.score ?? null), state.button);
+      const finalStacks = state.players.map((p) => p.stack + winnings[p.seat]! + refunds[p.seat]!);
+      return { pots: results, refunds, winnings, finalStacks, ranks: highs };
+    }
+    // Badeucy and Badacey: every pot split, half to the best Badugi, half to the best low (there is always one of each).
+    if (isSplitDraw(game)) {
+      const lows = state.players.map((p) => (p.folded ? null : rankDraw(game, handOf(p.seat))));
+      const badugis = state.players.map((p) => (p.folded ? null : rankBadugiHalf(game, handOf(p.seat))));
+      const { results, winnings } = awardHiLo(pots, badugis.map((b) => (b ? -b.score : null)), lows, state.button);
+      const finalStacks = state.players.map((p) => p.stack + winnings[p.seat]! + refunds[p.seat]!);
+      return { pots: results, refunds, winnings, finalStacks, ranks: state.players.map(() => null), lows, badugis };
+    }
+    // The low draw games: no board; the lowest hand wins (scored negated, so the best is the highest).
+    const lows = state.players.map((p) => (p.folded ? null : rankDraw(game, handOf(p.seat))));
     const { results, winnings } = awardPots(pots, lows.map((l) => (l ? -l.score : null)), state.button);
     const finalStacks = state.players.map((p) => p.stack + winnings[p.seat]! + refunds[p.seat]!);
     return { pots: results, refunds, winnings, finalStacks, ranks: state.players.map(() => null), lows };
@@ -196,9 +213,9 @@ export function resolveHand(
       return rankHigh(game, cards, board);
     });
     scores = ranks.map((rank) => rank?.score ?? null);
-    // Razz: the lowest ace-to-five hand wins (scored negated, so the best is the highest).
-    if (game === "razz") {
-      const lows = state.players.map((p) => (p.folded ? null : rankRazz([...holeCards[p.seat]!, ...board])));
+    // Razz and 2-7 Razz: the lowest hand wins (scored negated, so the best is the highest).
+    if (isStudLow(game)) {
+      const lows = state.players.map((p) => (p.folded ? null : rankStudLow(game, [...holeCards[p.seat]!, ...board])));
       const { results, winnings } = awardPots(pots, lows.map((l) => (l ? -l.score : null)), state.button);
       const finalStacks = state.players.map((p) => p.stack + winnings[p.seat]! + refunds[p.seat]!);
       return { pots: results, refunds, winnings, finalStacks, ranks, lows };

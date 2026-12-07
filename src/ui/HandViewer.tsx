@@ -51,9 +51,9 @@ export function HandViewer({ log, money, onClose }: { log: HandLog; money: (amou
   // Stud: no board (but the one community card when the deck ran short), a bring-in and limits.
   const stud = ["STUD", "STUD8", "RAZZ"].includes(log.hand.variant);
   // Draw games: no board; each betting round after the first follows a draw.
-  const draw = ["27SD", "27TD", "A5TD", "BADUGI"].includes(log.hand.variant);
+  const draw = ["27SD", "27TD", "PL27TD", "A5TD", "BADUGI", "5CD", "BADEUCY", "BADACEY"].includes(log.hand.variant);
   const streetName = (s: string) =>
-    draw ? (log.hand.variant === "27SD" ? (s === "preflop" ? "Before the draw" : "After the draw") : ({ preflop: "Before the draw", flop: "First draw", turn: "Second draw", river: "Third draw" } as Record<string, string>)[s] ?? s) : STREET_NAMES[s] ?? s;
+    draw ? (log.hand.variant === "27SD" || log.hand.variant === "5CD" ? (s === "preflop" ? "Before the draw" : "After the draw") : ({ preflop: "Before the draw", flop: "First draw", turn: "Second draw", river: "Third draw" } as Record<string, string>)[s] ?? s) : STREET_NAMES[s] ?? s;
   const players = log.players.slice().sort((a, b) => a.seat - b.seat);
   return (
     <div className="card-backdrop" onClick={onClose}>
@@ -109,7 +109,17 @@ export function HandViewer({ log, money, onClose }: { log: HandLog; money: (amou
                       ))}
                     </td>
                     <td className="viewer-what">
-                      {p.handDescription ?? (p.foldedOn ? (draw ? `Folded: ${streetName(p.foldedOn).toLowerCase()}` : `Folded ${p.foldedOn}`) : p.wonAPot ? "Won uncontested" : "")}
+                      {p.boardDescriptions ? (
+                        // Two boards: one line each, the board's half they won marked.
+                        <span className="viewer-boards">
+                          {(["Top", "Bottom"] as const).map((label, b) => (
+                            <span key={label} className={p.wonBoards?.[b] ? "viewer-board-won" : ""}>
+                              <small>{label}</small> {p.boardDescriptions![b] ?? ""}
+                              {p.wonBoards?.[b] ? " ✓" : ""}
+                            </span>
+                          ))}
+                        </span>
+                      ) : p.handDescription ?? (p.foldedOn ? (draw ? `Folded: ${streetName(p.foldedOn).toLowerCase()}` : `Folded ${p.foldedOn}`) : p.wonAPot ? "Won uncontested" : "")}
                     </td>
                     <td className={`viewer-net${p.net > 0 ? " up" : p.net < 0 ? " down" : ""}`}>
                       {p.net > 0 ? "+" : p.net < 0 ? "−" : ""}

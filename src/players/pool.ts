@@ -10,6 +10,7 @@
  */
 import { SKILL_NAMES, type SkillName, type Skills } from "../bots/botInput";
 import { STYLES, strengthScore, type Player, type Style } from "./createPlayer";
+import { startingBankrolls } from "./bankroll";
 
 export const POOL_SEED = 20261120;
 export const POOL_SIZE = 50_000;
@@ -53,7 +54,9 @@ export function rerankOverall(players: Player[]): Player[] {
 }
 
 export function decodePool(stored: StoredPool): Player[] {
-  return rerankOverall(decodeRows(stored));
+  const players = rerankOverall(decodeRows(stored));
+  const rolls = startingBankrolls(players);
+  return players.map((p) => ({ ...p, bankroll: rolls.get(p.id)! }));
 }
 
 function decodeRows(stored: StoredPool): Player[] {

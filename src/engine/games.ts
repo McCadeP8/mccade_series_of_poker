@@ -12,20 +12,32 @@ import { bestFive, rankHand, scoreFive, type HandRank } from "./handRank";
  * split high and low (8 or better). omaha5: five, high only (5-card PLO).
  * bigO: five, high and low (Big O). Every Omaha hand uses exactly two hole cards.
  * stud: Seven Card Stud, the best five of a player's seven cards. stud8: the pot
- * split high and low (8 or better). razz: the best ace-to-five low wins.
+ * split high and low (8 or better). studHL: Stud Hi-Lo Regular, split high
+ * and low with no qualifier (the best ace-to-five low of any five cards takes
+ * half). razz: the best ace-to-five low wins. razz27: 2-7 Razz, the best
+ * deuce-to-seven low wins (aces high; straights and flushes count against it).
+ * The draw games are in `draw.ts`.
  */
-export type GameKind = "holdem" | "omaha" | "omaha8" | "omaha5" | "bigO" | "stud" | "stud8" | "razz" | "draw27" | "triple27" | "tripleA5" | "badugi";
+export type GameKind =
+  | "holdem" | "omaha" | "omaha8" | "omaha5" | "bigO"
+  | "stud" | "stud8" | "studHL" | "razz" | "razz27"
+  | "draw27" | "triple27" | "tripleA5" | "badugi" | "draw5" | "badeucy" | "badacey";
 
-/** The draw games (`draw.ts`): no board, cards swapped between betting rounds, low wins. */
-export const isDrawGame = (game: GameKind = "holdem") => game === "draw27" || game === "triple27" || game === "tripleA5" || game === "badugi";
+/** The draw games (`draw.ts`): no board, cards swapped between betting rounds. */
+export const isDrawGame = (game: GameKind = "holdem") =>
+  game === "draw27" || game === "triple27" || game === "tripleA5" || game === "badugi" || game === "draw5" || game === "badeucy" || game === "badacey";
 
-/** Cards a player holds at the end: two in Hold'em, four or five in Omaha, seven in Stud. */
+/** The Stud games: seven cards, two down, four up, one down. */
+export const isStudGame = (game: GameKind = "holdem") => game === "stud" || game === "stud8" || game === "studHL" || game === "razz" || game === "razz27";
+
+/** Cards a player holds at the end: two in Hold'em, four or five in Omaha, seven in Stud, five in the draw games but Badugi's four. */
 export const holeCardCount = (game: GameKind = "holdem") =>
   game === "holdem" ? 2
-  : game === "omaha5" || game === "bigO" || game === "draw27" || game === "triple27" || game === "tripleA5" ? 5
-  : game === "stud" || game === "stud8" || game === "razz" ? 7
+  : game === "omaha5" || game === "bigO" || (isDrawGame(game) && game !== "badugi") ? 5
+  : isStudGame(game) ? 7
   : 4;
-export const isHiLo = (game: GameKind = "holdem") => game === "omaha8" || game === "bigO" || game === "stud8";
+/** Split high and low: the Omaha and Stud hi-lo games (the draw games that split, Badeucy and Badacey, are `isSplitDraw` in `draw.ts`). */
+export const isHiLo = (game: GameKind = "holdem") => game === "omaha8" || game === "bigO" || game === "stud8" || game === "studHL";
 /** The Omaha games (exactly two hole cards in every hand). */
 export const isOmaha = (game: GameKind = "holdem") => game === "omaha" || game === "omaha8" || game === "omaha5" || game === "bigO";
 
@@ -99,6 +111,11 @@ function lowOfFive(five: readonly Card[]): LowHand | null {
 /** The best eight-or-better low Omaha allows (two hole, three board), or null. Straights and flushes don't count against a low. */
 export function rankLow(game: GameKind, hole: readonly Card[], board: readonly Card[]): LowHand | null {
   if (!isHiLo(game)) return null;
+  // Stud Hi-Lo Regular: no qualifier, so the best ace-to-five low of any five cards (pairs and all) is always a low.
+  if (game === "studHL") {
+    const all = [...hole, ...board];
+    return all.length >= 5 ? rankAceToFive(all) : null;
+  }
   // Stud Hi-Lo: any five of the player's cards (and a community seventh card, if one was dealt).
   const all = game === "stud8" ? [...hole, ...board] : null;
   if (!all && board.length < 3) return null;
@@ -109,6 +126,24 @@ export function rankLow(game: GameKind, hole: readonly Card[], board: readonly C
     if (low && (!best || low.score < best.score)) best = low;
   }
   return best;
+}
+
+/**
+ * The best ace-to-five low of five to seven cards, Razz's way (aces low,
+ * straights and flushes don't count, pairs count against it): always a hand.
+ */
+function rankAceToFive(cards: readonly Card[]): LowHand {
+  let best: LowHand | null = null;
+  for (const five of anyFives(cards)) {
+    const counts = new Map<number, number>();
+    for (const c of five) counts.set(lowRank(c), (counts.get(lowRank(c)) ?? 0) + 1);
+    const groups = [...counts.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0]);
+    const shape = groups[0]![1] === 1 ? 0 : groups[0]![1] === 2 ? (groups[1]?.[1] === 2 ? 2 : 1) : groups[0]![1] === 3 ? (groups[1]?.[1] === 2 ? 4 : 3) : 5;
+    let score = shape;
+    for (let i = 0; i < 5; i++) score = score * 16 + (groups[i]?.[0] ?? 0);
+    if (!best || score < best.score) best = { ranks: groups.flatMap(([r, n]) => new Array<number>(n).fill(r)), score, cards: five };
+  }
+  return best!;
 }
 
 /** Every five cards of five to seven. */
@@ -170,8 +205,8 @@ export interface GamePace {
 export function paceOf(game: GameKind = "holdem", limit = false): GamePace {
   // Stud: up to five rounds of cards pitched one at a time, the bring-in and the
   // opener to find each street, but fixed-limit bets: about 30 to 35 hands an hour.
-  if (game === "stud" || game === "stud8" || game === "razz") {
-    const hiLo = game === "stud8";
+  if (isStudGame(game)) {
+    const hiLo = game === "stud8" || game === "studHL";
     return {
       handOverheadMs: 45_000 + (hiLo ? 4_000 : 0),
       overheadPerPlayerMs: 900,
@@ -182,7 +217,7 @@ export function paceOf(game: GameKind = "holdem", limit = false): GamePace {
   // out and pitched (three in the triple draws), and players stop to decide what
   // to keep. Single draw plays two betting rounds and often ends before the draw.
   if (isDrawGame(game)) {
-    const triple = game !== "draw27";
+    const triple = game !== "draw27" && game !== "draw5";
     return {
       handOverheadMs: triple ? 50_000 : 45_000,
       overheadPerPlayerMs: triple ? 1_200 : 700,

@@ -21,25 +21,26 @@
  */
 import { isDrawing, type Action, type LegalActions } from "../engine/betting";
 import { createDeck, type Card } from "../engine/cards";
-import { drawCardCount, drawRounds, drawStrength, rankDraw, type DrawGame } from "../engine/draw";
+import { acesHigh, drawCardCount, drawRounds, drawStrength, isSplitDraw, rankBadugiHalf, rankDraw, type DrawGame } from "../engine/draw";
+import { rankHand } from "../engine/handRank";
 import type { Rng } from "../engine/rng";
 import type { BotView, Skills } from "./botInput";
 
 const key = (c: Card) => c.rank * 4 + "cdhs".indexOf(c.suit);
-/** A card's rank as the game counts it: aces high in 2-7, low in A-5 and Badugi. */
-const rankIn = (game: DrawGame, c: Card) => (game === "draw27" || game === "triple27" ? c.rank : c.rank === 14 ? 1 : c.rank);
-const is27 = (game: DrawGame) => game === "draw27" || game === "triple27";
+/** A card's rank as the game counts it: aces high in 2-7 and Badeucy, low in A-5, Badugi and Badacey. */
+const rankIn = (game: DrawGame, c: Card) => (acesHigh(game) ? c.rank : c.rank === 14 ? 1 : c.rank);
+const is27 = (game: DrawGame) => game === "draw27" || game === "triple27" || game === "badeucy";
 
 /** The worst made hand (its top card) worth standing pat on, by draws left. */
 function patTop(game: DrawGame, drawsLeft: number): number {
   if (game === "badugi") return drawsLeft >= 3 ? 11 : drawsLeft === 2 ? 12 : 13;
-  if (game === "draw27") return 10;
+  if (game === "draw27" || game === "draw5") return 10;
   return drawsLeft >= 3 ? 8 : drawsLeft === 2 ? 9 : 10;
 }
 /** The highest card worth keeping to draw to. */
 function keepMax(game: DrawGame, drawsLeft: number): number {
   if (game === "badugi") return drawsLeft >= 3 ? 8 : drawsLeft === 2 ? 9 : 10;
-  if (game === "draw27") return 8;
+  if (game === "draw27" || game === "draw5") return 8;
   return drawsLeft >= 2 ? 7 : 8;
 }
 
@@ -64,6 +65,7 @@ export interface KeepStyle {
  * made hand, else keep the low cards that fit and draw the rest.
  */
 export function keepPolicy(game: DrawGame, hand: readonly Card[], drawsLeft: number, style: KeepStyle = {}): number[] {
+  if (game === "draw5") return keepHigh(hand, style);
   const pat = patTop(game, drawsLeft) + (style.patLoose ?? 0);
   const top = keepMax(game, drawsLeft) + (style.keepLoose ?? 0);
   const n = hand.length;
@@ -75,7 +77,7 @@ export function keepPolicy(game: DrawGame, hand: readonly Card[], drawsLeft: num
     if (best.ranks.length === 4 && keep.length === 4) keep = keep.sort((a, b) => rankIn(game, a) - rankIn(game, b)).slice(0, 3);
     return hand.flatMap((c, i) => (keep.includes(c) ? [] : [i]));
   }
-  if (game === "tripleA5") {
+  if (game === "tripleA5" || game === "badacey") {
     const ranks = hand.map((c) => rankIn(game, c));
     if (new Set(ranks).size === 5 && Math.max(...ranks) <= pat) return [];
   } else {
@@ -93,6 +95,58 @@ export function keepPolicy(game: DrawGame, hand: readonly Card[], drawsLeft: num
     keep.push(x.i);
   }
   return Array.from({ length: n }, (_, i) => i).filter((i) => !keep.includes(i));
+}
+
+/**
+ * Five Card Draw (high): stand pat on a straight or better; keep trips (draw
+ * two), two pair (draw one), a pair (draw three); four to a flush or an
+ * open-ended straight draws one; otherwise keep an ace or king (and a second
+ * big card of its suit) and draw the rest. A loose player (`keepLoose`) keeps a
+ * kicker with a pair.
+ */
+function keepHigh(hand: readonly Card[], style: KeepStyle = {}): number[] {
+  const all = hand.map((_, i) => i);
+  const high = rankHand(hand);
+  if (high.category >= 4) return [];
+  const counts = new Map<number, number>();
+  for (const c of hand) counts.set(c.rank, (counts.get(c.rank) ?? 0) + 1);
+  const throwUnless = (keep: (c: Card, i: number) => boolean) => all.filter((i) => !keep(hand[i]!, i));
+  if (high.category >= 1) {
+    // Keep every card that pairs (trips, two pair, a pair); with one pair a loose player keeps an ace kicker too.
+    const kicker = high.category === 1 && (style.keepLoose ?? 0) > 0 ? hand.find((c) => c.rank === 14 && counts.get(14) === 1) : undefined;
+    return throwUnless((c) => counts.get(c.rank)! >= 2 || c === kicker);
+  }
+  const bySuit = new Map<string, number[]>();
+  hand.forEach((c, i) => bySuit.set(c.suit, [...(bySuit.get(c.suit) ?? []), i]));
+  const four = [...bySuit.values()].find((idx) => idx.length === 4);
+  if (four) return all.filter((i) => !four.includes(i));
+  // Four in a row (open-ended): ranks r..r+3, not A-K-Q-J or A-2-3-4 (those draw to one end).
+  const ranks = new Set<number>(hand.map((c) => c.rank));
+  for (let lo = 2; lo <= 10; lo++) {
+    if ([0, 1, 2, 3].every((k) => ranks.has(lo + k)) && lo + 3 < 14) {
+      const used = new Set<number>();
+      return all.filter((i) => {
+        const r = hand[i]!.rank;
+        if (r >= lo && r <= lo + 3 && !used.has(r)) {
+          used.add(r);
+          return false;
+        }
+        return true;
+      });
+    }
+  }
+  const big = all.filter((i) => hand[i]!.rank >= 13).sort((a, b) => hand[b]!.rank - hand[a]!.rank).slice(0, 1);
+  return all.filter((i) => !big.includes(i));
+}
+
+/** My share of the pot (0 to 1) when these hands are shown down: the first hand is mine. */
+function shareOf(game: DrawGame, hands: readonly (readonly Card[])[]): number {
+  const half = (scores: readonly number[]) => {
+    const best = Math.min(...scores);
+    return scores[0] === best ? 1 / scores.filter((s) => s === best).length : 0;
+  };
+  if (isSplitDraw(game)) return 0.5 * half(hands.map((h) => rankDraw(game, h).score)) + 0.5 * half(hands.map((h) => rankBadugiHalf(game, h).score));
+  return half(hands.map((h) => rankDraw(game, h).score));
 }
 
 /** Draws still to come: before the next betting round, or this one if a draw is under way. */
@@ -160,6 +214,24 @@ export function drawEquity(view: BotView, game: DrawGame, trials: number, rng: R
     const hands: Card[][] = [view.holeCards.slice()];
     for (const seat of opponents) {
       const drew = last[seat] ?? null;
+      if (game === "draw5") {
+        // Five Card Draw: a hand that keeps what they kept. Deal five, and (a few tries) deal again until the
+        // standard play would throw as many cards as they drew; then those cards are replaced at random.
+        let hand = Array.from({ length: n }, next);
+        if (drew !== null) {
+          for (let tries = 0; tries < 8 && keepHigh(hand).length !== drew && rng() < read.ranges; tries++) {
+            for (const c of hand) {
+              topIdx--;
+              const at = deck.indexOf(c);
+              [deck[at], deck[topIdx]] = [deck[topIdx]!, deck[at]!];
+            }
+            hand = Array.from({ length: n }, next);
+          }
+          for (const i of keepHigh(hand).slice(0, drew)) hand[i] = next();
+        }
+        hands.push(hand);
+        continue;
+      }
       if (drew === null) {
         // Before any draw: a player who raised keeps a better start, sharp readers expect.
         const keepers = raisedPre.has(seat) ? 3 : 2;
@@ -177,10 +249,7 @@ export function drawEquity(view: BotView, game: DrawGame, trials: number, rng: R
         for (const i of throwAway) if (topIdx < deck.length) hands[h]![i] = next();
       }
     }
-    const scores = hands.map((h) => rankDraw(game, h).score);
-    const best = Math.min(...scores);
-    const winners = scores.filter((s) => s === best).length;
-    if (scores[0] === best) share += 1 / winners;
+    share += shareOf(game, hands);
   }
   return share / trials;
 }

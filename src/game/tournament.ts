@@ -185,6 +185,13 @@ export interface TournamentOptions {
   readonly day2Groups?: readonly number[];
   /** When each Day 2 group starts, ms after the first (groups on their own dates). */
   readonly day2OffsetMs?: readonly number[];
+  /**
+   * Quick Game: an endless table, not a tournament. Nobody busts, and before
+   * every hand each player at the table is set back to this many big blinds
+   * (as if they cashed out their winnings, or bought back in after a loss). The
+   * button and blinds move round as usual; the blinds never go up (give one level).
+   */
+  readonly cashGame?: { readonly bigBlinds: number };
   /** The event's table colour (see TABLE_COLORS in App.tsx); final tables are always gold. Default: picked from the seed. */
   readonly tableColor?: string;
   /** Share of each buy-in that goes into the prize pool (real events: prizes ÷ (entries × buy-in)). Default 1 − HOUSE_FEE. */
@@ -818,7 +825,8 @@ const occupied = (table: TableState) => {
 };
 /** Players still in: everyone not yet out (busted players are placed, or waiting on a hand-for-hand round). */
 export const playersLeft = (t: Tournament) => t.players.length - t.bustOrder.length - t.pendingBusts.length;
-export const isTournamentOver = (t: Tournament) => playersLeft(t) < 2 && t.pendingBusts.length === 0 && !t.registrationOpen;
+/** One player has every chip (a Quick Game never ends: lost stacks are bought back every hand). */
+export const isTournamentOver = (t: Tournament) => !t.options.cashGame && playersLeft(t) < 2 && t.pendingBusts.length === 0 && !t.registrationOpen;
 const idle = (table: TableState) => !table.hand || table.result !== null;
 
 /** How one day (not the last) ends: after some levels, at some number of players left, or whichever comes first. */
@@ -1202,6 +1210,13 @@ export function dealAt(t: Tournament, tableId: number): Tournament {
   const blinds = levelClock.levels[levelIndex]!;
   // Tag Team: between hands each team at the table may tag; then the hand and its blinds go to whoever is in.
   if (o.tagTeam) t = tagAtTable(t, table, order, { button, small, big, previousBig: table.bigBlindChair }, clockMs, blinds.bigBlind);
+  // Quick Game: everyone starts the hand on the same stack again, whatever the last hand did.
+  if (o.cashGame) {
+    const players = t.players.slice();
+    const reset = o.cashGame.bigBlinds * blinds.bigBlind;
+    for (const id of seats) players[id] = { ...players[id]!, stack: reset };
+    t = { ...t, players };
+  }
   const hand = dealHand({
     stacks: seats.map((id) => t.players[id]!.stack),
     button: engineButton,
@@ -1344,11 +1359,12 @@ function settleTable(t: Tournament, table: TableState): Tournament {
   const players = t.players.slice();
   table.seats.forEach((id, i) => (players[id] = { ...players[id]!, stack: result.finalStacks[i]! }));
   // Busted players leave their chairs. Several in one hand: the smaller starting stack finishes lower.
+  // In a Quick Game nobody busts: a player who lost it all buys back in before the next hand.
   const busted = table.seats
     .map((id, i) => ({ player: id, startStack: table.startStacks[i]!, table: table.id }))
-    .filter((b) => players[b.player]!.stack === 0)
+    .filter((b) => !t.options.cashGame && players[b.player]!.stack === 0)
     .sort((a, b) => a.startStack - b.startStack);
-  const chairs = table.chairs.map((c) => (c !== null && players[c]!.stack === 0 ? null : c));
+  const chairs = t.options.cashGame ? table.chairs : table.chairs.map((c) => (c !== null && players[c]!.stack === 0 ? null : c));
   const clockMs = table.handForHandFrom !== null ? table.handForHandFrom + (t.options.handForHandMs ?? 120_000) : table.clockMs;
 
   let next: Tournament = { ...t, players };
@@ -2035,6 +2051,7 @@ export function tableView(t: Tournament, tableId: number, opponentNames: readonl
   const o = t.options;
   const options: SessionOptions = {
     seed: o.seed,
+    ...(o.cashGame ? { cashGame: true } : {}),
     playerCount: t.players.length,
     startingStack: o.startingStack,
     levels: levelClockOf(t, table).levels,

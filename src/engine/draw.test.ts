@@ -25,6 +25,7 @@ describe("deuce-to-seven", () => {
   it("says the hand as players do", () => {
     expect(describeDraw("triple27", rank27(cards("7s 5d 4c 3h 2s")))).toBe("7-5-4-3-2");
     expect(describeDraw("draw27", rank27(cards("9s 9d 4c 3h 2s")))).toBe("Pair of nines");
+    expect(describeDraw("tripleA5", rankA5(cards("5s 4s 3s 2s As")))).toBe("5-4-3-2-A");
     expect(describeDraw("draw27", rank27(cards("6s 5d 4c 3h 2s")))).toBe("Straight, six high");
   });
 });
@@ -33,6 +34,8 @@ describe("ace-to-five", () => {
   it("ranks the wheel best; straights and flushes don't count", () => {
     expect(sA5("5s 4s 3s 2s As")).toBeLessThan(sA5("6s 4d 3c 2h As"));
     expect(sA5("Ks Qd Jc 9h 8s")).toBeLessThan(sA5("2s 2d 4c 6h 7s"));
+    expect(sA5("As 2d 3c 4h 6s")).toBeLessThan(sA5("2s 3d 4c 5h 6s")); // an ace is low: 6-4-3-2-A beats 6-5-4-3-2
+    expect(sA5("Ks Qd Jc 9h 8s")).toBeLessThan(sA5("Ks Kd 2c 3h 4s")); // a pair loses to any no-pair hand
   });
 });
 
@@ -97,6 +100,40 @@ describe("draw hands", () => {
     const result = finishHand(hand);
     expect(result.lows!.filter(Boolean).length).toBe(6);
     expect(result.finalStacks.reduce((a, b) => a + b, 0)).toBe(6000);
+  });
+
+  it("plays Limit A-5 Triple Draw: small bets before the second draw, big bets after, the lowest hand wins with aces low", () => {
+    let hand = dealHand({ stacks: [1000, 1000, 1000], button: 0, smallBlind: 10, bigBlind: 20, game: "tripleA5", limit: true, seed: 11 });
+    const sizes = new Map<string, number>();
+    let guard = 0;
+    while (!isHandOver(hand) && guard++ < 500) {
+      if (hand.betting.drawing?.length) {
+        hand = actInHand(hand, { type: "draw", discard: [0] });
+        continue;
+      }
+      const legal = legalActions(hand.betting)!;
+      const street = hand.betting.street;
+      // The first to act on each round bets (or raises) once; then everyone calls.
+      if (legal.canRaise && !sizes.has(street)) {
+        sizes.set(street, legal.minRaiseTo - (legal.callAmount ? 20 : 0));
+        expect(legal.maxRaiseTo).toBe(legal.minRaiseTo); // limit: one size only
+        hand = actInHand(hand, { type: legal.callAmount ? "raise" : "bet", to: legal.minRaiseTo });
+        continue;
+      }
+      hand = actInHand(hand, legal.canCheck ? { type: "check" } : { type: "call" });
+    }
+    expect([...sizes.keys()]).toEqual(["preflop", "flop", "turn", "river"]);
+    expect(sizes.get("preflop")).toBe(20); // raise to 40 over the 20 big blind: the small bet
+    expect(sizes.get("flop")).toBe(20);
+    expect(sizes.get("turn")).toBe(40);
+    expect(sizes.get("river")).toBe(40);
+    const result = finishHand(hand);
+    expect(result.finalStacks.reduce((a, b) => a + b, 0)).toBe(3000);
+    // The winner holds the lowest A-5 hand at the table.
+    const scores = hand.holeCards.map((h) => rankA5(h).score);
+    const best = Math.min(...scores);
+    const winner = result.finalStacks.findIndex((s) => s === Math.max(...result.finalStacks));
+    expect(scores[winner]).toBe(best);
   });
 
   it("lets a player who is all in still draw", () => {

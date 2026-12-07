@@ -3,9 +3,10 @@ import { careerOf, DEFAULT_PROFILE, fullName, plateStyle, profileById, updateCar
 import { recordHand, type HandGrid } from "../career/analytics";
 import { gridOf, handRow, type HandRow } from "../career/handRows";
 import { saveEventHands } from "../career/handStore";
+import { loadSessions, saveSession } from "../career/userSessions";
 import { careerNotesKey, notesFor, noteOn, saveNote } from "./notes";
 import type { WorldStart } from "./Series";
-import { loadWorld, settle, worldEvents } from "../series/store";
+import { bankrollIn, loadWorld, settle, worldEvents } from "../series/store";
 import { highlightsFrom, mergeHighlights, type Highlights } from "../series/review";
 import { currentWorld, flushWorld, kick, openWorld, patchWorld, setHeroClock, startCatcher } from "../series/catcher";
 import { seriesTimeAt, seriesTimeOf, timesOf } from "../series/world";
@@ -15,11 +16,12 @@ import type { EventDef } from "../events/library";
 import eventsCsv from "../../data/events/events.csv?raw";
 import structuresCsv from "../../data/events/structures.csv?raw";
 import headsUpCsv from "../../data/events/heads_up.csv?raw";
-import { gridHoleCards, sortHoleCards } from "./sortCards";
+import { gridHoleCards, sortDrawCards, sortHoleCards, sortStudCards } from "./sortCards";
 import { bestHighFive, describeLow, isDrawGame } from "../engine/games";
-import { describeDraw, DRAW_NAMES, type DrawGame } from "../engine/draw";
-import { isStud, isUpCard } from "../engine/stud";
+import { acesHigh, describeDraw, DRAW_NAMES, drawRounds, isSplitDraw, type DrawGame } from "../engine/draw";
+import { isStud, isStudLow, isUpCard } from "../engine/stud";
 import { eventOptions as libraryEventOptions, isTagTeam, parseCsv, PLAYABLE_GAMES, readLibrary } from "../events/library";
+import { quickGameOptions, type QuickGameDef, type QuickGameSetup } from "../events/quickGames";
 import { drawTeams, memberOf } from "../players/teams";
 import { PartnerPicker } from "./PartnerPicker";
 import { playedBlinds, TAG_REASON_TEXT } from "../game/tagTeam";
@@ -27,7 +29,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { botView } from "../bots/botInput";
 import { chooseSkilledAction } from "../bots/skilledBot";
 import { loadPlayerPool } from "../players/pool";
-import { drawField, fieldToughness, QUALITIES, type Quality } from "../players/field";
+import { drawField, fieldToughness, type Quality } from "../players/field";
+import { readOption, readQuality, saveOption, saveQuality, type OptionName } from "./options";
+import { OptionsPanel } from "./OptionsPanel";
 import type { Player } from "../players/createPlayer";
 import { isExpertIn, playSkills, SPECIALTY_NAMES, specialtyOf } from "../players/expertise";
 import type { GameKind } from "../engine/games";
@@ -48,7 +52,7 @@ import { summarize } from "../bots/skillStats";
 import { StatTracker } from "../bots/skillStats";
 import { legalActions, potTotal, type Action, type ActionRecord, type LegalActions } from "../engine/betting";
 import type { Card } from "../engine/cards";
-import { combineLogs, positionNames } from "../engine/handLog";
+import { combineLogs, describeShown, positionNames } from "../engine/handLog";
 import { icmEquities } from "../engine/icm";
 import { bestFive, describeHand, type HandRank } from "../engine/handRank";
 import { createRng, randomSeed } from "../engine/rng";
@@ -140,27 +144,10 @@ const heroShare = (e: Pick<EventDef, "game"> | null) => (e && isTagTeam(e) ? 0.5
  * 4-Color - a four-colour deck: spades black, hearts red, diamonds blue, clubs green.
  * Sort Cards - your hole cards higher first, and from the turn the one that plays first, the idle one lower (`sortCards.ts`).
  */
-type OptionName = "seeSkill" | "seeStats" | "chipMode" | "bbMode" | "fourColor" | "sortCards" | "sound" | "fastBots";
-const OPTION_DEFAULTS: Record<OptionName, boolean> = { seeSkill: true, seeStats: true, chipMode: false, bbMode: false, fourColor: false, sortCards: true, sound: true, fastBots: true };
 /** Sort Cards: how long a card takes to land when dealt (the deal-in animation), before your two are sorted. */
 const DEAL_LAND_MS = 450;
 /** Sort Cards: from the turn, the cards move once the new board card has landed. */
 const SORT_AFTER_BOARD_MS = 800;
-function readOption(name: OptionName): boolean {
-  try {
-    const saved = localStorage.getItem(name);
-    return saved === null ? OPTION_DEFAULTS[name] : saved === "on";
-  } catch {
-    return OPTION_DEFAULTS[name];
-  }
-}
-function saveOption(name: OptionName, on: boolean): void {
-  try {
-    localStorage.setItem(name, on ? "on" : "off");
-  } catch {
-    // Not saved; it still applies for this visit.
-  }
-}
 /** Bots act on screen this fast (ms, from-to); their full think time is still charged to the clocks. */
 const BOT_SHOWN_MS = [250, 750] as const;
 /** Bet size buttons, as shares of the pot (a third is a true third). */
@@ -251,7 +238,7 @@ function handLogLines(session: Session, withResult = true): LogLine[] {
   const drawGame = isDrawGame(hand.config.game);
   // Draw games have no flop: each betting round after the first follows a draw.
   const streetName = (s: string) =>
-    drawGame ? (hand.config.game === "draw27" ? (s === "preflop" ? "Before the draw" : "The draw") : ({ preflop: "Before the draw", flop: "First draw", turn: "Second draw", river: "Third draw" } as Record<string, string>)[s] ?? s) : s[0]!.toUpperCase() + s.slice(1);
+    drawGame ? (drawRounds(hand.config.game as DrawGame) === 1 ? (s === "preflop" ? "Before the draw" : "The draw") : ({ preflop: "Before the draw", flop: "First draw", turn: "Second draw", river: "Third draw" } as Record<string, string>)[s] ?? s) : s[0]!.toUpperCase() + s.slice(1);
   hand.betting.log.forEach((record, index) => {
     if (record.street !== street) {
       street = record.street;
@@ -300,19 +287,20 @@ function handLogLines(session: Session, withResult = true): LogLine[] {
     }
     // At a showdown, lay the hands out: each player's best five cards, winners first.
     if (hand.betting.status === "showdown" && (hand.board.length === 5 || isStud(hand.config.game) || drawGame)) {
-      // Razz and the draw games are lows: the lowest score wins.
-      const razz = hand.config.game === "razz" || drawGame;
+      // Razz, 2-7 Razz and the low draw games are lows: the lowest score wins (Five Card Draw is a high hand).
+      const game = hand.config.game ?? "holdem";
+      const razz = isStudLow(game) || (drawGame && game !== "draw5");
       const winning = new Set(result.pots.flatMap((pot) => [...pot.winners, ...(pot.lowWinners ?? [])]));
       const shown = hand.betting.players
-        .map((p, seat) => ({ seat, rank: drawGame ? result.lows?.[seat] : result.ranks[seat] }))
+        .map((p, seat) => ({ seat, rank: drawGame && game !== "draw5" ? result.lows?.[seat] : result.ranks[seat] }))
         .filter((x) => !hand.betting.players[x.seat]!.folded && x.rank)
         .sort((x, y) => Number(winning.has(y.seat)) - Number(winning.has(x.seat)) || (razz ? result.lows![x.seat]!.score - result.lows![y.seat]!.score : y.rank!.score - x.rank!.score));
       shown.forEach(({ seat, rank }, i) => {
         const low = result.lows?.[seat];
-        // Draw hands read top card first ("Q 7 6 3 2"), aces low except in 2-7.
-        const lowRank = (c: Card) => (c.rank === 14 && hand.config.game !== "draw27" && hand.config.game !== "triple27" ? 1 : c.rank);
-        const five = (drawGame ? [...hand.holeCards[seat]!].sort((a, b) => lowRank(b) - lowRank(a)) : razz ? low!.cards : bestHighFive(hand.config.game ?? "holdem", hand.holeCards[seat]!, hand.board)).map(cardText).join(" ");
-        const what = drawGame ? describeDraw(hand.config.game as DrawGame, low!) : razz ? `${describeLow(low!)} low` : `${describeHand(rank as HandRank)}${result.lows ? `; ${low ? `low ${describeLow(low)}` : "no low"}` : ""}`;
+        // Draw hands read top card first ("Q 7 6 3 2"), aces low except in 2-7, Badeucy and Five Card Draw.
+        const lowRank = (c: Card) => (c.rank === 14 && !acesHigh(game as DrawGame) ? 1 : c.rank);
+        const five = (drawGame ? [...hand.holeCards[seat]!].sort((a, b) => lowRank(b) - lowRank(a)) : razz ? low!.cards : bestHighFive(game, hand.holeCards[seat]!, hand.board)).map(cardText).join(" ");
+        const what = describeShown(game, result.ranks[seat], low, result.badugis?.[seat]) ?? "";
         const verb = winning.has(seat) ? "won with" : i > 0 && winning.size > 0 ? "over" : "showed";
         const text = winning.has(seat) ? `${who(seat)} won with ${five} (${what})` : `${verb} ${who(seat)} ${five} (${what})`;
         lines.push({ key: `${n}sd${seat}`, text, kind: winning.has(seat) ? "win" : undefined });
@@ -325,7 +313,7 @@ function handLogLines(session: Session, withResult = true): LogLine[] {
       if (pot.lowWinners) {
         // Hi-lo: half to the high hand, half to the low (the odd chip goes high).
         const low = Math.floor(pot.amount / 2);
-        lines.push({ key: `${n}p${index}`, text: `${label} ${chips(pot.amount)}: high ${chips(pot.amount - low)} ${verb} ${names}, low ${chips(low)} ${pot.lowWinners.length > 1 ? "split by" : "won by"} ${pot.lowWinners.map(nameOf).join(" and ")}` });
+        lines.push({ key: `${n}p${index}`, text: `${label} ${chips(pot.amount)}: ${isSplitDraw(hand.config.game) ? "badugi" : "high"} ${chips(pot.amount - low)} ${verb} ${names}, low ${chips(low)} ${pot.lowWinners.length > 1 ? "split by" : "won by"} ${pot.lowWinners.map(nameOf).join(" and ")}` });
         return;
       }
       lines.push({ key: `${n}p${index}`, text: `${label} ${chips(pot.amount)} ${verb} ${names}` });
@@ -431,8 +419,22 @@ function payForEntry(): string | null {
   return null;
 }
 
-function chooseHero(profile: Profile, event: EventDef | null, entryMs = 0): void {
-  CAREER_ID = !SKIP_MENU && profileById(profile.id) && profile.id !== DEFAULT_PROFILE.id ? profile.id : null;
+/** Quick Tournament: any event, played for fun; your bankroll and career are left alone. */
+let QUICK = false;
+/** Quick Game: one endless table (no tournament, no save); null otherwise. */
+let QUICK_GAME: { readonly game: QuickGameDef; readonly setup: QuickGameSetup } | null = null;
+
+/** Sits you at a Quick Game: the game and your choices for it. */
+function chooseQuickGame(profile: Profile, game: QuickGameDef, setup: QuickGameSetup): void {
+  chooseHero(profile, null, 0, true);
+  LIBRARY_EVENT = null;
+  QUICK_GAME = { game, setup };
+}
+
+function chooseHero(profile: Profile, event: EventDef | null, entryMs = 0, quick = false): void {
+  QUICK = quick;
+  QUICK_GAME = null;
+  CAREER_ID = !quick && !SKIP_MENU && profileById(profile.id) && profile.id !== DEFAULT_PROFILE.id ? profile.id : null;
   HERO_ENTRY_MS = entryMs;
   HERO_PLAYER = profile;
   HERO_PARTNER = null;
@@ -454,6 +456,8 @@ export interface SavedGame {
   readonly eventName: string;
   readonly entryMs: number;
   readonly quality: Quality;
+  /** Quick Tournament: played outside your career (no buy-in, no result). */
+  readonly quick?: boolean;
   readonly seed: number;
   /** Opponents by pool id (the pool is the same file every visit). */
   readonly opponentIds: readonly number[];
@@ -533,6 +537,7 @@ const DAYS = (() => {
   }
 })();
 const eventOptions = (seed: number): Omit<TournamentOptions, "names"> => {
+  if (QUICK_GAME) return { ...quickGameOptions(QUICK_GAME.game, QUICK_GAME.setup), seed, heroId: HERO_PERSON };
   const base: Omit<TournamentOptions, "names"> = LIBRARY_EVENT
     ? { ...libraryEventOptions(LIBRARY_EVENT), seed, heroId: HERO_PERSON }
     : FIXED_FIELD
@@ -551,10 +556,7 @@ const fieldSize = (seed: number) => totalEntries(eventOptions(seed));
  * Opponent quality: ?quality=very-soft, soft, standard (the default), tough or
  * very-tough shifts the event's own field character (step 12b).
  */
-let QUALITY: Quality = (() => {
-  const q = new URLSearchParams(window.location.search).get("quality")?.replace(/-/g, " ") ?? "";
-  return (QUALITIES as readonly string[]).includes(q) ? (q as Quality) : "standard";
-})();
+let QUALITY: Quality = readQuality();
 
 /** Opponents for a game: drawn from the saved pool, weighted by the field's toughness; the same ones for the same seed. */
 function pickOpponents(pool: readonly Player[], seed: number, count: number): Player[] {
@@ -790,16 +792,24 @@ export function App() {
           setResume(null);
           setPlaying(Date.now());
         }}
+        onQuickGame={(profile, game, setup, quality) => {
+          chooseQuickGame(profile, game, setup);
+          QUALITY = quality;
+          setWorldStart(null);
+          setResume(null);
+          setPlaying(Date.now());
+        }}
         onContinue={(saved) => {
-          chooseHero(saved.profile, LIBRARY.events.find((e) => e.number === saved.eventNumber) ?? null, saved.entryMs);
+          chooseHero(saved.profile, LIBRARY.events.find((e) => e.number === saved.eventNumber) ?? null, saved.entryMs, saved.quick === true);
           QUALITY = saved.quality;
           setWorldStart(null);
           setResume(saved);
           setPlaying(Date.now());
         }}
-        onStart={(profile, event, entryMs) => {
+        onStart={(profile, event, entryMs, quick) => {
           // A new event replaces any saved one: that seat is given up (its buy-in is not refunded).
-          const owner = saved ? profileById(saved.profile.id) : null;
+          // (A saved quick tournament holds no career seat: it's just replaced.)
+          const owner = saved && !saved.quick ? profileById(saved.profile.id) : null;
           const leftOpen = owner?.career ? pendingOf(owner.career)[0] : undefined;
           if (owner && leftOpen) {
             const left = leftOpen;
@@ -809,7 +819,9 @@ export function App() {
           }
           clearSave();
           setSaved(null);
-          chooseHero(profile, event, entryMs);
+          // The opponents' quality as the Options screen has it now.
+          QUALITY = readQuality();
+          chooseHero(profile, event, entryMs, quick);
           // Your first buy-in comes off the bankroll as you register.
           const refused = payForEntry();
           if (refused) {
@@ -1246,6 +1258,9 @@ function Game({
   const [noteHover, setNoteHover] = useState<{ text: string; box: DOMRect } | null>(null);
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [showStructure, setShowStructure] = useState(false);
+  /** The Options overlay (the same settings as the main menu's Options screen). */
+  const [showOptions, setShowOptions] = useState(false);
+  const [quality, setQualityShown] = useState<Quality>(readQuality);
   /** The finish screen, once the tournament ends for you; closed means "let me look at the table". */
   const [finishClosed, setFinishClosed] = useState(false);
   const toggle = (name: OptionName) => {
@@ -1337,7 +1352,7 @@ function Game({
         const live = stacks.filter((s) => s > 0);
         const average = live.length ? live.reduce((a, b) => a + b, 0) / live.length : 0;
         let icm: number | null = null;
-        if (end > 0 && tour.payouts.length) {
+        if (end > 0 && tour.payouts.length && !QUICK_GAME) {
           const { ids, stacks: all } = icmStacks(tour);
           const at = ids.indexOf(id);
           if (at >= 0) icm = icmEquities(all, tour.payouts)[at] ?? null;
@@ -1354,7 +1369,7 @@ function Game({
             icm,
             names: session.seats.map((t) => session.players[t]!.name),
             log: session.history.find((l) => l.hand.handNumber === session.handNumber),
-            paid: tour.payouts.length,
+            paid: QUICK_GAME ? 0 : tour.payouts.length,
           }),
         );
       }
@@ -1365,6 +1380,8 @@ function Game({
           session.seats.map((t) => session.players[t]!.stack),
         );
       }
+      // User Stats: a Quick Tournament or Quick Game is kept as you play, every few hands.
+      if (heroSeat >= 0 && handRows.current.length % 5 === 0) recordSession.current();
     }
   }, [session]);
   /** Every action, yours and the bots', goes through here so it is counted. */
@@ -1410,7 +1427,8 @@ function Game({
   const swapsAt = (handSeat: number, round: number) =>
     betting.log.filter((r) => r.type === "draw" && r.seat === handSeat && ((r.discard ?? 0) & (1 << round))).length;
   const sessionOver = isSessionOver(session);
-  const heroOut = session.players[HERO]!.stack === 0 && result !== null;
+  // In a Quick Game nobody is ever out: a lost stack is bought back before the next hand.
+  const heroOut = !QUICK_GAME && session.players[HERO]!.stack === 0 && result !== null;
   const [declinedReEntry, setDeclinedReEntry] = useState(restore?.declinedReEntry ?? false);
   /** Your bank ran out: you sit out and are blinded down. */
   const heroTimedOut = (banks[HERO] ?? TIME_BANK_MS) <= 0 && !heroOut;
@@ -1600,6 +1618,45 @@ function Game({
     };
   }, [session, result, runningOut, sessionOver, heroOut, moment, tour, paused]);
 
+  // User Stats: a Quick Tournament or Quick Game, kept by profile with its hands (Career Mode keeps its own results).
+  // Saved every few hands, when a Quick Tournament ends, when you leave the table and when the page closes.
+  const sessionStart = useRef(Date.now());
+  const recordSession = useRef(() => {});
+  recordSession.current = () => {
+    if (!QUICK || SKIP_MENU || inWorld || handRows.current.length === 0) return;
+    const mode = QUICK_GAME ? "quickGame" : "quickTournament";
+    const id = `${mode}-${seed}`;
+    const profileId = HERO_PLAYER.id;
+    const before = loadSessions(profileId).find((s) => s.id === id);
+    const over = !QUICK_GAME && isTournamentOver(tour);
+    void saveSession(
+      profileId,
+      {
+        id,
+        mode,
+        name: QUICK_GAME ? QUICK_GAME.game.name : (LIBRARY_EVENT?.name ?? "Practice event"),
+        ...(LIBRARY_EVENT ? { eventNumber: LIBRARY_EVENT.number } : {}),
+        game: tour.options.game ?? "holdem",
+        startedAt: before?.startedAt ?? sessionStart.current,
+        updatedAt: Date.now(),
+        stats: tracker.current.of(HERO_PERSON),
+        grid: handGrid.current,
+        handCount: handRows.current.length,
+        ...(QUICK_GAME ? {} : { place: over ? placeOf(session, HERO) : null, fieldSize: tour.players.length }),
+      },
+      handRows.current.slice(),
+    );
+  };
+  useEffect(() => {
+    const onHide = () => recordSession.current();
+    window.addEventListener("pagehide", onHide);
+    return () => {
+      window.removeEventListener("pagehide", onHide);
+      // Leaving the table (Menu, a new game): keep what was played.
+      recordSession.current();
+    };
+  }, []);
+
   // Career: once your event is over (your place known, the rest played out), the prize goes into
   // your bankroll and the result into your career. Recorded once: the career's event in progress is closed.
   const [careerLine, setCareerLine] = useState<{ prize: number; bankroll: number } | null>(null);
@@ -1608,6 +1665,8 @@ function Game({
   const recorded = eventDone && isTournamentOver(tour) && !playingOut && yourPlace !== null && !runningOut;
   useEffect(() => {
     if (!recorded || inWorld) return;
+    // A Quick Tournament's finish goes into User Stats.
+    if (QUICK) recordSession.current();
     if (CAREER_ID && LIBRARY_EVENT) {
       const prize = prizeFor(session, yourPlace!) * heroShare(LIBRARY_EVENT);
       const tableMax = tour.options.seatsPerTable;
@@ -1653,6 +1712,7 @@ function Game({
       eventName: LIBRARY_EVENT?.name ?? "Practice event",
       entryMs: HERO_ENTRY_MS,
       quality: QUALITY,
+      ...(QUICK ? { quick: true } : {}),
       seed,
       opponentIds: opponents.map((p) => p.id),
       tour,
@@ -1671,14 +1731,14 @@ function Game({
       declinedReEntry,
     });
   const saveNow = () => {
-    if (SKIP_MENU || recorded) return Promise.resolve(false);
+    if (SKIP_MENU || QUICK_GAME || recorded) return Promise.resolve(false);
     const saved = buildSave();
     return writeSave(saved).then((ok) => ok || (console.warn("Event not saved (storage full or blocked, or a newer save took its place)."), false));
   };
   // As you sit down, then at the end of every hand.
   const savedOnce = useRef(false);
   useEffect(() => {
-    if (SKIP_MENU || runningOut || playingOut || recorded) return;
+    if (SKIP_MENU || QUICK_GAME || runningOut || playingOut || recorded) return;
     const live = tour.tables[tableId];
     if (savedOnce.current && live?.hand && !live.result) return;
     savedOnce.current = true;
@@ -1948,9 +2008,16 @@ function Game({
   // After a showdown: the five cards that won the main pot (each winner's, if it was split).
   const cardKey = (c: Card) => `${c.rank}${c.suit}`;
   const winningCards = new Set<string>(
-    showdown && draw
+    showdown && draw && hand.config.game === "draw5"
+      ? (shownResult!.pots[0]?.winners ?? []).flatMap((seat) => hand.holeCards[seat]!.map(cardKey))
+      : showdown && draw && shownResult!.badugis
+      ? [
+          ...(shownResult!.pots[0]?.winners ?? []).flatMap((seat) => shownResult!.badugis![seat]?.cards.map(cardKey) ?? []),
+          ...(shownResult!.pots[0]?.lowWinners ?? []).flatMap((seat) => shownResult!.lows![seat]?.cards.map(cardKey) ?? []),
+        ]
+      : showdown && draw
       ? (shownResult!.pots[0]?.winners ?? []).flatMap((seat) => shownResult!.lows![seat]!.cards.map(cardKey))
-      : showdown && hand.config.game === "razz"
+      : showdown && isStudLow(hand.config.game ?? "holdem")
       ? (shownResult!.pots[0]?.winners ?? []).flatMap((seat) => shownResult!.lows![seat]!.cards.map(cardKey))
       : showdown && (hand.board.length === 5 || stud)
       ? [
@@ -2039,7 +2106,8 @@ function Game({
     heardResult.current = session.handNumber;
     const timer = window.setTimeout(() => {
       sound.pot();
-      if (session.history[session.history.length - 1]?.players.some((p) => p.finalStack === 0 && p.startingStack > 0)) {
+      // A Quick Game has no busts (a lost stack is bought back), so no knockout sound.
+      if (!QUICK_GAME && session.history[session.history.length - 1]?.players.some((p) => p.finalStack === 0 && p.startingStack > 0)) {
         window.setTimeout(() => (isSessionOver(session) && session.players[HERO]!.stack > 0 ? sound.champion() : sound.bust()), 450);
       }
     }, AWARD_DELAY);
@@ -2129,9 +2197,10 @@ function Game({
       <header className="top-bar">
         <h1>McCade's Series of Poker</h1>
         {LIBRARY_EVENT && <span className="event-name">{LIBRARY_EVENT.name}</span>}
+        {QUICK_GAME && <span className="event-name">Quick Game · {QUICK_GAME.game.name}</span>}
         <div className="tournament-info">
           <span className="info-main">
-            {dayLabel}Level {session.levelIndex + 1} ·{" "}
+            {QUICK_GAME ? "" : `${dayLabel}Level ${session.levelIndex + 1} · `}
             {/* Draw games say which is being played (Mixed Triple Draw changes game every round). */}
             {draw && `${DRAW_NAMES[hand.config.game as DrawGame]} · `}
             {options.bombPot
@@ -2141,7 +2210,7 @@ function Game({
               : `Blinds ${plain(blinds.smallBlind)}/${plain(blinds.bigBlind)} · ${options.limit ? `Limits ${plain(blinds.bigBlind)}/${plain(blinds.bigBlind * 2)}` : `Ante ${plain(blinds.ante)}`}`}
             {blindsJustRose && <span className="blinds-up">{isStud(options.game) ? "Limits up" : "Blinds up"}</span>}
           </span>
-          <span>
+          <span hidden={!!QUICK_GAME}>
             {upcoming
               ? `Next: ${options.bombPot ? `ante ${plain(upcoming.ante)}` : isStud(options.game) ? `limits ${plain(upcoming.bigBlind)}/${plain(upcoming.bigBlind * 2)}` : `${plain(upcoming.smallBlind)}/${plain(upcoming.bigBlind)}`} ${
                   levelLeft !== null
@@ -2195,56 +2264,53 @@ function Game({
               Bankroll {units(bankroll)}
             </span>
           )}
-          <span className="table-label">{activeTables(tour).length === 1 && !tour.registrationOpen ? "Final table" : `Table ${tableId + 1}`}</span>
-          <span>{runningOut ? playersLeft + session.seats.filter((t) => session.players[t]!.stack === 0).length : playersLeft} of {playerCount} left</span>
-          <button className="test-toggle leaderboard-button" onClick={() => setShowLeaderboard(true)}>
-            Leaderboard
-          </button>
+          {QUICK_GAME ? (
+            <span className="table-label">{QUICK_GAME.setup.bigBlinds} big blinds every hand</span>
+          ) : (
+            <>
+              <span className="table-label">{activeTables(tour).length === 1 && !tour.registrationOpen ? "Final table" : `Table ${tableId + 1}`}</span>
+              <span>{runningOut ? playersLeft + session.seats.filter((t) => session.players[t]!.stack === 0).length : playersLeft} of {playerCount} left</span>
+              <button className="test-toggle leaderboard-button" onClick={() => setShowLeaderboard(true)}>
+                Leaderboard
+              </button>
+            </>
+          )}
           <button
             className="test-toggle leaderboard-button menu-return"
             onClick={() => {
               // Leaving keeps your seat: the event is saved as it stands (mid-hand too) for Continue.
-              if (SKIP_MENU) {
+              // A Quick Game is just left: there's nothing to keep.
+              if (QUICK_GAME) onQuit();
+              else if (SKIP_MENU) {
                 if (window.confirm("Leave this event and go back to the menu? The event will be lost.")) onQuit();
               } else void saveNow().then(() => onQuit());
             }}
-            title={SKIP_MENU ? "Back to the menu" : "Back to the menu: your seat is saved, press Continue to come back"}
+            title={QUICK_GAME ? "Leave the table and go back to the menu" : SKIP_MENU ? "Back to the menu" : "Back to the menu: your seat is saved, press Continue to come back"}
           >
             Menu
           </button>
-          <button className="test-toggle leaderboard-button" onClick={() => setShowStructure(true)}>
-            Structure
+          {!QUICK_GAME && (
+            <button className="test-toggle leaderboard-button" onClick={() => setShowStructure(true)}>
+              Structure
+            </button>
+          )}
+          <button className="test-toggle leaderboard-button" onClick={() => setShowOptions(true)}>
+            Options
           </button>
-          <span className="options">
-            {([
-              ["seeSkill", "See Skill"],
-              ["seeStats", "See Stats"],
-              ["chipMode", "Chip Mode"],
-              ["bbMode", "BB Mode"],
-              ["fourColor", "4-Color"],
-              ["sortCards", "Sort Cards"],
-              ["fastBots", "Fast Bots"],
-              ["sound", "Sound"],
-            ] as [OptionName, string][]).map(([name, label]) => (
-              <button key={name} className={`test-toggle${display[name] ? " on" : ""}`} onClick={() => toggle(name)} aria-pressed={display[name]}>
-                {label}
-              </button>
-            ))}
-          </span>
         </div>
       </header>
 
       <main className="layout">
         <section
-          className={`table-area table-theme-${activeTables(tour).length === 1 && !tour.registrationOpen && !splitFlights(tour) ? "final" : colorFor(tour)}`}
+          className={`table-area table-theme-${!QUICK_GAME && activeTables(tour).length === 1 && !tour.registrationOpen && !splitFlights(tour) ? "final" : colorFor(tour)}`}
           aria-label="Poker table"
           ref={tableArea}
         >
           {/* The level clock, big, in the corner behind the table. */}
           <div className={`level-clock${levelLeft !== null && levelLeft < 60_000 ? " soon" : ""}`} aria-label="Level clock">
-            <div className="level-clock-level">{dayLabel}Level {session.levelIndex + 1}</div>
+            <div className="level-clock-level">{QUICK_GAME ? QUICK_GAME.game.name : `${dayLabel}Level ${session.levelIndex + 1}`}</div>
             <div className="level-clock-time">
-              {levelLeft === null ? "Final" : levelLeft > 0 ? formatBank(levelLeft) : "0:00"}
+              {QUICK_GAME ? `Hand ${session.handNumber}` : levelLeft === null ? "Final" : levelLeft > 0 ? formatBank(levelLeft) : "0:00"}
             </div>
             <div className="level-clock-blinds">
               {options.bombPot
@@ -2281,7 +2347,9 @@ function Game({
           >
             <div className="felt-inner" style={{ inset: table.ring, borderWidth: table.line }}>
               <div className="centre">
-                {activeTables(tour).length === 1 && !tour.registrationOpen && !tour.tables[tableId]!.broken ? (
+                {QUICK_GAME ? (
+                  <div className="felt-table">Quick Game</div>
+                ) : activeTables(tour).length === 1 && !tour.registrationOpen && !tour.tables[tableId]!.broken ? (
                   <div className="felt-table felt-table-final">Final Table</div>
                 ) : (
                   <div className="felt-table">Table {tableId + 1}</div>
@@ -2416,10 +2484,10 @@ function Game({
             // What the plate says under the name: a finishing place, a shown hand, or the last action.
             const plateLine = out
               ? `Out · ${ordinal(place)}`
-              : showdown && draw && dealtIn && result!.lows?.[handSeat] && !state!.folded
-                ? describeDraw(hand.config.game as DrawGame, result!.lows[handSeat]!)
-              : rank && hand.config.game === "razz"
-                ? `${describeLow(result!.lows![handSeat]!)} low`
+              : showdown && draw && dealtIn && (result!.lows?.[handSeat] || rank) && !state!.folded
+                ? (describeShown(hand.config.game ?? "holdem", rank, result!.lows?.[handSeat], result!.badugis?.[handSeat]) ?? " ")
+              : rank && isStudLow(hand.config.game ?? "holdem")
+                ? (describeShown(hand.config.game ?? "holdem", rank, result!.lows?.[handSeat]) ?? " ")
                 : rank && result!.ranks2?.[handSeat]
                 ? // Two boards: each board's hand, in short ("Flush | Two pair").
                   `${describeHand(rank).split(",")[0]} | ${describeHand(result!.ranks2[handSeat]!).split(",")[0]}`
@@ -2437,7 +2505,10 @@ function Game({
                   {stud ? (
                     <div className={`seat-cards seat-cards-four seat-cards-stud${tableSeat === HERO ? " stud-hero" : ""}`}>
                       {dealtIn &&
-                        hand.holeCards[handSeat]!.map((c, round) => {
+                        hand.holeCards[handSeat]!.map((c, round, cards) => {
+                          // Sort Cards: your down cards slide into order among the down cards' places.
+                          const studLayout = tableSeat === HERO && display.sortCards && sortedHand === session.handNumber ? sortStudCards(hand.config.game!, cards) : null;
+                          const studShift = studLayout ? studLayout.place[round]! - round : 0;
                           // Up cards (third to sixth) face up for everyone; down cards only to you, or at a showdown.
                           const faceUp = isUpCard(round) || reveal;
                           // Each street goes round the players still in from the dealer's left, a card at a time.
@@ -2452,13 +2523,17 @@ function Game({
                             "--dx": `${table.cx - seatPoint.x}px`,
                             "--dy": `${table.cy - seatPoint.y}px`,
                             "--deal-delay": `${order * (round < 3 ? (DEAL_STEP * 2) / 3 : DEAL_STEP)}ms`,
+                            // Cards overlap, each on the one before it: stacked by their place, so every corner shows.
+                            ...(studLayout
+                              ? { "--sort-x": studShift, position: "relative", zIndex: studLayout.place[round]!, transitionDelay: cards.length >= 7 ? `${SORT_AFTER_BOARD_MS}ms` : "0ms" }
+                              : {}),
                           } as CSSProperties;
                           return (
                             <CardView
                               key={`${session.handNumber}-${round}`}
                               card={faceUp ? c : undefined}
                               small={tableSeat !== HERO}
-                              className={(state!.folded ? "deal-in muck" : "deal-in") + (isUpCard(round) ? " stud-up" : " stud-down") + highlight(faceUp ? c : undefined, tableSeat)}
+                              className={(state!.folded ? "deal-in muck" : "deal-in") + (isUpCard(round) ? " stud-up" : " stud-down") + (studLayout && !isUpCard(round) ? " stud-sorted" : "") + highlight(faceUp ? c : undefined, tableSeat)}
                               style={style}
                             />
                           );
@@ -2493,7 +2568,7 @@ function Game({
                         );
                         if (draw && tableSeat === HERO) {
                           const chosen = canDraw && pickedNow.includes(round);
-                          return (
+                          const slot = (
                             <span
                               key={`${session.handNumber}-${round}-${swaps}`}
                               className={`draw-slot${chosen ? " draw-chosen" : ""}`}
@@ -2501,6 +2576,22 @@ function Game({
                               title={canDraw ? (chosen ? "Keep this card" : "Throw this card away") : undefined}
                             >
                               {card}
+                            </span>
+                          );
+                          if (!display.sortCards) return slot;
+                          // Sort Cards: the hand reads high to low, the cards that hurt it at the right and a little lower.
+                          // Clicking still picks the card you click, wherever it sits.
+                          if (round === holeCount - 1) heroLandsMs.current = order * dealStep + DEAL_LAND_MS;
+                          const layout = sortedHand === session.handNumber ? sortDrawCards(hand.config.game as DrawGame, hand.holeCards[handSeat]!) : null;
+                          const shift = layout ? layout.place[round]! - round : 0;
+                          const idle = !!layout?.idle[round] && !state!.folded;
+                          return (
+                            <span
+                              key={`${session.handNumber}-${round}`}
+                              className="sort-slot"
+                              style={{ translate: `calc(${shift} * (100% + 4px)) ${idle ? "10px" : "0px"}`, transitionDelay: (betting.drawsDone ?? 0) > 0 ? `${SORT_AFTER_BOARD_MS}ms` : "0ms" }}
+                            >
+                              {slot}
                             </span>
                           );
                         }
@@ -2878,6 +2969,19 @@ function Game({
           </div>
         </div>
       )}
+      {showOptions && (
+        <OptionsPanel
+          overlay
+          values={display}
+          onToggle={toggle}
+          quality={quality}
+          onQuality={(q) => {
+            saveQuality(q);
+            setQualityShown(q);
+          }}
+          onClose={() => setShowOptions(false)}
+        />
+      )}
       {showStructure && (
         <Structure
           levels={options.levels}
@@ -2988,15 +3092,18 @@ function Game({
           key={`${inspected}-${inspectFull}`}
           profile={
             shownPerson === HERO_PERSON
-              ? { name: HERO_PROFILE.name, country: HERO_PROFILE.country, colors: HERO_COLORS }
+              ? { name: HERO_PROFILE.name, country: HERO_PROFILE.country, colors: HERO_COLORS, bankroll: careerBankroll() }
               : (() => {
                   const p = profileOfPerson(shownPerson!)!;
-                  return { name: `${p.firstName} ${p.lastName}`, country: p.country, colors: p.colors, player: p };
+                  // In career mode, their bankroll in your world; otherwise what they brought to the series.
+                  const world = CAREER_ID ? currentWorld(careerNotesKey(HERO_PLAYER.id, HERO_PLAYER.career?.startedAt)) : null;
+                  return { name: `${p.firstName} ${p.lastName}`, country: p.country, colors: p.colors, player: p, bankroll: bankrollIn(world, p) };
                 })()
           }
           stats={display.seeStats || inspectFull ? tracker.current.of(shownPerson!) : null}
           fullStats={display.seeStats || inspectFull ? fullTracker.current.of(shownPerson!) : null}
           startWith={inspectFull ? "full" : "seen"}
+          scopeLabel={QUICK_GAME ? "This session" : undefined}
           note={
             shownPerson === HERO_PERSON
               ? undefined

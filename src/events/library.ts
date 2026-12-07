@@ -135,7 +135,7 @@ export interface Library {
 }
 
 /** Games the engine can play today. */
-export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU", "NLH TAG TEAM", "LHE", "PLO", "PLO BOMB POT", "PLO8", "O8", "BIG O", "PLO5", "STUD", "STUD8", "RAZZ", "BADUGI", "27NL", "27TD", "TRIPLE DRAW MIX"]);
+export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU", "NLH TAG TEAM", "LHE", "PLO", "PLO BOMB POT", "PLO8", "O8", "BIG O", "PLO5", "STUD", "STUD8", "RAZZ", "BADUGI", "27NL", "27TD", "A5TD", "TRIPLE DRAW MIX", "PLH", "LO", "PL27TD", "STUDHL", "RAZZ27", "5CD", "BADEUCY", "BADACEY"]);
 
 /** Tag Team events: two players to an entry, one stack, one seat (`src/game/tagTeam.ts`). */
 export const isTagTeam = (e: Pick<EventDef, "game">) => e.game === "NLH TAG TEAM";
@@ -155,9 +155,23 @@ const GAME_RULES: Record<string, Pick<TournamentOptions, "limit" | "potLimit" | 
   BADUGI: { game: "badugi", limit: true },
   "27NL": { game: "draw27" },
   "27TD": { game: "triple27", limit: true },
+  // No event in the sheet deals A-5 Triple Draw alone (it is a third of the Triple Draw Mix); Quick Game deals it.
+  A5TD: { game: "tripleA5", limit: true },
+  // The rest of the Dealer's Choice list: no event in the sheet deals these alone, Quick Game (and Dealer's Choice) does.
+  PLH: { potLimit: true },
+  LO: { game: "omaha", limit: true },
+  PL27TD: { game: "triple27", potLimit: true },
+  STUDHL: { game: "studHL", limit: true },
+  RAZZ27: { game: "razz27", limit: true },
+  "5CD": { game: "draw5" },
+  BADEUCY: { game: "badeucy", limit: true },
+  BADACEY: { game: "badacey", limit: true },
   // Mixed Triple Draw: 2-7, A-5 and Badugi in turn, a round of each at every table.
   "TRIPLE DRAW MIX": { game: "triple27", limit: true, rotation: ["triple27", "tripleA5", "badugi"] },
 };
+
+/** How a game code from the sheet is dealt and bet (No-Limit Hold'em for any code without rules). */
+export const rulesOf = (code: string) => GAME_RULES[code] ?? {};
 
 /** The game an event deals (Hold'em for every game not yet playable). */
 export const gameOf = (e: Pick<EventDef, "game">): GameKind => GAME_RULES[e.game]?.game ?? "holdem";

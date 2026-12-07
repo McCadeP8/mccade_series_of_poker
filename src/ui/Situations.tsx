@@ -9,7 +9,8 @@ import { classAt, GRID_RANKS, type HandGrid } from "../career/analytics";
 import { HandViewer } from "./HandViewer";
 import type { GameKind } from "../engine/games";
 import { isStud } from "../engine/stud";
-import { STUD_GROUPS } from "../career/studStarts";
+import { groupsOf } from "../career/studStarts";
+import { isDrawGame } from "../engine/games";
 import { createPortal } from "react-dom";
 import {
   anyFilter,
@@ -131,6 +132,8 @@ function HandPicker({ chosen, rows, onChange }: { chosen: readonly string[]; row
 
 function Filters({ rows, filter, setFilter, handText, setHandText, game }: { rows: readonly HandRow[]; filter: RowFilter; setFilter: (f: RowFilter) => void; handText: string; setHandText: (t: string) => void; game?: GameKind | null }) {
   const stud = !!game && isStud(game);
+  // Every game but Hold'em: its own starting-hand groups instead of the 169 classes.
+  const groups = game ? groupsOf(game) : null;
   const sizes = [...new Set(rows.map((r) => r.players))].sort((a, b) => a - b);
   // At one table size, its positions in acting order; at any size, every position you've played from.
   const ORDER = ["UTG", "UTG+1", "UTG+2", "UTG+3", "UTG+4", "UTG+5", "HJ", "CO", "BTN", "SB", "BB", "BTN/SB"];
@@ -160,35 +163,7 @@ function Filters({ rows, filter, setFilter, handText, setHandText, game }: { row
           ))}
         </select>
       </label>
-      {stud ? (
-        <div className="sit-wide">
-          <span className="sit-label">Starting hands (your first three cards) {filter.classes.length ? `(${filter.classes.join(", ")})` : "(any)"}</span>
-          <div className="sit-chips" role="group" aria-label="Starting hands">
-            {STUD_GROUPS[game as "stud" | "stud8" | "razz"].map((g) => {
-              const on = filter.classes.includes(g);
-              const n = rows.filter((r) => r.cls === g).length;
-              return (
-                <button key={g} className={`sit-chip${on ? " on" : ""}`} aria-pressed={on} title={`${n} hands`} onClick={() => setFilter({ ...filter, classes: on ? filter.classes.filter((x) => x !== g) : [...filter.classes, g] })}>
-                  {g}
-                  <small>{n}</small>
-                </button>
-              );
-            })}
-            <button
-              className={`sit-chip${filter.positions.includes("Bring-in") ? " on" : ""}`}
-              onClick={() => setFilter({ ...filter, positions: filter.positions.includes("Bring-in") ? [] : ["Bring-in"] })}
-              title="Hands where you had the bring-in"
-            >
-              Had the bring-in
-            </button>
-            {(filter.classes.length > 0 || filter.positions.length > 0) && (
-              <button className="sit-chip sit-chip-clear" onClick={() => setFilter({ ...filter, classes: [], positions: [] })}>
-                Any
-              </button>
-            )}
-          </div>
-        </div>
-      ) : (<>
+      {!stud && (<>
       <div className="sit-wide">
         <span className="sit-label">Positions {filter.positions.length ? `(${filter.positions.length} chosen)` : "(any)"}</span>
         <div className="sit-chips" role="group" aria-label="Positions">
@@ -215,6 +190,36 @@ function Filters({ rows, filter, setFilter, handText, setHandText, game }: { row
           )}
         </div>
       </div>
+      </>)}
+      {groups ? (
+        <div className="sit-wide">
+          <span className="sit-label">Starting hands {stud ? "(your first three cards) " : isDrawGame(game!) ? "(as dealt) " : ""}{filter.classes.length ? `(${filter.classes.join(", ")})` : "(any)"}</span>
+          <div className="sit-chips" role="group" aria-label="Starting hands">
+            {groups!.map((g) => {
+              const on = filter.classes.includes(g);
+              const n = rows.filter((r) => r.cls === g).length;
+              return (
+                <button key={g} className={`sit-chip${on ? " on" : ""}`} aria-pressed={on} title={`${n} hands`} onClick={() => setFilter({ ...filter, classes: on ? filter.classes.filter((x) => x !== g) : [...filter.classes, g] })}>
+                  {g}
+                  <small>{n}</small>
+                </button>
+              );
+            })}
+            {stud && <button
+              className={`sit-chip${filter.positions.includes("Bring-in") ? " on" : ""}`}
+              onClick={() => setFilter({ ...filter, positions: filter.positions.includes("Bring-in") ? [] : ["Bring-in"] })}
+              title="Hands where you had the bring-in"
+            >
+              Had the bring-in
+            </button>}
+            {(filter.classes.length > 0 || (stud && filter.positions.length > 0)) && (
+              <button className="sit-chip sit-chip-clear" onClick={() => setFilter({ ...filter, classes: [], positions: stud ? [] : filter.positions })}>
+                Any
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (<>
       <div className="sit-wide">
         <span className="sit-label">
           Starting hands {filter.classes.length ? `(${filter.classes.length} of 169: ${group ? group.label : filter.classes.length <= 6 ? filter.classes.join(", ") : "your picks"})` : "(any)"}
@@ -284,11 +289,16 @@ export function Summary({ rows, game }: { rows: readonly HandRow[]; game?: GameK
   const sds = rows.filter((r) => r.showdown);
   const sdWon = sds.filter(won).length;
   const net = rows.reduce((s, r) => s + netBb(r), 0);
+  // Bomb pots start on the flop: nothing is played or raised before it.
+  const bomb = n > 0 && rows.every((r) => r.log?.hand.bombPot);
   return (
     <div className="career-tiles">
       <Tile label="Hands" value={count(n)} />
+      {bomb && <Tile label="Went to showdown" value={pct(sds.length, n)} detail={`${count(sds.length)} of ${count(n)}`} />}
+      {!bomb && <>
       <Tile label={stud ? "Played on third street" : "Played"} value={pct(played, n)} detail={`${count(played)} of ${count(n)}`} />
-      <Tile label={stud ? "Completed or raised on third" : "Raised preflop"} value={pct(raised, n)} detail={`${count(raised)} of ${count(n)}`} />
+      <Tile label={stud ? "Completed or raised on third" : game && isDrawGame(game) ? "Raised before the draw" : "Raised preflop"} value={pct(raised, n)} detail={`${count(raised)} of ${count(n)}`} />
+      </>}
       <Tile label="Won" value={pct(wins, n)} detail={`${count(wins)} of ${count(n)}`} />
       {stud && <Tile label="Went to showdown" value={pct(sds.length, played)} detail={`${count(sds.length)} of ${count(played)} played`} />}
       <Tile label="Showdowns won" value={pct(sdWon, sds.length)} detail={`${count(sdWon)} of ${count(sds.length)}`} />

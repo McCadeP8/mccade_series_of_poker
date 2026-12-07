@@ -124,10 +124,14 @@ export function expertiseOf(p: Pick<Player, "id" | "overall" | "skills">): Exper
   return e;
 }
 
-/** Which specialty a game belongs to. */
+/**
+ * Which specialty a game belongs to. Stud Hi-Lo Regular plays with Stud Hi-Lo's
+ * skills, 2-7 Razz with Razz's, Badeucy and Badacey with Badugi's (half of each
+ * pot is a Badugi), and Five Card Draw (a high hand, like Hold'em's) with Hold'em's.
+ */
 export const specialtyOf = (game: GameKind = "holdem"): Specialty =>
-  game === "holdem" ? "holdem" : game === "stud" ? "stud" : game === "stud8" ? "studHiLo" : game === "razz" ? "razz"
-  : game === "badugi" ? "badugi" : isDrawGame(game) ? "lowball" : isHiLo(game) ? "omahaHiLo" : "omaha";
+  game === "holdem" || game === "draw5" ? "holdem" : game === "stud" ? "stud" : game === "stud8" || game === "studHL" ? "studHiLo" : game === "razz" || game === "razz27" ? "razz"
+  : game === "badugi" || game === "badeucy" || game === "badacey" ? "badugi" : isDrawGame(game) ? "lowball" : isHiLo(game) ? "omahaHiLo" : "omaha";
 
 /** Whether the player is an expert in this game. */
 export const isExpertIn = (p: Pick<Player, "id" | "overall" | "skills">, game: GameKind = "holdem") => expertiseOf(p)[specialtyOf(game)];

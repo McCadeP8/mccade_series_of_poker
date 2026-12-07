@@ -84,6 +84,8 @@ export interface TablePlayer {
 
 export interface SessionOptions {
   readonly seed: number;
+  /** Quick Game: an endless table that never has a winner (lost stacks are bought back every hand). */
+  readonly cashGame?: boolean;
   readonly playerCount: number;
   readonly startingStack: number;
   /** Blind levels in order. The last one repeats for as long as play continues. */
@@ -295,7 +297,7 @@ export function seatsWithChips(session: Session): number[] {
 
 /** True when the tournament has a winner: one player has all the chips. */
 export function isSessionOver(session: Session): boolean {
-  return seatsWithChips(session).length < 2;
+  return !session.options.cashGame && seatsWithChips(session).length < 2;
 }
 
 /**

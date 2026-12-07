@@ -5,7 +5,7 @@
  */
 import { gunzip, gzip } from "../game/save";
 import { bigGet, bigRemovePrefix, bigSet } from "../game/bigStore";
-import type { HandRow } from "./handRows";
+import { upgradeRow, type HandRow } from "./handRows";
 
 const PREFIX = "mcsop.hands.";
 const keyOf = (profileId: string, result: string) => `${PREFIX}${profileId}.${result}`;
@@ -22,13 +22,22 @@ export async function saveEventHands(profileId: string, result: string, rows: re
 export async function loadEventHands(profileId: string, result: string): Promise<HandRow[]> {
   try {
     const raw = await bigGet(keyOf(profileId, result));
-    return raw ? (JSON.parse(await gunzip(raw)) as HandRow[]) : [];
+    return raw ? (JSON.parse(await gunzip(raw)) as HandRow[]).map(upgradeRow) : [];
   } catch {
     return [];
   }
 }
 
-/** Removes a profile's stored hands (deleted player, or a career started over). */
+/** Removes a profile's stored hands, every mode's (deleted player). */
 export function clearProfileHands(profileId: string): void {
   void bigRemovePrefix(`${PREFIX}${profileId}.`);
+}
+
+/**
+ * Removes only a profile's career hands (a career started over): career results
+ * are keyed by season ("0-12-..."), Quick Tournament and Quick Game sessions by
+ * "q-", and those are kept.
+ */
+export function clearCareerHands(profileId: string): void {
+  for (let d = 0; d <= 9; d++) void bigRemovePrefix(`${PREFIX}${profileId}.${d}`);
 }

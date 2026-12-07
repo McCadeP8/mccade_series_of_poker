@@ -22,18 +22,19 @@ export interface Profile {
 
 /** Starting bankrolls to choose from when creating a player. */
 export const BANKROLLS: readonly { readonly amount: number; readonly label: string; readonly note: string }[] = [
-  { amount: 10_000, label: "Grinder", note: "Two $5K shots: every buy-in counts" },
-  { amount: 25_000, label: "Regular", note: "Room for a few events" },
-  { amount: 50_000, label: "Pro", note: "A solid summer schedule" },
-  { amount: 100_000, label: "Baller", note: "Fire bullets without worry" },
-  { amount: 250_000, label: "High roller", note: "The whole series, and then some" },
+  { amount: 250_000, label: "Grinder", note: "A full summer of $1,500s, and a few big shots" },
+  { amount: 500_000, label: "Regular", note: "Every bracelet event you want, and re-entries" },
+  { amount: 1_000_000, label: "Pro", note: "The whole schedule, the $10,000 championships included" },
+  { amount: 2_500_000, label: "Baller", note: "High rollers and the $50,000 Players Championship" },
+  { amount: 10_000_000, label: "High roller", note: "Fire every bullet in every event" },
 ];
-export const DEFAULT_BANKROLL = 50_000;
+export const DEFAULT_BANKROLL = 1_000_000;
 export const bankrollOf = (p: Pick<Profile, "bankroll">) => p.bankroll ?? DEFAULT_BANKROLL;
 
 export { NATIONALITIES } from "../players/names";
 import { newCareer, type Career } from "../career/career";
 import { clearProfileHands } from "../career/handStore";
+import { deleteSessions } from "../career/userSessions";
 import { deleteNotes } from "./notes";
 
 /** A profile's career, or a fresh one from its starting bankroll. */
@@ -103,6 +104,7 @@ export function updateCareer(id: string, change: (c: Career) => Career): Profile
 
 export function deleteProfile(id: string): void {
   clearProfileHands(id);
+  deleteSessions(id);
   deleteNotes(id);
   save(loadProfiles().filter((p) => p.id !== id));
 }

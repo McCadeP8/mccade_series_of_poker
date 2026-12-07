@@ -1,5 +1,6 @@
 /**
- * Sort Cards: how your two hole cards are laid out.
+ * Sort Cards: how your hole cards are laid out (Hold'em and Omaha here; draw
+ * and stud games at the end).
  *
  * Before the flop (and on the flop, where both always play) the higher card
  * goes first. From the turn on, if only one of them is in your best five
@@ -7,8 +8,10 @@
  * (the board plays), both sit lower, the higher first.
  */
 import type { Card } from "../engine/cards";
-import { bestHighFive } from "../engine/games";
+import { acesHigh, rankBadugi, type DrawGame } from "../engine/draw";
+import { bestHighFive, type GameKind } from "../engine/games";
 import { rankHand } from "../engine/handRank";
+import { isUpCard } from "../engine/stud";
 
 export interface CardLayout {
   /** Which dealt card (0 or 1) goes in each place, left to right. */
@@ -83,4 +86,64 @@ export function gridHoleCards(hole: readonly Card[], board: readonly Card[]): Ca
   }
   const byRank = (xs: number[]) => xs.slice().sort((x, y) => hole[y]!.rank - hole[x]!.rank || x - y);
   return { front: byRank(front) as [number, number], back: byRank(all.filter((i) => !front.includes(i))) };
+}
+
+/** A row of cards rearranged: where each dealt card goes, and which sit a little lower. */
+export interface RowLayout {
+  /** By dealt card: its place in the row, left to right. */
+  readonly place: readonly number[];
+  /** By dealt card: true when it does nothing for your hand (shown a little lower). */
+  readonly idle: readonly boolean[];
+}
+
+const aceLow = (c: Card) => (c.rank === 14 ? 1 : c.rank);
+const same = (a: Card, b: Card) => a.rank === b.rank && a.suit === b.suit;
+
+/**
+ * Draw games: the hand read the way players say it, high to low ("9-7-5-3-2";
+ * aces low in A-5 and Badugi, high in 2-7). The cards that hurt the hand sit
+ * at the right, a little lower: the second card of a pair (or the third of
+ * trips) in 2-7, A-5, Badeucy and Badacey; in Badugi every card outside your
+ * best hand (one that repeats a rank or a suit). Five Card Draw (high): the
+ * cards that make your hand first (pairs, trips), then the rest high to low.
+ */
+export function sortDrawCards(game: DrawGame, hand: readonly Card[]): RowLayout {
+  const value = acesHigh(game) ? (c: Card) => c.rank : aceLow;
+  const all = hand.map((_, i) => i);
+  if (game === "draw5") {
+    const count = (r: number) => hand.filter((c) => c.rank === r).length;
+    const order = all.slice().sort((a, b) => count(hand[b]!.rank) - count(hand[a]!.rank) || hand[b]!.rank - hand[a]!.rank || a - b);
+    const place = new Array<number>(hand.length);
+    order.forEach((i, k) => (place[i] = k));
+    return { place, idle: all.map(() => false) };
+  }
+  let live: number[];
+  if (game === "badugi") {
+    const best = rankBadugi(hand).cards;
+    live = all.filter((i) => best.some((c) => same(c, hand[i]!)));
+  } else {
+    // The first of each rank plays; any more of it are what you'd throw.
+    live = all.filter((i) => hand.findIndex((c) => c.rank === hand[i]!.rank) === i);
+  }
+  const dead = all.filter((i) => !live.includes(i));
+  const high = (xs: number[]) => xs.slice().sort((a, b) => value(hand[b]!) - value(hand[a]!) || a - b);
+  const order = [...high(live), ...high(dead)];
+  const place = new Array<number>(hand.length);
+  order.forEach((i, k) => (place[i] = k));
+  return { place, idle: all.map((i) => dead.includes(i)) };
+}
+
+/**
+ * Stud: your down cards (the first two, and seventh street) sorted among the
+ * places down cards take, high first (Razz: low first, aces low). The up cards
+ * stay where they were dealt: everyone sees them in that order.
+ */
+export function sortStudCards(game: GameKind, cards: readonly Card[]): RowLayout {
+  const all = cards.map((_, i) => i);
+  const down = all.filter((i) => !isUpCard(i));
+  const value = game === "razz" ? (c: Card) => -aceLow(c) : game === "razz27" ? (c: Card) => -c.rank : (c: Card) => c.rank;
+  const sorted = down.slice().sort((a, b) => value(cards[b]!) - value(cards[a]!) || a - b);
+  const place = all.slice();
+  sorted.forEach((i, k) => (place[i] = down[k]!));
+  return { place, idle: all.map(() => false) };
 }

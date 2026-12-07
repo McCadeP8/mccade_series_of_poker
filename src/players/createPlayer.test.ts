@@ -4,6 +4,7 @@ import { rankCorrelation } from "../bots/skillStats";
 import { createRng } from "../engine/rng";
 import { createPlayer, createPlayers, overallOf } from "./createPlayer";
 import { decodePool, encodePool, rerankOverall } from "./pool";
+import { MIN_BANKROLL, startingBankrolls } from "./bankroll";
 
 const players = createPlayers(5000, createRng(1));
 const pick = (name: (typeof SKILL_NAMES)[number]) => players.map((p) => p.skills[name]);
@@ -61,11 +62,26 @@ describe("createPlayer", () => {
     expect(new Set(players.map((p) => p.colors.main + p.colors.accent)).size).toBeGreaterThan(players.length * 0.99);
   });
 
+  it("gives every player a whole-dollar starting bankroll no one else has, the same every time", () => {
+    const rolls = startingBankrolls(players);
+    const amounts = [...rolls.values()];
+    expect(rolls.size).toBe(players.length);
+    expect(new Set(amounts).size).toBe(players.length);
+    expect(amounts.every((a) => Number.isInteger(a) && a >= MIN_BANKROLL)).toBe(true);
+    expect(startingBankrolls([...players].reverse())).toEqual(rolls);
+    // A small share of the roll per buy-in (a low Buy-in vs bankroll number) means deep pockets.
+    expect(rankCorrelation(pick("bankrollShare"), players.map((p) => rolls.get(p.id)!))).toBeLessThan(-0.8);
+    const sorted = [...amounts].sort((a, b) => a - b);
+    expect(sorted[Math.floor(sorted.length / 2)]!).toBeGreaterThan(30_000);
+    expect(sorted[sorted.length - 1]!).toBeGreaterThan(5_000_000);
+  });
+
   it("survives saving and loading", () => {
     const some = players.slice(0, 200);
-    // Loading re-ranks Overall by real strength (same spread of numbers); everything else comes back as saved.
+    // Loading re-ranks Overall by real strength (same spread of numbers) and adds each starting bankroll; everything else comes back as saved.
     const loaded = decodePool(JSON.parse(JSON.stringify(encodePool(some))));
-    expect(loaded).toEqual(rerankOverall(some));
+    const rolls = startingBankrolls(some);
+    expect(loaded).toEqual(rerankOverall(some).map((p) => ({ ...p, bankroll: rolls.get(p.id) })));
     expect(loaded.map((p) => p.overall).sort((a, b) => a - b)).toEqual(some.map((p) => p.overall).sort((a, b) => a - b));
   });
 });

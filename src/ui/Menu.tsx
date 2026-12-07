@@ -1,21 +1,49 @@
 /**
- * The front of the game: a title screen, choosing (or creating) who you play
- * as, then choosing the event. Starting the event hands over to the table.
+ * The front of the game. The main menu has four places to go:
+ * - Career Mode: choose (or create) your player, then their own world: the
+ *   live series, their bankroll, their results.
+ * - Quick Tournament: any playable event, straight to the table, outside any
+ *   career (no buy-in, no result).
+ * - Quick Game: coming soon.
+ * - Options: every setting in the game (the same panel opens at the table).
+ * Continue sits on top when an event is saved.
  */
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { EventDef } from "../events/library";
-import { PLAYABLE_GAMES } from "../events/library";
+import { PLAYABLE_GAMES, rulesOf } from "../events/library";
 import { levelLengthMs, levelStartMs } from "../game/session";
 import type { SavedGame } from "./App";
 import type { Player } from "../players/createPlayer";
 import { finishEvent, isBusto, pendingOf, newCareer, type CalendarEvent, type Career } from "../career/career";
 import { CareerScreen, GameOver } from "./Career";
+import { UserStatsScreen } from "./UserStats";
 import { SeriesScreen, type WorldStart } from "./Series";
 import { careerNotesKey } from "./notes";
-import { clearProfileHands } from "../career/handStore";
-import { addProfile, BANKROLLS, careerOf, DEFAULT_BANKROLL, deleteProfile, profileById, updateCareer, fullName, lastProfileId, loadProfiles, NATIONALITIES, nationalityCode, plateStyle, rememberLast, type Profile } from "./profiles";
+import { clearCareerHands } from "../career/handStore";
+import { OptionsPanel } from "./OptionsPanel";
+import { readOptions, readQuality, saveOption, saveQuality, type Options } from "./options";
+import { QUALITIES, type Quality } from "../players/field";
+import { hasOptionalAnte, quickGames, type QuickGameDef, type QuickGameSetup } from "../events/quickGames";
+import { addProfile, BANKROLLS, careerOf, DEFAULT_BANKROLL, DEFAULT_PROFILE, deleteProfile, profileById, updateCareer, fullName, lastProfileId, loadProfiles, NATIONALITIES, nationalityCode, plateStyle, rememberLast, type Profile } from "./profiles";
 
-type Screen = "title" | "profiles" | "create" | "events" | "entry" | "career";
+type Screen = "title" | "profiles" | "create" | "events" | "entry" | "career" | "options" | "quick" | "quickGame" | "userStats";
+
+/** Quick Tournament's game families, by the sheet's game code. */
+const FAMILY: Record<string, string> = {
+  NLH: "Hold'em", "NLH HU": "Hold'em", "NLH TAG TEAM": "Hold'em", LHE: "Hold'em",
+  PLO: "Omaha", "PLO BOMB POT": "Omaha", PLO8: "Omaha", O8: "Omaha", "BIG O": "Omaha", PLO5: "Omaha",
+  STUD: "Stud", STUD8: "Stud", RAZZ: "Stud",
+  BADUGI: "Draw", "27NL": "Draw", "27TD": "Draw", A5TD: "Draw", "TRIPLE DRAW MIX": "Draw",
+};
+const FAMILIES = ["All", "Hold'em", "Omaha", "Stud", "Draw"] as const;
+const PRICES = [
+  { label: "Any buy-in", ok: () => true },
+  { label: "Under $1,500", ok: (b: number) => b < 1500 },
+  { label: "$1,500 – $3,000", ok: (b: number) => b >= 1500 && b <= 3000 },
+  { label: "$5,000 – $10,000", ok: (b: number) => b >= 5000 && b <= 10000 },
+  { label: "$25,000 and up", ok: (b: number) => b >= 25000 },
+] as const;
+const quickPlayable = (e: EventDef) => e.levels.length > 0 && (e.game === "NLH HU" ? !!e.rounds : PLAYABLE_GAMES.has(e.game));
 
 /** Ready-made plate colours: [primary, secondary]. */
 const SWATCHES: [string, string][] = [
@@ -91,7 +119,7 @@ const money = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
 const flag = (country: string) => nationalityCode(country) ?? "un";
 
 /** A name plate as it looks at the table, in a profile's colours. */
-function PlatePreview({ name, country, primary, secondary }: { name: string; country: string; primary: string; secondary: string }) {
+function PlatePreview({ name, country, primary, secondary, line = " " }: { name: string; country: string; primary: string; secondary: string; line?: string }) {
   const style = plateStyle({ primary, secondary }) as CSSProperties;
   return (
     <div className="plate plate-hero menu-plate" style={style}>
@@ -99,7 +127,7 @@ function PlatePreview({ name, country, primary, secondary }: { name: string; cou
         <span className="plate-name-text">{name || "Your name"}</span>
         <span className={`fi fi-${flag(country)} flag`} title={country} />
       </div>
-      <div className="plate-action">$5,000</div>
+      <div className="plate-action">{line}</div>
     </div>
   );
 }
@@ -155,10 +183,14 @@ function Logo({ small }: { small?: boolean }) {
   );
 }
 
+/** Someone has chosen a profile since the page loaded: later visits to the menu (back from a table) open on the main menu. */
+let profileChosen = false;
+
 export function Menu({
   events,
   calendar,
   onStart,
+  onQuickGame,
   saved,
   onContinue,
   initialScreen = "title",
@@ -174,25 +206,43 @@ export function Menu({
   events: readonly EventDef[];
   /** Every event in the sheet, for the schedule (dated or not, playable or not). */
   calendar: readonly CalendarEvent[];
-  onStart: (profile: Profile, event: EventDef, entryMs: number) => void;
+  /** Quick Tournament: `quick` plays outside the career (no buy-in, no result). */
+  onStart: (profile: Profile, event: EventDef, entryMs: number, quick: boolean) => void;
+  /** Quick Game: sit down at an endless table of the game you chose, against opponents of the quality you chose. */
+  onQuickGame?: (profile: Profile, game: QuickGameDef, setup: QuickGameSetup, quality: Quality) => void;
   /** An event in progress (saved at the end of your last hand). */
   saved?: SavedGame | null;
   onContinue?: (saved: SavedGame) => void;
 }) {
   const [entering, setEntering] = useState<EventDef | null>(null);
+  /** Choosing an entry time for a Quick Tournament (not a career event). */
+  const [quickMode, setQuickMode] = useState(false);
+  /** The Options screen's settings, saved as they change. */
+  const [opts, setOpts] = useState<Options>(readOptions);
+  const [quality, setQuality] = useState<Quality>(readQuality);
   const [profiles, setProfiles] = useState<Profile[]>(loadProfiles);
   const [chosen, setChosen] = useState<Profile | null>(() => profiles.find((p) => p.id === lastProfileId()) ?? null);
-  const [screen, setScreen] = useState<Screen>(initialScreen === "events" && chosen ? "events" : "title");
+  // The game opens on Choose your profile; once one is chosen, the main menu.
+  const [screen, setScreen] = useState<Screen>(initialScreen === "events" && chosen ? "events" : profileChosen && chosen ? "title" : "profiles");
 
-  // Keyboard: Enter starts from the title; Escape goes back a screen.
+  // Keyboard, as a game menu: arrow keys move between the main menu's choices; Escape goes back a screen.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (screen === "title" && (e.key === "Enter" || e.key === " ")) setScreen("profiles");
-      else if (e.key === "Escape") setScreen((s) => (s === "entry" || s === "career" ? "events" : s === "events" ? "profiles" : s === "create" ? "profiles" : "title"));
+      if (screen === "title" && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        const items = [...document.querySelectorAll<HTMLButtonElement>(".main-menu-who button, .main-menu button:not(:disabled)")];
+        if (!items.length) return;
+        e.preventDefault();
+        const at = items.indexOf(document.activeElement as HTMLButtonElement);
+        const n = items.length;
+        items[at < 0 ? 0 : (at + (e.key === "ArrowDown" ? 1 : n - 1)) % n]!.focus();
+      } else if (e.key === "Escape")
+        setScreen((s) =>
+          s === "career" ? "events" : s === "entry" ? (quickMode ? "quick" : "events") : s === "create" ? "profiles" : s === "profiles" && !chosen ? "profiles" : "title",
+        );
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [screen]);
+  });
 
   /** Saves a change to the chosen player's career and shows it. */
   const changeCareer = (change: (c: Career) => Career): Career | null => {
@@ -205,15 +255,25 @@ export function Menu({
     return updated?.career ?? null;
   };
 
-  const pick = (picked: Profile) => {
-    let p = picked;
+  /** Choose your profile: who you are everywhere in the game. Then the main menu. */
+  const pick = (p: Profile) => {
+    setChosen(p);
+    rememberLast(p.id);
+    profileChosen = true;
+    setScreen("title");
+  };
+
+  /** Career Mode: the chosen profile's schedule. */
+  const openCareer = () => {
+    if (!chosen) return setScreen("profiles");
+    let p = chosen;
     // The career is saved the first time it's used, so its start (which keys the series and notes) stays put.
     if (!p.career) {
       p = updateCareer(p.id, (c) => c) ?? p;
       setProfiles(loadProfiles());
+      setChosen(p);
     }
-    setChosen(p);
-    rememberLast(p.id);
+    setQuickMode(false);
     setScreen("events");
   };
 
@@ -225,30 +285,120 @@ export function Menu({
         <div className="menu-title menu-fade">
           <Logo />
           <div className="menu-tagline">Every event. Every table. Your shot at a bracelet.</div>
-          {saved && onContinue && (
-            <button className="menu-big-button menu-continue" onClick={() => onContinue(saved)} autoFocus>
-              Continue
-              <span className="menu-continue-detail">
-                {fullName(saved.profile)} · {saved.eventName.replace(/\s*\(.*\)$/, "")} · {savedWhere(saved)}
-              </span>
-            </button>
+          {chosen && (
+            <div className="main-menu-who">
+              <PlatePreview name={fullName(chosen)} country={chosen.country} primary={chosen.primary} secondary={chosen.secondary} line={money(careerOf(chosen).bankroll)} />
+              <button className="main-menu-change" onClick={() => setScreen("profiles")}>
+                Change profile
+              </button>
+            </div>
           )}
-          <button className={`menu-big-button${saved ? " small" : ""}`} onClick={() => setScreen("profiles")} autoFocus={!saved}>
-            {saved ? "New game" : "Play"}
-          </button>
-          <div className="menu-hint">Press Enter</div>
+          <nav className="main-menu" aria-label="Main menu">
+            {saved && onContinue && (
+              <button className="main-menu-item main-menu-continue" onClick={() => onContinue(saved)} autoFocus>
+                <span className="main-menu-label">Continue</span>
+                <span className="main-menu-detail">
+                  {fullName(saved.profile)} · {saved.eventName.replace(/\s*\(.*\)$/, "")} · {savedWhere(saved)}
+                  {saved.quick ? " · Quick Tournament" : ""}
+                </span>
+              </button>
+            )}
+            <button className="main-menu-item" onClick={openCareer} autoFocus={!saved}>
+              <span className="main-menu-icon" aria-hidden="true">♠</span>
+              <span className="main-menu-label">Career Mode</span>
+              <span className="main-menu-detail">Your player, your bankroll, the whole series as it happens</span>
+            </button>
+            <button
+              className="main-menu-item"
+              onClick={() => {
+                setQuickMode(true);
+                setScreen("quick");
+              }}
+            >
+              <span className="main-menu-icon red" aria-hidden="true">♥</span>
+              <span className="main-menu-label">Quick Tournament</span>
+              <span className="main-menu-detail">Any event, straight to the table. No buy-in, nothing on the line</span>
+            </button>
+            <button className="main-menu-item" onClick={() => setScreen("quickGame")}>
+              <span className="main-menu-icon red" aria-hidden="true">♦</span>
+              <span className="main-menu-label">Quick Game</span>
+              <span className="main-menu-detail">Any game, your table, deal for ever. Everyone back to 100 big blinds every hand</span>
+            </button>
+            <button className="main-menu-item" onClick={() => setScreen("userStats")}>
+              <span className="main-menu-icon" aria-hidden="true">★</span>
+              <span className="main-menu-label">User Stats</span>
+              <span className="main-menu-detail">Every hand you've played: career, Quick Tournaments and Quick Games</span>
+            </button>
+            <button className="main-menu-item" onClick={() => setScreen("options")}>
+              <span className="main-menu-icon" aria-hidden="true">♣</span>
+              <span className="main-menu-label">Options</span>
+              <span className="main-menu-detail">Table, gameplay and sound</span>
+            </button>
+          </nav>
+          <div className="menu-hint">↑ ↓ to choose · Enter to select · Esc to go back</div>
         </div>
+      )}
+
+      {screen === "options" && (
+        <div className="menu-fade">
+          <OptionsPanel
+            values={opts}
+            onToggle={(name) => {
+              const next = { ...opts, [name]: !opts[name] };
+              setOpts(next);
+              saveOption(name, next[name]);
+            }}
+            quality={quality}
+            onQuality={(q) => {
+              setQuality(q);
+              saveQuality(q);
+            }}
+            onClose={() => setScreen("title")}
+          />
+        </div>
+      )}
+
+      {screen === "quick" && (
+        <QuickTournament
+          events={events.filter(quickPlayable)}
+          chosen={chosen}
+          onPick={(e) => {
+            setEntering(e);
+            setQuickMode(true);
+            setScreen("entry");
+          }}
+          onBack={() => setScreen("title")}
+        />
+      )}
+
+      {screen === "userStats" && (() => {
+        const who = chosen ?? DEFAULT_PROFILE;
+        return (
+          <div className="menu-panel menu-panel-wide menu-fade">
+            <Logo small />
+            <UserStatsScreen pool={pool ?? null} profileId={who.id} career={careerOf(who)} name={fullName(who)} plate={plateStyle(who) as CSSProperties} onBack={() => setScreen("title")} />
+          </div>
+        );
+      })()}
+
+      {screen === "quickGame" && (
+        <QuickGameScreen
+          games={quickGames(events)}
+          chosen={chosen ?? DEFAULT_PROFILE}
+          onPlay={(game, setup, q) => onQuickGame?.(chosen ?? DEFAULT_PROFILE, game, setup, q)}
+          onBack={() => setScreen("title")}
+        />
       )}
 
       {screen === "profiles" && (
         <div className="menu-panel menu-fade">
           <Logo small />
-          <h2 className="menu-heading">Choose your player</h2>
+          <h2 className="menu-heading">Choose your profile</h2>
           <div className="menu-profiles">
             {profiles.map((p) => (
               <div key={p.id} className={`menu-profile${chosen?.id === p.id ? " last" : ""}`}>
-                <button className="menu-profile-pick" onClick={() => pick(p)} aria-label={`Play as ${fullName(p)}`}>
-                  <PlatePreview name={fullName(p)} country={p.country} primary={p.primary} secondary={p.secondary} />
+                <button className="menu-profile-pick" onClick={() => pick(p)} aria-label={`Play as ${fullName(p)}`} autoFocus={chosen ? chosen.id === p.id : p === profiles[0]}>
+                  <PlatePreview name={fullName(p)} country={p.country} primary={p.primary} secondary={p.secondary} line={money(careerOf(p).bankroll)} />
                   <span className="menu-profile-meta">
                     {p.country} · {p.gender === "M" ? "Male" : "Female"} · {money(careerOf(p).bankroll)} bankroll
                   </span>
@@ -259,6 +409,7 @@ export function Menu({
                     if (window.confirm(`Delete ${fullName(p)}? This can't be undone.`)) {
                       deleteProfile(p.id);
                       setProfiles(loadProfiles());
+                      if (chosen?.id === p.id) setChosen(null);
                     }
                   }}
                   aria-label={`Delete ${fullName(p)}`}
@@ -273,9 +424,13 @@ export function Menu({
               <span>New player</span>
             </button>
           </div>
-          <button className="menu-back" onClick={() => setScreen("title")}>
-            ← Back
-          </button>
+          {chosen ? (
+            <button className="menu-back" onClick={() => setScreen("title")}>
+              ← Main menu
+            </button>
+          ) : (
+            !profiles.length && <div className="menu-hint">Create a profile to start: your name, your colours, your bankroll.</div>
+          )}
         </div>
       )}
 
@@ -294,7 +449,7 @@ export function Menu({
         <div className="menu-panel menu-panel-wide menu-fade">
           <Logo small />
           <div className="menu-playing-as">
-            Playing as <PlatePreview name={fullName(chosen)} country={chosen.country} primary={chosen.primary} secondary={chosen.secondary} />
+            Playing as <PlatePreview name={fullName(chosen)} country={chosen.country} primary={chosen.primary} secondary={chosen.secondary} line={money(careerOf(chosen).bankroll)} />
             <span className="menu-bankroll" title="Buy-ins come off your bankroll; prizes go into it">
               Bankroll <b>{money(careerOf(chosen).bankroll)}</b>
             </span>
@@ -308,7 +463,7 @@ export function Menu({
                   career={career}
                   cheapest={Math.min(...buyIns)}
                   onRestart={() => {
-                    clearProfileHands(chosen.id);
+                    clearCareerHands(chosen.id);
                     changeCareer((c) => newCareer(c.startBankroll, "", c.restarts + 1));
                   }}
                   onCareer={() => setScreen("career")}
@@ -333,8 +488,8 @@ export function Menu({
               />
             );
           })()}
-          <button className="menu-back" onClick={() => setScreen("profiles")}>
-            ← Change player
+          <button className="menu-back" onClick={() => setScreen("title")}>
+            ← Main menu
           </button>
         </div>
       )}
@@ -346,7 +501,9 @@ export function Menu({
         </div>
       )}
 
-      {screen === "entry" && chosen && entering && (
+      {screen === "entry" && entering && (quickMode || chosen) && (() => {
+        const who = chosen ?? DEFAULT_PROFILE;
+        return (
         <div className="menu-panel menu-fade">
           <Logo small />
           <h2 className="menu-heading">When do you register?</h2>
@@ -354,12 +511,271 @@ export function Menu({
             Late registration runs through level {entering.lateRegCloseLevel}. Register late and the event plays on without you until you arrive with a
             fresh {entering.startingStack.toLocaleString("en-US")} stack.
           </p>
-          <EntryPicker event={entering} onPick={(ms) => onStart(chosen, entering, ms)} />
-          <button className="menu-back" onClick={() => setScreen("events")}>
+          {quickMode && (
+            <p className="menu-entry-note">
+              Quick Tournament: {entering.name.replace(/\s*\(.*\)$/, "")}, playing as {fullName(who)}. No buy-in comes off any bankroll, and the result stays out of your career.
+            </p>
+          )}
+          <EntryPicker event={entering} onPick={(ms) => onStart(who, entering, ms, quickMode)} />
+          <button className="menu-back" onClick={() => setScreen(quickMode ? "quick" : "events")}>
             ← Change event
           </button>
         </div>
-      )}
+        );
+      })()}
+    </div>
+  );
+}
+
+/**
+ * Quick Tournament: every playable event, to filter by game and buy-in or
+ * search by name, and who you play as (your players, or McCade).
+ */
+/** The table colours (App's TABLE_COLORS), with a swatch for each. */
+const TABLE_SWATCHES: readonly { readonly name: string; readonly felt: string }[] = [
+  { name: "blue", felt: "#1d4f9c" },
+  { name: "green", felt: "#1f7a46" },
+  { name: "red", felt: "#9a2530" },
+  { name: "purple", felt: "#5a3a9c" },
+  { name: "yellow", felt: "#c9a227" },
+  { name: "white", felt: "#ece5d3" },
+  { name: "black", felt: "#1c1e24" },
+];
+const QUICK_GAME_KEY = "mcsop.quickGame";
+type QuickGameChoice = QuickGameSetup & { readonly quality: Quality };
+const cap = (s: string) => s[0]!.toUpperCase() + s.slice(1);
+
+/** The last Quick Game you set up, so the next one starts there. */
+function lastQuickGame(games: readonly QuickGameDef[]): QuickGameChoice {
+  const fallback: QuickGameChoice = { code: games[0]?.code ?? "NLH", seats: games[0]?.seats ?? 9, tableColor: null, antes: true, bigBlinds: 100, quality: readQuality() };
+  try {
+    const saved = JSON.parse(localStorage.getItem(QUICK_GAME_KEY) ?? "null") as Partial<QuickGameChoice> | null;
+    const game = games.find((g) => g.code === saved?.code);
+    if (!saved || !game) return fallback;
+    return {
+      ...fallback,
+      ...saved,
+      code: game.code,
+      seats: Math.max(2, Math.min(game.maxSeats, saved.seats ?? game.seats)),
+      quality: (QUALITIES as readonly string[]).includes(saved.quality ?? "") ? saved.quality! : fallback.quality,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+/** Quick Game: pick a game, then the table: players, colour, opponents, antes, stacks. Then deal for ever. */
+function QuickGameScreen({
+  games,
+  chosen,
+  onPlay,
+  onBack,
+}: {
+  games: readonly QuickGameDef[];
+  chosen: Profile;
+  onPlay: (game: QuickGameDef, setup: QuickGameSetup, quality: Quality) => void;
+  onBack: () => void;
+}) {
+  const [choice, setChoice] = useState<QuickGameChoice>(() => lastQuickGame(games));
+  const game = games.find((g) => g.code === choice.code) ?? games[0]!;
+  const set = (change: Partial<QuickGameChoice>) => setChoice((c) => ({ ...c, ...change }));
+  const pickGame = (g: QuickGameDef) => set({ code: g.code, seats: g.seats });
+  const stakes =
+    game.family === "Stud"
+      ? `Ante ${game.level.ante} · bring-in ${game.level.smallBlind} · limits ${game.level.bigBlind}/${game.level.bigBlind * 2}`
+      : game.code === "PLO BOMB POT"
+        ? `Everyone antes ${game.level.ante} · flop with no betting · two boards`
+        : `Blinds ${game.level.smallBlind}/${game.level.bigBlind}${rulesOf(game.code).limit ? ` · limits ${game.level.bigBlind}/${game.level.bigBlind * 2}` : ""}${hasOptionalAnte(game) && choice.antes ? ` · big blind ante ${game.level.ante}` : ""}`;
+  const start = () => {
+    try {
+      localStorage.setItem(QUICK_GAME_KEY, JSON.stringify(choice));
+    } catch {
+      /* this visit only */
+    }
+    const { quality, ...setup } = choice;
+    onPlay(game, setup, quality);
+  };
+  return (
+    <div className="menu-panel menu-panel-wide menu-fade quick-panel qg-panel">
+      <Logo small />
+      <h2 className="menu-heading">Quick Game</h2>
+      <div className="quick-who">
+        Playing as
+        <PlatePreview name={fullName(chosen)} country={chosen.country} primary={chosen.primary} secondary={chosen.secondary} line="Quick Game" />
+      </div>
+
+      <section className="qg-section">
+        <h3>Game</h3>
+        <div className="qg-families">
+          {(["Hold'em", "Omaha", "Stud", "Draw"] as const).map((family) => (
+            <div key={family} className={`qg-family family-${family.replace("'", "").toLowerCase()}`}>
+              <div className="qg-family-name">{family}</div>
+              {games
+                .filter((g) => g.family === family)
+                .map((g) => (
+                  <button key={g.code} className={`qg-game${g.code === game.code ? " on" : ""}`} onClick={() => pickGame(g)} aria-pressed={g.code === game.code}>
+                    {g.name}
+                  </button>
+                ))}
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <div className="qg-settings">
+        <section className="qg-section">
+          <h3>Players at the table</h3>
+          <div className="quick-chips" role="radiogroup" aria-label="Players at the table">
+            {Array.from({ length: game.maxSeats - 1 }, (_, i) => i + 2).map((n) => (
+              <button key={n} role="radio" aria-checked={choice.seats === n} className={choice.seats === n ? "on" : ""} onClick={() => set({ seats: n })}>
+                {n === 2 ? "2 · heads-up" : n}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className="qg-section">
+          <h3>Table colour</h3>
+          <div className="qg-swatches" role="radiogroup" aria-label="Table colour">
+            <button role="radio" aria-checked={choice.tableColor === null} className={`qg-swatch qg-swatch-random${choice.tableColor === null ? " on" : ""}`} onClick={() => set({ tableColor: null })} title="Random">
+              ?
+            </button>
+            {TABLE_SWATCHES.map((s) => (
+              <button
+                key={s.name}
+                role="radio"
+                aria-checked={choice.tableColor === s.name}
+                aria-label={cap(s.name)}
+                title={cap(s.name)}
+                className={`qg-swatch${choice.tableColor === s.name ? " on" : ""}`}
+                style={{ background: s.felt }}
+                onClick={() => set({ tableColor: s.name })}
+              />
+            ))}
+          </div>
+        </section>
+
+        <section className="qg-section">
+          <h3>Opponents</h3>
+          <div className="quick-chips" role="radiogroup" aria-label="Opponents">
+            {QUALITIES.map((q) => (
+              <button key={q} role="radio" aria-checked={choice.quality === q} className={choice.quality === q ? "on" : ""} onClick={() => set({ quality: q })}>
+                {cap(q)}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className="qg-section">
+          <h3>Stack every hand</h3>
+          <div className="quick-chips" role="radiogroup" aria-label="Stack every hand">
+            {[50, 100, 200].map((bb) => (
+              <button key={bb} role="radio" aria-checked={choice.bigBlinds === bb} className={choice.bigBlinds === bb ? "on" : ""} onClick={() => set({ bigBlinds: bb })}>
+                {bb} big blinds
+              </button>
+            ))}
+          </div>
+        </section>
+
+        {hasOptionalAnte(game) && (
+          <section className="qg-section">
+            <h3>{game.family === "Stud" ? "Antes" : "Big blind ante"}</h3>
+            <div className="quick-chips" role="radiogroup" aria-label="Antes">
+              {[true, false].map((on) => (
+                <button key={String(on)} role="radio" aria-checked={choice.antes === on} className={choice.antes === on ? "on" : ""} onClick={() => set({ antes: on })}>
+                  {on ? "On" : "Off"}
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
+
+      <div className="qg-summary">
+        <b>{game.name}</b>, {choice.seats === 2 ? "heads-up" : `${choice.seats}-handed`} · {stakes} · everyone back to {choice.bigBlinds} big blinds before every hand
+      </div>
+      <button className="menu-big-button" onClick={start} autoFocus>
+        Sit down
+      </button>
+      <button className="menu-back" onClick={onBack}>
+        ← Main menu
+      </button>
+    </div>
+  );
+}
+
+function QuickTournament({
+  events,
+  chosen,
+  onPick,
+  onBack,
+}: {
+  events: readonly EventDef[];
+  chosen: Profile | null;
+  onPick: (e: EventDef) => void;
+  onBack: () => void;
+}) {
+  const [family, setFamily] = useState<(typeof FAMILIES)[number]>("All");
+  const [price, setPrice] = useState(0);
+  const [search, setSearch] = useState("");
+  const who = chosen ?? DEFAULT_PROFILE;
+  const q = search.trim().toLowerCase();
+  const shown = events.filter(
+    (e) =>
+      (family === "All" || FAMILY[e.game] === family) &&
+      PRICES[price]!.ok(e.buyIn) &&
+      (!q || e.name.toLowerCase().includes(q) || String(e.number) === q.replace(/^#/, "")),
+  );
+  return (
+    <div className="menu-panel menu-panel-wide menu-fade quick-panel">
+      <Logo small />
+      <h2 className="menu-heading">Quick Tournament</h2>
+      <div className="quick-who">
+        Playing as
+        <PlatePreview name={fullName(who)} country={who.country} primary={who.primary} secondary={who.secondary} line="Quick Tournament" />
+      </div>
+      <div className="quick-filters">
+        <div className="quick-chips" role="radiogroup" aria-label="Game">
+          {FAMILIES.map((f) => (
+            <button key={f} role="radio" aria-checked={family === f} className={family === f ? "on" : ""} onClick={() => setFamily(f)}>
+              {f}
+            </button>
+          ))}
+        </div>
+        <div className="quick-chips" role="radiogroup" aria-label="Buy-in">
+          {PRICES.map((p, i) => (
+            <button key={p.label} role="radio" aria-checked={price === i} className={price === i ? "on" : ""} onClick={() => setPrice(i)}>
+              {p.label}
+            </button>
+          ))}
+        </div>
+        <input className="quick-search" placeholder="Search events or #number" value={search} onChange={(ev) => setSearch(ev.target.value)} aria-label="Search events" />
+      </div>
+      <div className="quick-count">
+        {shown.length} {shown.length === 1 ? "event" : "events"}
+      </div>
+      <div className="quick-grid">
+        {shown.map((e) => {
+          const name = e.name.replace(/^\$[\d,]+\s*/, "");
+          return (
+            <button key={e.number} className={`quick-tile family-${(FAMILY[e.game] ?? "other").replace("'", "").toLowerCase()}`} onClick={() => onPick(e)}>
+              <span className="quick-tile-top">
+                <span className="quick-tile-num">#{e.number}</span>
+                <span className="quick-tile-family">{FAMILY[e.game] ?? ""}</span>
+              </span>
+              <span className="quick-tile-buyin">{money(e.buyIn)}</span>
+              <span className="quick-tile-name">{name}</span>
+              <span className="quick-tile-meta">
+                {e.expectedEntries.toLocaleString("en-US")} entries · {e.startingStack.toLocaleString("en-US")} chips · {e.tableMax}-handed
+              </span>
+            </button>
+          );
+        })}
+        {!shown.length && <div className="quick-none">No events match. Try another game or buy-in.</div>}
+      </div>
+      <button className="menu-back" onClick={onBack}>
+        ← Main menu
+      </button>
     </div>
   );
 }

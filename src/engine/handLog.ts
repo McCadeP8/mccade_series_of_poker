@@ -28,7 +28,7 @@ import { describeHand, type HandRank } from "./handRank";
 import { describeLow, isHiLo, type GameKind, type LowHand } from "./games";
 import { strengthNow } from "./handStrength";
 import { isStud, studStrength } from "./stud";
-import { describeDraw, drawStrength, isDraw } from "./draw";
+import { describeBadugi, describeDraw, drawStrength, isDraw, isSplitDraw } from "./draw";
 
 const BOARD_CARDS: Record<Street, number> = { preflop: 0, flop: 3, turn: 4, river: 5, third: 0, fourth: 0, fifth: 0, sixth: 0, seventh: 0 };
 /** Stud: cards each player holds once a street is dealt. */
@@ -115,6 +115,10 @@ export interface HandPlayerRow {
   wonAPot: boolean;
   /** For example "Pair of fives". Null unless the player went to showdown. */
   handDescription: string | null;
+  /** Two boards (bomb pots) at showdown: the hand on each board, top then bottom (`handDescription` is the top's). */
+  boardDescriptions?: readonly [string | null, string | null];
+  /** Two boards at showdown: whether this player won (or split) each board's half, top then bottom. */
+  wonBoards?: readonly [boolean, boolean];
   /** Finishing place if the player busted on this hand, otherwise null. */
   place: number | null;
 }
@@ -280,7 +284,9 @@ export function buildHandLog(hand: Hand, result: HandResult, meta: HandLogMeta):
   });
 
   const showdown = betting.status === "showdown";
-  const winners = new Set(result.pots.flatMap((pot) => pot.winners));
+  // Anyone who took chips from a pot: the high hand, the low half, either board.
+  const winners = new Set(result.pots.flatMap((pot) => [...pot.winners, ...(pot.lowWinners ?? []), ...(pot.winners2 ?? [])]));
+  const wonBoard = (seat: number, which: "winners" | "winners2") => result.pots.some((pot) => (pot[which] ?? []).includes(seat));
   const players: HandPlayerRow[] = betting.players.map((player) => {
     const seat = player.seat;
     const who = meta.players?.[seat];
@@ -306,7 +312,13 @@ export function buildHandLog(hand: Hand, result: HandResult, meta: HandLogMeta):
       allIn: player.allIn,
       wentToShowdown: showdown && !player.folded,
       wonAPot: winners.has(seat),
-      handDescription: describeShown(config.game ?? "holdem", rank, result.lows?.[seat]),
+      handDescription: describeShown(config.game ?? "holdem", rank, result.lows?.[seat], result.badugis?.[seat]),
+      ...(result.ranks2 && rank
+        ? {
+            boardDescriptions: [describeShown(config.game ?? "holdem", rank, null), describeShown(config.game ?? "holdem", result.ranks2[seat], null)] as const,
+            wonBoards: [wonBoard(seat, "winners"), wonBoard(seat, "winners2")] as const,
+          }
+        : {}),
       place: who?.place ?? null,
     };
   });
@@ -343,19 +355,26 @@ export function buildHandLog(hand: Hand, result: HandResult, meta: HandLogMeta):
   return { hand: handRow, players, actions };
 }
 
-/** A shown hand in words: Razz by its low, hi-lo games by both halves ("Flush, ace high; low 8-6-4-2-A"). */
-function describeShown(game: GameKind, rank: HandRank | null | undefined, low: LowHand | null | undefined): string | null {
+/** A shown hand in words: Razz by its low, hi-lo games by both halves ("Flush, ace high; low 8-6-4-2-A"), Badeucy and Badacey by the low and the Badugi. */
+export function describeShown(game: GameKind, rank: HandRank | null | undefined, low: LowHand | null | undefined, badugi?: LowHand | null): string | null {
+  if (game === "draw5") return rank ? describeHand(rank) : null;
+  if (isSplitDraw(game)) return low && badugi ? `${describeDraw(game, low)}; ${describeBadugi(badugi)}` : low ? describeDraw(game, low) : null;
   if (isDraw(game)) return low ? describeDraw(game, low) : null;
   if (!rank) return null;
   if (game === "razz") return low ? `${describeLow(low)} low` : describeHand(rank);
+  if (game === "razz27") return low ? `${describeDraw("triple27", low)} low` : describeHand(rank);
   if (isHiLo(game)) return `${describeHand(rank)}; ${low ? `low ${describeLow(low)}` : "no low"}`;
   return describeHand(rank);
 }
 
-export type Variant = "NLHE" | "LHE" | "PLO" | "PLO8" | "LO" | "O8" | "PLO5" | "BIGO" | "STUD" | "STUD8" | "RAZZ" | "27SD" | "27TD" | "A5TD" | "BADUGI";
+export type Variant =
+  | "NLHE" | "LHE" | "PLHE" | "PLO" | "PLO8" | "LO" | "O8" | "PLO5" | "BIGO"
+  | "STUD" | "STUD8" | "STUDHL" | "RAZZ" | "RAZZ27"
+  | "27SD" | "27TD" | "PL27TD" | "A5TD" | "BADUGI" | "5CD" | "BADEUCY" | "BADACEY";
 const VARIANTS: Record<Variant, Pick<HandConfig, "game" | "limit" | "potLimit">> = {
   NLHE: {},
   LHE: { limit: true },
+  PLHE: { potLimit: true },
   PLO: { game: "omaha", potLimit: true },
   PLO8: { game: "omaha8", potLimit: true },
   LO: { game: "omaha", limit: true },
@@ -364,11 +383,17 @@ const VARIANTS: Record<Variant, Pick<HandConfig, "game" | "limit" | "potLimit">>
   BIGO: { game: "bigO", potLimit: true },
   STUD: { game: "stud", limit: true },
   STUD8: { game: "stud8", limit: true },
+  STUDHL: { game: "studHL", limit: true },
   RAZZ: { game: "razz", limit: true },
+  RAZZ27: { game: "razz27", limit: true },
   "27SD": { game: "draw27" },
   "27TD": { game: "triple27", limit: true },
+  PL27TD: { game: "triple27", potLimit: true },
   A5TD: { game: "tripleA5", limit: true },
   BADUGI: { game: "badugi", limit: true },
+  "5CD": { game: "draw5" },
+  BADEUCY: { game: "badeucy", limit: true },
+  BADACEY: { game: "badacey", limit: true },
 };
 /** A hand's game, as the log names it. */
 export function variantOf(config: Pick<HandConfig, "game" | "limit" | "potLimit">): Variant {
@@ -393,6 +418,9 @@ export function configFromLog(log: HandLog): HandConfig {
     deadSmallBlind: hand.deadSmallBlind,
     ...(hand.bringIn !== undefined ? { bringIn: hand.bringIn } : {}),
     ...setupOfVariant(hand.variant),
+    // A bomb pot (everyone antes, the hand starts on the flop), on two boards if it was dealt two.
+    ...(hand.bombPot ? { bombPot: true } : {}),
+    ...(hand.board2 ? { boards: 2 as const } : {}),
     seed: hand.seed,
   };
 }

@@ -36,6 +36,12 @@ export interface Player {
   /** 1-99 summary of the skills. Display only: it changes nothing in play. */
   readonly overall: number;
   readonly skills: Skills;
+  /**
+   * The money they bring to the series before any world plays out: whole
+   * dollars, unique in the pool (`bankroll.ts`). Each career's world moves it
+   * with buy-ins and prizes (`worldBankrolls`). Set when the pool loads.
+   */
+  readonly bankroll?: number;
 }
 
 type StyleSkill =

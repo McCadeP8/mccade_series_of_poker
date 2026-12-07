@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { applyAction, legalActions, potTotal, startHand, type Action } from "./betting";
 import { cardFromString, type Card } from "./cards";
 import { actInHand, dealHand, finishHand, isHandOver } from "./hand";
+import { buildHandLog, replayHand } from "./handLog";
 import { resolveHand } from "./pots";
 
 const cards = (text: string): Card[] => text.split(" ").map(cardFromString);
@@ -76,5 +77,27 @@ describe("two boards", () => {
     const holes = [cards("Ac Ad Ah 2s"), cards("3h 3s 8h 9s")];
     const result = resolveHand(done, holes, cards("As Kd 7c 5d 2h"), "omaha", cards("Ks Qd Jc 6d 2c"));
     expect(result.winnings).toEqual([20, 0]);
+  });
+
+  it("logs each player's hand on both boards and which board's half they won", () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      let hand = dealHand({ stacks: [1000, 1000, 1000], button: 0, smallBlind: 0, bigBlind: 20, ante: 20, anteType: "each", bombPot: true, potLimit: true, game: "omaha", boards: 2, seed });
+      while (!isHandOver(hand)) hand = actInHand(hand, legalActions(hand.betting)!.canCheck ? check : { type: "call" });
+      const result = finishHand(hand);
+      const log = buildHandLog(hand, result, { handId: `bomb-${seed}` });
+      for (const p of log.players) {
+        expect(p.boardDescriptions).toHaveLength(2);
+        expect(p.boardDescriptions![0]).toBe(p.handDescription);
+        expect(p.wonAPot).toBe(p.wonBoards![0] || p.wonBoards![1]);
+        expect(p.won > 0).toBe(p.wonAPot);
+      }
+      // The log plays back to the same hand: a bomb pot, on two boards.
+      const again = replayHand(log);
+      expect(again.result.finalStacks).toEqual(result.finalStacks);
+      expect(again.hand.board2).toEqual(hand.board2);
+      // Someone wins each board.
+      expect(log.players.some((p) => p.wonBoards![0])).toBe(true);
+      expect(log.players.some((p) => p.wonBoards![1])).toBe(true);
+    }
   });
 });

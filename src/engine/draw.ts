@@ -11,18 +11,30 @@
  * - badugi: Limit Badugi, triple draw with four cards: the best hand is the
  *   most cards of different suits and different ranks (a badugi is all four),
  *   then the lowest, aces low. The nuts: 4-3-2-A of four suits.
+ * - draw5: No-Limit Five Card Draw, one draw, the best high hand wins (as
+ *   Hold'em ranks five cards).
+ * - badeucy: Limit Badeucy, triple draw with five cards, the pot split: half
+ *   to the best 2-7 low of the five, half to the best Badugi of four of them,
+ *   with aces high in both (a deuce is the best card).
+ * - badacey: Limit Badacey, the same with ace-to-five: half to the best A-5
+ *   low, half to the best Badugi, aces low in both.
  */
 import type { Card } from "./cards";
 import type { LowHand } from "./games";
+import { describeHand, rankHand } from "./handRank";
 import { rankRazz } from "./stud";
 
-export type DrawGame = "draw27" | "triple27" | "tripleA5" | "badugi";
-export const DRAW_GAMES: readonly DrawGame[] = ["draw27", "triple27", "tripleA5", "badugi"];
+export type DrawGame = "draw27" | "triple27" | "tripleA5" | "badugi" | "draw5" | "badeucy" | "badacey";
+export const DRAW_GAMES: readonly DrawGame[] = ["draw27", "triple27", "tripleA5", "badugi", "draw5", "badeucy", "badacey"];
 export const isDraw = (game: string | undefined): game is DrawGame => DRAW_GAMES.includes(game as DrawGame);
-/** How many times players draw: once in Single Draw, three times in the triple draws and Badugi. */
-export const drawRounds = (game: DrawGame) => (game === "draw27" ? 1 : 3);
+/** How many times players draw: once in Single Draw and Five Card Draw, three times in the triple draws, Badugi, Badeucy and Badacey. */
+export const drawRounds = (game: DrawGame) => (game === "draw27" || game === "draw5" ? 1 : 3);
 /** Cards in a hand: four in Badugi, five in the others. */
 export const drawCardCount = (game: DrawGame) => (game === "badugi" ? 4 : 5);
+/** The draw games whose pot is split between a low and a Badugi. */
+export const isSplitDraw = (game: string | undefined): game is "badeucy" | "badacey" => game === "badeucy" || game === "badacey";
+/** Whether the game counts aces high: 2-7 (and its Badeucy) and Five Card Draw; low in A-5, Badugi and Badacey. */
+export const acesHigh = (game: DrawGame) => game === "draw27" || game === "triple27" || game === "badeucy" || game === "draw5";
 
 const aceLow = (c: Card) => (c.rank === 14 ? 1 : c.rank);
 
@@ -58,16 +70,19 @@ export function rankA5(five: readonly Card[]): LowHand {
  * Badugi: the best set of cards with no two of a suit and no two of a rank
  * (four is a badugi; with a pair or two of a suit, the best three or two or
  * one). More cards always beat fewer; then the lowest top card, and so on
- * down, aces low. Lower score wins.
+ * down, aces low (aces high in Badeucy: `aceHigh`). Lower score wins. Given
+ * five cards (Badeucy, Badacey), the best Badugi of any four of them.
  */
-export function rankBadugi(four: readonly Card[]): LowHand {
+export function rankBadugi(four: readonly Card[], aceHigh = false): LowHand {
   let best: { cards: Card[]; ranks: number[]; score: number } | null = null;
   const n = four.length;
+  const value = aceHigh ? (c: Card) => c.rank : aceLow;
   for (let mask = 1; mask < 1 << n; mask++) {
     const cards = four.filter((_, i) => mask & (1 << i));
+    if (cards.length > 4) continue;
     if (new Set(cards.map((c) => c.suit)).size !== cards.length) continue;
-    if (new Set(cards.map(aceLow)).size !== cards.length) continue;
-    const ranks = cards.map(aceLow).sort((a, b) => b - a);
+    if (new Set(cards.map(value)).size !== cards.length) continue;
+    const ranks = cards.map(value).sort((a, b) => b - a);
     let score = 4 - cards.length;
     for (let i = 0; i < 4; i++) score = score * 16 + (ranks[i] ?? 0);
     if (!best || score < best.score) best = { cards, ranks, score };
@@ -75,11 +90,22 @@ export function rankBadugi(four: readonly Card[]): LowHand {
   return best!;
 }
 
-/** The hand a draw player holds, as a low (lower score wins). */
+/**
+ * The hand a draw player holds, scored so that lower wins. Five Card Draw's
+ * high hand comes negated (its `ranks` the hand's ranks high to low). Badeucy
+ * and Badacey: the low half (2-7, A-5); their Badugi half is `rankBadugiHalf`.
+ */
 export function rankDraw(game: DrawGame, hand: readonly Card[]): LowHand {
   if (game === "badugi") return rankBadugi(hand);
-  return game === "tripleA5" ? rankA5(hand) : rank27(hand);
+  if (game === "draw5") {
+    const high = rankHand(hand);
+    return { ranks: hand.map((c) => c.rank).sort((a, b) => b - a), score: -high.score, cards: hand.slice() };
+  }
+  return game === "tripleA5" || game === "badacey" ? rankA5(hand) : rank27(hand);
 }
+
+/** Badeucy and Badacey: the Badugi half (the best Badugi of four of the five cards; aces high in Badeucy). */
+export const rankBadugiHalf = (game: "badeucy" | "badacey", hand: readonly Card[]): LowHand => rankBadugi(hand, game === "badeucy");
 
 /** Just the score (lower wins), for bots' estimates. */
 export const drawScore = (game: DrawGame, hand: readonly Card[]) => rankDraw(game, hand).score;
@@ -92,6 +118,7 @@ const ONE: Record<number, string> = { 1: "ace", 2: "deuce", 3: "three", 4: "four
 /** The hand as players say it: "7-5-4-3-2", "Pair of nines", "Badugi 8-5-3-A", "Three-card 7-4-2". */
 export function describeDraw(game: DrawGame, low: LowHand): string {
   const r = low.ranks;
+  if (game === "draw5") return describeHand(rankHand(low.cards));
   if (game === "badugi") {
     const name = ["One-card", "Two-card", "Three-card", "Badugi"][r.length - 1]!;
     return `${name} ${r.map(label).join("-")}`;
@@ -100,7 +127,7 @@ export function describeDraw(game: DrawGame, low: LowHand): string {
   for (const x of r) counts.set(x, (counts.get(x) ?? 0) + 1);
   const groups = [...counts.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0]);
   const [g1, g2] = groups;
-  if (game === "draw27" || game === "triple27") {
+  if (game === "draw27" || game === "triple27" || game === "badeucy") {
     const category = Math.floor(low.score / 16 ** 5);
     if (category === 8) return `Straight flush, ${ONE[g1![0]]} high`;
     if (category === 5) return `Flush, ${r.map(label).join("-")}`;
@@ -114,12 +141,18 @@ export function describeDraw(game: DrawGame, low: LowHand): string {
 
 const cap = (s: string) => s[0]!.toUpperCase() + s.slice(1);
 
+/** A Badugi half in words ("Badugi 8-5-3-2", "Three-card 7-4-2"): Badeucy's and Badacey's other half. */
+export const describeBadugi = (low: LowHand) => describeDraw("badugi", low);
+
 /** The game's name, for the table and logs. */
 export const DRAW_NAMES: Record<DrawGame, string> = {
   draw27: "2-7 Single Draw",
   triple27: "2-7 Triple Draw",
   tripleA5: "A-5 Triple Draw",
   badugi: "Badugi",
+  draw5: "Five Card Draw",
+  badeucy: "Badeucy",
+  badacey: "Badacey",
 };
 
 /**
@@ -127,6 +160,19 @@ export const DRAW_NAMES: Record<DrawGame, string> = {
  * pairs and worse near the bottom). For hand logs, reads and bots' first look.
  */
 export function drawStrength(game: DrawGame, hand: readonly Card[]): number {
+  // Five Card Draw: the high hand, on Hold'em's scale (category, then the top card).
+  if (game === "draw5") {
+    const high = rankHand(hand);
+    return Number(Math.min(1, (high.category + (high.tiebreak[0]! - 2) / 13) / 9 + (high.category >= 1 ? 0.15 : 0)).toFixed(4));
+  }
+  // Badeucy and Badacey: half for each half of the pot.
+  if (isSplitDraw(game)) {
+    const lowHalf = drawStrength(game === "badeucy" ? "triple27" : "tripleA5", hand);
+    const bad = rankBadugiHalf(game, hand);
+    const top = game === "badeucy" ? bad.ranks[0]! - 1 : bad.ranks[0]!;
+    const badHalf = bad.ranks.length === 4 ? 0.62 + ((13 - top) / 9) * 0.38 : bad.ranks.length === 3 ? 0.18 + ((13 - top) / 10) * 0.32 : 0.05;
+    return Number(Math.max(0, Math.min(1, (lowHalf + badHalf) / 2)).toFixed(4));
+  }
   const low = rankDraw(game, hand);
   const r = low.ranks;
   const clamp = (x: number) => Number(Math.max(0, Math.min(1, x)).toFixed(4));
