@@ -801,11 +801,25 @@ The series becomes a live world: every event runs on one series clock whether yo
 
 **Readiness of the 100 events (December 6, 2026)**: ready to roll: 97 of 100 playable events, the 13 rotating mixed events included (the Main's Day 2 and 3 still run fast). Set aside: #20, #27, #91 (above).
 
-**Next steps**
-1. McCade plays a full event (#10, $600 Deepstack, about 4,500 entries) and sends notes: pacing, bot play, the bubble and final table, the schedule's results for skipped events.
-2. McCade checks the estimated entries, prize pools and places paid in `events.csv`, and spot-checks a few structures against the PDF.
-3. Then: an event-sheet checker command; McCade checks the bounty figures (above), especially the two estimated ones.
-4. Later: other games (Omaha, Stud, mixed), mobile layout, renaming before anything is public.
+## To do (December 7, 2026)
+
+**Soon**
+1. The last three events: the Dealer's Choice events (#20, #27, #91, above).
+2. More fun visuals.
+3. Simulate a whole season and check that everything works, including that no player plays two events at the same time.
+4. A season-long Player of the Year race.
+5. Rules for every game.
+
+**Long term**
+6. More party games and small side tournaments.
+7. New formats, such as bracket play with more than two players at a table.
+8. Satellites and other new formats.
+9. An achievements list.
+
+**Still open from before**
+- McCade checks the estimated entries, prize pools and places paid in `events.csv`, and spot-checks a few structures against the PDF.
+- An event-sheet checker command; McCade checks the bounty figures (above), especially the two estimated ones.
+- Mobile layout; renaming before anything is public.
 
 ## Known gaps
 

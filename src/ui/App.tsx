@@ -2239,9 +2239,11 @@ function Game({
         </div>
       )}
       <header className="top-bar">
-        <h1>McCade's Series of Poker</h1>
-        {LIBRARY_EVENT && <span className="event-name">Event #{LIBRARY_EVENT.number} · {LIBRARY_EVENT.name}</span>}
-        {QUICK_GAME && <span className="event-name">Quick Game · {QUICK_GAME.game.name}</span>}
+        <div className="top-title">
+          <h1>McCade's Series of Poker</h1>
+          {LIBRARY_EVENT && <span className="event-name">Event #{LIBRARY_EVENT.number} · {LIBRARY_EVENT.name}</span>}
+          {QUICK_GAME && <span className="event-name">Quick Game · {QUICK_GAME.game.name}</span>}
+        </div>
         <div className="tournament-info">
           <span className="info-main">
             {QUICK_GAME ? "" : `${dayLabel}Level ${session.levelIndex + 1} · `}
@@ -2315,10 +2317,14 @@ function Game({
             <>
               <span className="table-label">{activeTables(tour).length === 1 && !tour.registrationOpen ? "Final table" : `Table ${tableId + 1}`}</span>
               <span>{runningOut ? playersLeft + session.seats.filter((t) => session.players[t]!.stack === 0).length : playersLeft} of {playerCount} left</span>
-              <button className="test-toggle leaderboard-button" onClick={() => setShowLeaderboard(true)}>
-                Leaderboard
-              </button>
             </>
+          )}
+          {/* The buttons always sit together on their own line, in the same place. */}
+          <div className="top-buttons">
+          {!QUICK_GAME && (
+            <button className="test-toggle leaderboard-button" onClick={() => setShowLeaderboard(true)}>
+              Leaderboard
+            </button>
           )}
           <button
             className="test-toggle leaderboard-button menu-return"
@@ -2342,6 +2348,7 @@ function Game({
           <button className="test-toggle leaderboard-button" onClick={() => setShowOptions(true)}>
             Options
           </button>
+          </div>
         </div>
       </header>
 
@@ -2641,6 +2648,16 @@ function Game({
                             style={style}
                           />
                         );
+                        if (draw && tableSeat !== HERO && display.sortCards) {
+                          // Sort Cards: a draw hand shown down reads high to low too, the cards that hurt it at the right.
+                          const layout = reveal && !state!.folded ? sortDrawCards(hand.config.game as DrawGame, hand.holeCards[handSeat]!) : null;
+                          const shift = layout ? layout.place[round]! - round : 0;
+                          return (
+                            <span key={`${session.handNumber}-${round}`} className="sort-slot" style={{ translate: `calc(${shift} * (100% + 4px)) 0px` }}>
+                              {card}
+                            </span>
+                          );
+                        }
                         if (draw && tableSeat === HERO) {
                           const chosen = canDraw && pickedNow.includes(round);
                           const slot = (
@@ -3074,6 +3091,14 @@ function Game({
           projected={tour.registrationOpen && !tour.bracket}
           buyIn={options.buyIn ?? 1}
           dayEnds={tour.bracket ? [] : dayEndsPlan(tour)}
+          registrationEnd={(() => {
+            // When late registration closes, on your flight's level clock: at a level's end, or partway into one.
+            if (tour.bracket || lateClose === undefined) return undefined;
+            const n = levelNumberAt(myLevels, lateClose);
+            const into = lateClose - levelStartMs(myLevels, n);
+            const done = !tour.registrationOpen || session.clockMs >= lateClose;
+            return into === 0 ? { afterLevel: n, done } : { afterLevel: n + 1, intoMin: Math.round(into / 60_000), done };
+          })()}
           limit={!!tour.options.limit}
           rotation={mixedEvent ? rotationView(tour.options, viewedTable ? rotationIndex(viewedTable) - 1 : 0) : undefined}
           stud={isStud(tour.options.game)}

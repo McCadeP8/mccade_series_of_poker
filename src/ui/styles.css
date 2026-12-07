@@ -43,7 +43,7 @@ body {
 
 .top-bar {
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
   padding: 10px 20px;
@@ -61,6 +61,10 @@ body {
   color: var(--text);
   white-space: nowrap;
 }
+/* The series name with the event under it, shown in full. */
+.top-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; max-width: 42%; }
+/* Leaderboard, Menu, Structure, Options: always together on the second line, at the right. */
+.top-buttons { flex-basis: 100%; display: flex; justify-content: flex-end; gap: 8px; }
 .tournament-info {
   display: flex;
   flex-wrap: wrap;
@@ -994,7 +998,7 @@ body {
 }
 
 /* The event being played, beside the series name. */
-.event-name { font-size: 14px; font-weight: 700; color: var(--gold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.event-name { font-size: 14px; font-weight: 700; color: var(--gold); line-height: 1.3; }
 
 /* ---------- The front of the game: title, players, events ---------- */
 .menu {

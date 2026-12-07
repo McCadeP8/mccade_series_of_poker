@@ -44,6 +44,27 @@ function RotationOrder({ rotation }: { rotation: RotationView }) {
   );
 }
 
+/** When late registration closes: after a level, or partway into the next one (`intoMin` minutes in). */
+export interface RegistrationEnd {
+  /** The marker goes under this level (counted from 1). */
+  readonly afterLevel: number;
+  /** Closes this many minutes into `afterLevel` rather than at its end. */
+  readonly intoMin?: number;
+  readonly done: boolean;
+}
+
+const regEndText = (r: RegistrationEnd) => (r.intoMin !== undefined ? `End of Registration (${r.intoMin} min into level ${r.afterLevel})` : "End of Registration");
+
+/** The End of Registration row under its level. */
+function regEndRow(r: RegistrationEnd | undefined, level: number, cols: number) {
+  if (!r || r.afterLevel !== level) return [];
+  return [
+    <tr key="reg-end" className={`struct-day-end struct-reg-end${r.done ? " lvl-done" : ""}`}>
+      <td colSpan={cols}>{regEndText(r)}</td>
+    </tr>,
+  ];
+}
+
 /** Column headings for a mixed sheet's kinds of game. */
 const KIND_NAMES: Record<MixKind, string> = { limit: "Limit games", stud: "Stud games", pl: "Pot-limit", nl: "No-limit", draw: "Big-bet draw" };
 
@@ -70,6 +91,7 @@ export function Structure({
   projected,
   winners,
   dayEnds = [],
+  registrationEnd,
   note,
   limit = false,
   stud = false,
@@ -97,6 +119,8 @@ export function Structure({
   winners: (string | null)[];
   /** Where each day ends (`dayEndsPlan`): marked under that level, and listed above the levels. */
   dayEnds?: readonly { day: number; afterLevel?: number; players?: number; done: boolean }[];
+  /** When late registration closes: marked under that level like the end of a day, and listed above the levels. */
+  registrationEnd?: RegistrationEnd;
   /** A line under the heading (a heads-up match: its day, round and section). */
   note?: string;
   /** Limit Hold'em: the bet sizes (small bet / big bet) in place of the ante. */
@@ -156,8 +180,14 @@ export function Structure({
           <section>
             <h3>Blind levels</h3>
             {rotation && <RotationOrder rotation={rotation} />}
-            {dayEnds.length > 0 && (
+            {(dayEnds.length > 0 || registrationEnd) && (
               <ul className="dash-facts struct-days">
+                {registrationEnd && (
+                  <li className={registrationEnd.done ? "lb-muted" : ""}>
+                    Registration {registrationEnd.done ? "closed" : "closes"}{" "}
+                    {registrationEnd.intoMin !== undefined ? `${registrationEnd.intoMin} minutes into level ${registrationEnd.afterLevel}` : `at the end of level ${registrationEnd.afterLevel}`}
+                  </li>
+                )}
                 {dayEnds.map((d) => (
                   <li key={d.day} className={d.done ? "lb-muted" : ""}>
                     Day {d.day} {d.done ? "ended" : "ends"}
@@ -166,11 +196,11 @@ export function Structure({
                     {d.afterLevel === undefined && d.players === undefined ? " (no plan)" : ""}
                   </li>
                 ))}
-                <li>Day {dayEnds.length + 1} plays to a winner</li>
+                {dayEnds.length > 0 && <li>Day {dayEnds.length + 1} plays to a winner</li>}
               </ul>
             )}
             {levels.some((l) => l.mixed) ? (
-              <MixedLevels levels={levels} current={current} levelMinutes={levelMinutes} handsPerLevel={handsPerLevel} timeLeft={timeLeft} dayEnds={dayEnds} blinds={blinds} game={rotation?.games[rotation.current] ?? ""} kind={rotation?.kind ?? "limit"} potLimit={rotation?.potLimit ?? false} />
+              <MixedLevels levels={levels} current={current} levelMinutes={levelMinutes} handsPerLevel={handsPerLevel} timeLeft={timeLeft} dayEnds={dayEnds} registrationEnd={registrationEnd} blinds={blinds} game={rotation?.games[rotation.current] ?? ""} kind={rotation?.kind ?? "limit"} potLimit={rotation?.potLimit ?? false} />
             ) : (
             <table className="lb-table">
               <thead>
@@ -196,6 +226,7 @@ export function Structure({
                         {i === current && timeLeft ? `${timeLeft} left` : last ? "Until the end" : levelMinutes ? `${(levels[i]!.ms ?? levelMinutes * 60_000) / 60_000} min` : handsPerLevel}
                       </td>
                     </tr>,
+                    ...regEndRow(registrationEnd, i + 1, 5),
                     ...ends.map((d) => (
                       <tr key={`day${d.day}`} className="struct-day-end">
                         <td colSpan={5}>
@@ -229,6 +260,7 @@ function MixedLevels({
   handsPerLevel,
   timeLeft,
   dayEnds,
+  registrationEnd,
   blinds,
   game,
   kind,
@@ -240,6 +272,7 @@ function MixedLevels({
   handsPerLevel: number;
   timeLeft: string | null;
   dayEnds: readonly { day: number; afterLevel?: number; players?: number }[];
+  registrationEnd?: RegistrationEnd;
   blinds: (amount: number, bigBlind: number) => string;
   game: string;
   kind: MixKind;
@@ -287,6 +320,7 @@ function MixedLevels({
                   {i === current && timeLeft ? `${timeLeft} left` : last ? "Until the end" : levelMinutes ? `${(level.ms ?? levelMinutes * 60_000) / 60_000} min` : handsPerLevel}
                 </td>
               </tr>,
+              ...regEndRow(registrationEnd, i + 1, heads.length + 2),
               ...dayEnds
                 .filter((d) => d.afterLevel === i + 1)
                 .map((d) => (
