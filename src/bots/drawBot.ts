@@ -188,6 +188,8 @@ export function drawEquity(view: BotView, game: DrawGame, trials: number, rng: R
     const deck = unseen.slice();
     let topIdx = 0;
     const next = () => {
+      // Out of cards (seven players drawing twice can use more than a deck): the dealer reshuffles the discards; a random unseen card stands in.
+      if (topIdx >= deck.length) return deck[Math.floor(rng() * deck.length)]!;
       const j = topIdx + Math.floor(rng() * (deck.length - topIdx));
       [deck[topIdx], deck[j]] = [deck[j]!, deck[topIdx]!];
       return deck[topIdx++]!;

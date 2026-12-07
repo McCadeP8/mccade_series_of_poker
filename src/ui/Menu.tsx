@@ -34,8 +34,9 @@ const FAMILY: Record<string, string> = {
   PLO: "Omaha", "PLO BOMB POT": "Omaha", PLO8: "Omaha", O8: "Omaha", "BIG O": "Omaha", PLO5: "Omaha",
   STUD: "Stud", STUD8: "Stud", RAZZ: "Stud",
   BADUGI: "Draw", "27NL": "Draw", "27TD": "Draw", A5TD: "Draw", "TRIPLE DRAW MIX": "Draw",
+  HORSE: "Mixed", TORSE: "Mixed", "O8/STUD8": "Mixed", "MIXED OMAHA": "Mixed", "NLH/PLO": "Mixed", "PLO/NLH": "Mixed", "8-GAME": "Mixed", "9-GAME": "Mixed", PPC: "Mixed", "BIG BET MIX": "Mixed",
 };
-const FAMILIES = ["All", "Hold'em", "Omaha", "Stud", "Draw"] as const;
+const FAMILIES = ["All", "Hold'em", "Omaha", "Stud", "Draw", "Mixed"] as const;
 const PRICES = [
   { label: "Any buy-in", ok: () => true },
   { label: "Under $1,500", ok: (b: number) => b < 1500 },

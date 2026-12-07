@@ -16,6 +16,7 @@ import { toughnessForBuyIn } from "../players/field";
 import type { BlindLevel } from "../game/session";
 import { levelStartMs } from "../game/session";
 import { bracketPayouts, parseDays, type BracketRound, type DayPlan, type TournamentOptions } from "../game/tournament";
+import { MIX_KINDS, type MixKind, type RotationGame } from "../game/mixed";
 
 export interface EventDef {
   readonly number: number;
@@ -135,13 +136,53 @@ export interface Library {
 }
 
 /** Games the engine can play today. */
-export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU", "NLH TAG TEAM", "LHE", "PLO", "PLO BOMB POT", "PLO8", "O8", "BIG O", "PLO5", "STUD", "STUD8", "RAZZ", "BADUGI", "27NL", "27TD", "A5TD", "TRIPLE DRAW MIX", "PLH", "LO", "PL27TD", "STUDHL", "RAZZ27", "5CD", "BADEUCY", "BADACEY"]);
+export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU", "NLH TAG TEAM", "LHE", "PLO", "PLO BOMB POT", "PLO8", "O8", "BIG O", "PLO5", "STUD", "STUD8", "RAZZ", "BADUGI", "27NL", "27TD", "A5TD", "TRIPLE DRAW MIX", "PLH", "LO", "PL27TD", "STUDHL", "RAZZ27", "5CD", "BADEUCY", "BADACEY", "HORSE", "TORSE", "O8/STUD8", "MIXED OMAHA", "NLH/PLO", "PLO/NLH", "8-GAME", "9-GAME", "PPC", "BIG BET MIX"]);
 
 /** Tag Team events: two players to an entry, one stack, one seat (`src/game/tagTeam.ts`). */
 export const isTagTeam = (e: Pick<EventDef, "game">) => e.game === "NLH TAG TEAM";
 
+/**
+ * The mixed events: their games in the order the 2026 WSOP structure sheets
+ * list them (the order they're dealt in), and how many hands each is dealt for
+ * where the sheet says ("games change every 7 hands"; else a round, one hand a seat).
+ */
+export const MIXED_EVENTS: Record<string, { readonly name: string; readonly games: readonly string[]; readonly hands?: number }> = {
+  // Mixed Triple Draw (#77): Limit 2-7, A-5 and Badugi.
+  "TRIPLE DRAW MIX": { name: "Mixed Triple Draw", games: ["27TD", "A5TD", "BADUGI"] },
+  // H.O.R.S.E. (#37, #54, #97): Limit Hold'em, Omaha Hi-Lo, Razz, Stud, Stud Hi-Lo.
+  HORSE: { name: "H.O.R.S.E.", games: ["LHE", "O8", "RAZZ", "STUD", "STUD8"] },
+  // T.O.R.S.E. (#92): 2-7 Triple Draw in Hold'em's place.
+  TORSE: { name: "T.O.R.S.E.", games: ["27TD", "O8", "RAZZ", "STUD", "STUD8"] },
+  // Mixed O.E. (#45): Omaha Hi-Lo and Stud Hi-Lo.
+  "O8/STUD8": { name: "Mixed O.E.", games: ["O8", "STUD8"] },
+  // Mixed Omaha (#14): PLO Hi-Lo, Limit Omaha Hi-Lo, Big O; 8 hands each.
+  "MIXED OMAHA": { name: "Mixed Omaha", games: ["PLO8", "O8", "BIG O"], hands: 8 },
+  // Deepstack NLH / PLO (#28): 8 hands each.
+  "NLH/PLO": { name: "NLH / PLO", games: ["NLH", "PLO"], hands: 8 },
+  // High Roller PLO / NLH (#64).
+  "PLO/NLH": { name: "PLO / NLH", games: ["PLO", "NLH"] },
+  // Eight Game (#74, #80): 6 hands each.
+  "8-GAME": { name: "Eight Game", games: ["NLH", "STUD", "O8", "RAZZ", "PLO", "LHE", "STUD8", "27TD"], hands: 6 },
+  // Nine Game (#52) and the Poker Players Championship (#60): No-Limit 2-7 added; 7 hands each.
+  "9-GAME": { name: "Nine Game", games: ["NLH", "STUD", "O8", "RAZZ", "PLO", "LHE", "27NL", "STUD8", "27TD"], hands: 7 },
+  PPC: { name: "Poker Players Championship", games: ["NLH", "STUD", "O8", "RAZZ", "PLO", "LHE", "27NL", "STUD8", "27TD"], hands: 7 },
+  // Mixed Big Bet (#71): seven no-limit and pot-limit games; 6 hands each.
+  "BIG BET MIX": { name: "Mixed Big Bet", games: ["BIG O", "NLH", "27NL", "PLO8", "5CD", "PLO", "PL27TD"], hands: 6 },
+};
+
+/** A mixed event's rules: its first game, and the rotation with each game's betting. */
+function mixedRules(m: (typeof MIXED_EVENTS)[string]): Pick<TournamentOptions, "game" | "limit" | "potLimit" | "rotation" | "rotationHands"> {
+  const rotation: RotationGame[] = m.games.map((code) => {
+    const r = SINGLE_GAME_RULES[code] ?? {};
+    return { code, game: r.game ?? "holdem", ...(r.limit ? { limit: true } : {}), ...(r.potLimit ? { potLimit: true } : {}) };
+  });
+  const first = rotation[0]!;
+  return { game: first.game, ...(first.limit ? { limit: true } : {}), ...(first.potLimit ? { potLimit: true } : {}), rotation, ...(m.hands ? { rotationHands: m.hands } : {}) };
+}
+
 /** How each playable game in the sheet's `game` column is dealt and bet. */
-const GAME_RULES: Record<string, Pick<TournamentOptions, "limit" | "potLimit" | "game" | "bombPot" | "rotation">> = {
+const SINGLE_GAME_RULES: Record<string, Pick<TournamentOptions, "limit" | "potLimit" | "game" | "bombPot">> = {
+  NLH: {},
   LHE: { limit: true },
   PLO: { game: "omaha", potLimit: true },
   "PLO BOMB POT": { game: "omaha", potLimit: true, bombPot: true },
@@ -163,11 +204,15 @@ const GAME_RULES: Record<string, Pick<TournamentOptions, "limit" | "potLimit" | 
   PL27TD: { game: "triple27", potLimit: true },
   STUDHL: { game: "studHL", limit: true },
   RAZZ27: { game: "razz27", limit: true },
-  "5CD": { game: "draw5" },
+  "5CD": { game: "draw5", potLimit: true },
   BADEUCY: { game: "badeucy", limit: true },
   BADACEY: { game: "badacey", limit: true },
-  // Mixed Triple Draw: 2-7, A-5 and Badugi in turn, a round of each at every table.
-  "TRIPLE DRAW MIX": { game: "triple27", limit: true, rotation: ["triple27", "tripleA5", "badugi"] },
+};
+
+/** Every game code's rules: the single games, then the mixed events'. */
+const GAME_RULES: Record<string, Pick<TournamentOptions, "limit" | "potLimit" | "game" | "bombPot" | "rotation" | "rotationHands">> = {
+  ...SINGLE_GAME_RULES,
+  ...Object.fromEntries(Object.entries(MIXED_EVENTS).map(([code, m]) => [code, mixedRules(m)])),
 };
 
 /** How a game code from the sheet is dealt and bet (No-Limit Hold'em for any code without rules). */
@@ -260,6 +305,8 @@ export function readLibrary(eventsCsv: string, structuresCsv: string, headsUpCsv
     eventsCsv = eventsCsv.replace(/�/g, "’");
   }
   const levelsByEvent = new Map<number, { level: number; level_: BlindLevel }[]>();
+  // Mixed sheets: a row per kind of game for each level (the first is the level's own amounts).
+  const mixedRows = new Map<string, Partial<Record<MixKind, { smallBlind: number; bigBlind: number; ante: number }>>>();
   for (const r of parseCsv(structuresCsv)) {
     const event = num(r.event);
     const level = num(r.level);
@@ -271,9 +318,26 @@ export function readLibrary(eventsCsv: string, structuresCsv: string, headsUpCsv
       problems.push(`Structure row for event ${r.event || "?"} level ${r.level || "?"}: a number is missing or unreadable`);
       continue;
     }
+    const kind = (r.kind ?? "").trim() as MixKind | "";
+    if (kind && !MIX_KINDS.includes(kind)) {
+      problems.push(`Structure row for event ${r.event} level ${r.level}: \`kind\` should be one of ${MIX_KINDS.join(", ")} ("${kind}")`);
+      continue;
+    }
+    if (kind) {
+      const key = `${event}:${level}`;
+      const seen = mixedRows.get(key);
+      mixedRows.set(key, { ...seen, [kind]: { smallBlind: sb, bigBlind: bb, ante } });
+      if (seen) continue; // the level is already listed (its first kind)
+    }
     const list = levelsByEvent.get(event) ?? [];
     list.push({ level, level_: { smallBlind: sb, bigBlind: bb, ante, ms: minutes * 60_000 } });
     levelsByEvent.set(event, list);
+  }
+  for (const [event, list] of levelsByEvent) {
+    for (const l of list) {
+      const mixed = mixedRows.get(`${event}:${l.level}`);
+      if (mixed) l.level_ = { ...l.level_, mixed };
+    }
   }
 
   const events: EventDef[] = [];
@@ -544,7 +608,11 @@ export function extendLevels(levels: readonly BlindLevel[], upTo = MIN_LEVELS): 
   while (out.length < upTo) {
     bb = next(bb);
     const f = bb / last.bigBlind;
-    out.push({ smallBlind: twoFigures(last.smallBlind * f), bigBlind: bb, ante: twoFigures(last.ante * f), ...(last.ms !== undefined ? { ms: last.ms } : {}), estimated: true });
+    // A mixed level: every kind of game's amounts climb with it, in their own proportions.
+    const mixed = last.mixed
+      ? Object.fromEntries(Object.entries(last.mixed).map(([k, b]) => [k, { smallBlind: twoFigures(b!.smallBlind * f), bigBlind: twoFigures(b!.bigBlind * f), ante: twoFigures(b!.ante * f) }]))
+      : undefined;
+    out.push({ smallBlind: twoFigures(last.smallBlind * f), bigBlind: bb, ante: twoFigures(last.ante * f), ...(last.ms !== undefined ? { ms: last.ms } : {}), ...(mixed ? { mixed } : {}), estimated: true });
   }
   return out;
 }

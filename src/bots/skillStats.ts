@@ -201,6 +201,8 @@ export interface SimOptions {
   readonly seed: number;
   /** Stack in big blinds, reset every hand. */
   readonly stackBb?: number;
+  /** Pot-limit betting (Omaha is pot-limit unless `limit`; this makes Hold'em and the draw games pot-limit too). */
+  readonly potLimit?: boolean;
   readonly equityTrials?: number;
   /** Tournament standing passed to every bot (for example, sitting on the bubble). */
   readonly tournament?: TournamentInfo;
@@ -337,6 +339,7 @@ export function simulateTable(bots: readonly Skills[], options: SimOptions): Bot
       stacks: bots.map(() => stack), button: h % n, smallBlind: bb / 2, bigBlind: bb, ante: bb, anteType: "bigBlind", seed: (options.seed * 7919 + h) >>> 0,
       // Omaha is pot-limit unless `limit`; draw games are no-limit unless `limit`.
       ...(omaha ? { game: options.game, potLimit: !options.limit && !isDrawGame(options.game) } : {}),
+      ...(options.potLimit && !options.limit ? { potLimit: true } : {}),
       ...(options.limit ? { limit: true, ante: 0 } : {}),
     });
     const flags: SeatFlags[] = bots.map(() => ({ actedPreflop: false, vpip: false, raisedPreflop: false, facedThreeBet: false, lastPreflopRaiser: false, cBetChance: false, facedCBet: false }));

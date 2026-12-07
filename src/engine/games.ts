@@ -217,7 +217,8 @@ export function paceOf(game: GameKind = "holdem", limit = false): GamePace {
   // out and pitched (three in the triple draws), and players stop to decide what
   // to keep. Single draw plays two betting rounds and often ends before the draw.
   if (isDrawGame(game)) {
-    const triple = game !== "draw27" && game !== "draw5";
+    // Five-Card Double Draw: two draws, nearer the triple draws than single draw.
+    const triple = game !== "draw27";
     return {
       handOverheadMs: triple ? 50_000 : 45_000,
       overheadPerPlayerMs: triple ? 1_200 : 700,

@@ -11,8 +11,8 @@
  * - badugi: Limit Badugi, triple draw with four cards: the best hand is the
  *   most cards of different suits and different ranks (a badugi is all four),
  *   then the lowest, aces low. The nuts: 4-3-2-A of four suits.
- * - draw5: No-Limit Five Card Draw, one draw, the best high hand wins (as
- *   Hold'em ranks five cards).
+ * - draw5: Pot-Limit Five-Card Double Draw High, two draws, the best high
+ *   hand wins (as Hold'em ranks five cards).
  * - badeucy: Limit Badeucy, triple draw with five cards, the pot split: half
  *   to the best 2-7 low of the five, half to the best Badugi of four of them,
  *   with aces high in both (a deuce is the best card).
@@ -28,7 +28,15 @@ export type DrawGame = "draw27" | "triple27" | "tripleA5" | "badugi" | "draw5" |
 export const DRAW_GAMES: readonly DrawGame[] = ["draw27", "triple27", "tripleA5", "badugi", "draw5", "badeucy", "badacey"];
 export const isDraw = (game: string | undefined): game is DrawGame => DRAW_GAMES.includes(game as DrawGame);
 /** How many times players draw: once in Single Draw and Five Card Draw, three times in the triple draws, Badugi, Badeucy and Badacey. */
-export const drawRounds = (game: DrawGame) => (game === "draw27" || game === "draw5" ? 1 : 3);
+export const drawRounds = (game: DrawGame): 1 | 2 | 3 => (game === "draw27" ? 1 : game === "draw5" ? 2 : 3);
+
+/** What a draw game's betting rounds are called, by how many draws the hand has. */
+export function drawStreetName(draws: number, street: string): string {
+  if (street === "preflop") return "Before the draw";
+  if (draws === 1) return "After the draw";
+  if (draws === 2) return street === "turn" ? "First draw" : "Second draw";
+  return ({ flop: "First draw", turn: "Second draw", river: "Third draw" } as Record<string, string>)[street] ?? street;
+}
 /** Cards in a hand: four in Badugi, five in the others. */
 export const drawCardCount = (game: DrawGame) => (game === "badugi" ? 4 : 5);
 /** The draw games whose pot is split between a low and a Badugi. */
@@ -150,7 +158,7 @@ export const DRAW_NAMES: Record<DrawGame, string> = {
   triple27: "2-7 Triple Draw",
   tripleA5: "A-5 Triple Draw",
   badugi: "Badugi",
-  draw5: "Five Card Draw",
+  draw5: "Five-Card Double Draw",
   badeucy: "Badeucy",
   badacey: "Badacey",
 };

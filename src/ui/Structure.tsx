@@ -3,6 +3,49 @@
  * level, with the levels already played dimmed and the current one highlighted.
  */
 import type { BlindLevel } from "../game/session";
+import { blindsFor, type MixKind } from "../game/mixed";
+
+/** A mixed event's rotation as the Structure screen shows it. */
+export interface RotationView {
+  /** Each game's full name, in the order dealt. */
+  readonly games: readonly string[];
+  /** The game being dealt at your table (an index into `games`). */
+  readonly current: number;
+  /** Which hand of the game this is, and how many each game gets. */
+  readonly hand: number;
+  readonly per: number;
+  /** Which of each level's amounts the game being dealt uses. */
+  readonly kind: MixKind;
+  readonly potLimit: boolean;
+}
+
+/** The games in order, the one being dealt highlighted, and how long until the change. */
+function RotationOrder({ rotation }: { rotation: RotationView }) {
+  const { games, current, hand, per } = rotation;
+  const left = per - hand;
+  const next = games[(current + 1) % games.length]!;
+  return (
+    <div className="struct-rotation">
+      <div className="struct-rotation-head">
+        <span>Order of games · {per} hands each</span>
+        <span className="struct-rotation-left">{left === 0 ? `${next} next hand` : `Hand ${hand} of ${per} · ${left} ${left === 1 ? "hand" : "hands"} until ${next}`}</span>
+      </div>
+      <ol className="struct-rotation-list">
+        {games.map((g, i) => (
+          <li key={i} className={i === current ? "on" : i === (current + 1) % games.length ? "next" : ""} aria-current={i === current ? "step" : undefined}>
+            <span className="struct-rotation-n">{i + 1}</span>
+            <span className="struct-rotation-name">{g}</span>
+            {i === current && <span className="struct-rotation-tag">Now · {hand}/{per}</span>}
+            {i !== current && i === (current + 1) % games.length && <span className="struct-rotation-tag">{left === 0 ? "Next hand" : `In ${left + 1}`}</span>}
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+/** Column headings for a mixed sheet's kinds of game. */
+const KIND_NAMES: Record<MixKind, string> = { limit: "Limit games", stud: "Stud games", pl: "Pot-limit", nl: "No-limit", draw: "Big-bet draw" };
 
 /** Runs of places paying the same prize (below the final table), as [first, last] indexes. */
 function tiers(payouts: readonly number[]): [number, number][] {
@@ -30,6 +73,7 @@ export function Structure({
   note,
   limit = false,
   stud = false,
+  rotation,
   blinds,
   units,
   ordinal,
@@ -59,6 +103,8 @@ export function Structure({
   limit?: boolean;
   /** Stud: levels are an ante, a bring-in (the small blind's place) and limits. */
   stud?: boolean;
+  /** Mixed games: the games in the order they're dealt, the one at your table now and how far into it. */
+  rotation?: RotationView;
   /** Formats a blind or ante amount. */
   blinds: (amount: number, bigBlind: number) => string;
   units: (n: number) => string;
@@ -109,6 +155,7 @@ export function Structure({
           </section>
           <section>
             <h3>Blind levels</h3>
+            {rotation && <RotationOrder rotation={rotation} />}
             {dayEnds.length > 0 && (
               <ul className="dash-facts struct-days">
                 {dayEnds.map((d) => (
@@ -122,6 +169,9 @@ export function Structure({
                 <li>Day {dayEnds.length + 1} plays to a winner</li>
               </ul>
             )}
+            {levels.some((l) => l.mixed) ? (
+              <MixedLevels levels={levels} current={current} levelMinutes={levelMinutes} handsPerLevel={handsPerLevel} timeLeft={timeLeft} dayEnds={dayEnds} blinds={blinds} game={rotation?.games[rotation.current] ?? ""} kind={rotation?.kind ?? "limit"} potLimit={rotation?.potLimit ?? false} />
+            ) : (
             <table className="lb-table">
               <thead>
                 {stud ? <tr><th>Level</th><th className="lb-num">Ante</th><th className="lb-num">Bring-in</th><th className="lb-num">Limits</th><th className="lb-num">{levelMinutes ? "Length" : "Hands"}</th></tr> :
@@ -158,9 +208,99 @@ export function Structure({
                 })}
               </tbody>
             </table>
+            )}
           </section>
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * A mixed sheet, for the game being dealt: each level's amounts for its kind
+ * of game (limit games blinds and limits; stud an ante, a bring-in and limits;
+ * pot-limit and no-limit blinds and their antes). The other games' amounts
+ * show when the rotation reaches them.
+ */
+function MixedLevels({
+  levels,
+  current,
+  levelMinutes,
+  handsPerLevel,
+  timeLeft,
+  dayEnds,
+  blinds,
+  game,
+  kind,
+  potLimit,
+}: {
+  levels: readonly BlindLevel[];
+  current: number;
+  levelMinutes: number | null;
+  handsPerLevel: number;
+  timeLeft: string | null;
+  dayEnds: readonly { day: number; afterLevel?: number; players?: number }[];
+  blinds: (amount: number, bigBlind: number) => string;
+  game: string;
+  kind: MixKind;
+  potLimit: boolean;
+}) {
+  const stud = kind === "stud";
+  const heads = stud ? ["Ante", "Bring-in", "Limits"] : kind === "limit" ? ["Small blind", "Big blind", "Limits"] : ["Small blind", "Big blind", "Ante"];
+  const cells = (l: BlindLevel): string[] => {
+    const b = blindsFor(l, kind, potLimit);
+    const f = (n: number) => blinds(n, b.bigBlind);
+    if (stud) return [f(b.ante), f(b.smallBlind), `${f(b.bigBlind)}/${f(b.bigBlind * 2)}`];
+    if (kind === "limit") return [f(b.smallBlind), f(b.bigBlind), `${f(b.bigBlind)}/${f(b.bigBlind * 2)}`];
+    return [f(b.smallBlind), f(b.bigBlind), f(b.ante)];
+  };
+  return (
+    <>
+      <p className="struct-rotation lb-muted">
+        {KIND_NAMES[kind]}: the levels for {game || "this game"}. The others show when the rotation reaches them.
+      </p>
+      <table className="lb-table">
+        <thead>
+          <tr>
+            <th>Level</th>
+            {heads.map((h) => (
+              <th key={h} className="lb-num">{h}</th>
+            ))}
+            <th className="lb-num">{levelMinutes ? "Length" : "Hands"}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {levels.map((level, i) => {
+            const state = i < current ? "lvl-done" : i === current ? "lvl-now" : "";
+            const last = i === levels.length - 1;
+            return [
+              <tr key={i} className={state}>
+                <td className="lb-rank">
+                  {i + 1}
+                  {i === current && <span className="lvl-tag">Now</span>}
+                  {level.estimated && <span className="lvl-est" title="Past the end of the printed structure sheet: continued along the usual ladder">est.</span>}
+                </td>
+                {cells(level).map((c, j) => (
+                  <td key={j} className="lb-num">{c}</td>
+                ))}
+                <td className="lb-num lb-muted">
+                  {i === current && timeLeft ? `${timeLeft} left` : last ? "Until the end" : levelMinutes ? `${(level.ms ?? levelMinutes * 60_000) / 60_000} min` : handsPerLevel}
+                </td>
+              </tr>,
+              ...dayEnds
+                .filter((d) => d.afterLevel === i + 1)
+                .map((d) => (
+                  <tr key={`day${d.day}`} className="struct-day-end">
+                    <td colSpan={heads.length + 2}>
+                      End of Day {d.day}
+                      {d.players !== undefined ? ` (or at ${d.players} left)` : ""}
+                    </td>
+                  </tr>
+                )),
+            ];
+          })}
+        </tbody>
+      </table>
+    </>
   );
 }

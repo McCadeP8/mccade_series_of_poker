@@ -27,6 +27,7 @@ import { offscreenDecider, type FieldInit } from "../game/offscreen";
 import { TIME_BANK_MS } from "../game/clock";
 import { activeTables, advanceTables, bracketStages, dayEndFor, flightClock, isTournamentOver, laneLevels, laneName, laneOf, newTournament, organise, partnerOf, placeIn, playersLeft, splitDay2, splitFlights, totalEntries, tournamentClock, type Tournament } from "../game/tournament";
 import { levelNumberAt } from "../game/session";
+import { fieldGames } from "../game/mixed";
 import { eventTimes, overlap, type EventTimes } from "./timetable";
 
 /** You are person 0 in every event; the field are persons 1 and up. */
@@ -94,8 +95,8 @@ export function planFields(events: readonly EventDef[], pool: readonly Player[],
     // Tag Team: two players to an entry. The field holds persons 1 and up: the other entries' players, then every
     // partner, the first of them waiting for you (you choose your own when you register: `withPartner`).
     const field = options.tagTeam
-      ? drawTeams(free, count + 1, seed, toughness, e.buyIn, options.game ?? "holdem").slice(1)
-      : drawField(free, count, seed, toughness, e.buyIn, options.game ?? "holdem");
+      ? drawTeams(free, count + 1, seed, toughness, e.buyIn, fieldGames(options)).slice(1)
+      : drawField(free, count, seed, toughness, e.buyIn, fieldGames(options));
     const ids = field.map((p) => p.id);
     out.set(e.number, ids);
     placed.push({ times, ids: new Set(ids) });
@@ -296,6 +297,33 @@ export function liveSummary(t: Tournament, seriesMs: number, times: EventTimes):
   };
 }
 
+/** Your finishes, by entry: place, prize and any bounties won. */
+export function heroFinishes(t: Tournament): FinalSummary["yours"] {
+  return t.players
+    .filter((p) => p.person === HERO)
+    .map((p) => {
+      const place = placeIn(t, p.id) ?? t.players.length;
+      const bounties = t.bounties?.won[p.id] ?? 0;
+      // Tag Team: the prize is split evenly with your partner.
+      const share = t.options.tagTeam ? 0.5 : 1;
+      return { entry: p.entry, place, prize: (t.payouts[place - 1] ?? 0) * share, ...(bounties > 0 ? { bounties } : {}) };
+    });
+}
+
+/**
+ * You're out of this event for good, and your finish is settled: registration has
+ * closed (no re-entering, and the field's size, so your place, is final), you
+ * entered, and none of your entries is still alive or booked to arrive. From
+ * here your result can go into your career without waiting for the event to end.
+ */
+export function heroOutForGood(t: Tournament): boolean {
+  if (t.registrationOpen) return false;
+  const mine = t.players.filter((p) => p.person === HERO);
+  if (mine.length === 0) return false;
+  if (t.arrivals.some((a) => a.person === HERO)) return false;
+  return mine.every((p) => p.stack === 0 && placeIn(t, p.id) !== null);
+}
+
 export function finalSummary(t: Tournament): FinalSummary {
   const winner = t.players.find((p) => p.stack > 0)!;
   const log = t.winningHand;
@@ -311,15 +339,7 @@ export function finalSummary(t: Tournament): FinalSummary {
       beat: log.players.filter((p) => p.tableSeat !== winner.id && p.finalStack === 0 && p.startingStack > 0).map((p) => `${p.name}${p.holeCards ? ` (${p.holeCards})` : ""}`),
     };
   }
-  const yours = t.players
-    .filter((p) => p.person === HERO)
-    .map((p) => {
-      const place = placeIn(t, p.id) ?? t.players.length;
-      const bounties = t.bounties?.won[p.id] ?? 0;
-      // Tag Team: the prize is split evenly with your partner.
-      const share = t.options.tagTeam ? 0.5 : 1;
-      return { entry: p.entry, place, prize: (t.payouts[place - 1] ?? 0) * share, ...(bounties > 0 ? { bounties } : {}) };
-    });
+  const yours = heroFinishes(t);
   return {
     kind: "final",
     entries: t.players.length,

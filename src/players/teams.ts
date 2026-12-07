@@ -27,7 +27,7 @@ export function drawTeams(
   seed: number,
   toughness: number,
   buyInDollars: number | undefined,
-  game: GameKind,
+  game: GameKind | readonly GameKind[],
   you?: { readonly country: string; readonly partner: Player },
 ): Player[] {
   const others = you ? pool.filter((p) => p.id !== you.partner.id) : pool;

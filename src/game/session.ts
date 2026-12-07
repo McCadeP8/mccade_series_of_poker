@@ -9,6 +9,7 @@
  * Levels rise after a set number of hands. The tournament clock (build plan
  * step 13) will replace that with time.
  */
+import type { MixKind } from "./mixed";
 import type { GameKind } from "../engine/games";
 import type { TournamentInfo } from "../bots/botInput";
 import type { Action } from "../engine/betting";
@@ -44,6 +45,12 @@ export interface BlindLevel {
   readonly ms?: number;
   /** Past the end of the structure sheet: continued along the usual ladder (`extendLevels`), not printed by the WSOP. */
   readonly estimated?: boolean;
+  /**
+   * Mixed games: this level's amounts for each kind of game (limit, stud,
+   * pot-limit, no-limit, big-bet draw), as the WSOP's mixed sheets print them.
+   * The level's own amounts are the first kind's. See `mixed.ts`.
+   */
+  readonly mixed?: Readonly<Partial<Record<MixKind, { readonly smallBlind: number; readonly bigBlind: number; readonly ante: number }>>>;
 }
 
 /** `startMs`: when level 1 starts on the clock (default 0; a heads-up match's blinds restart at its own start). */

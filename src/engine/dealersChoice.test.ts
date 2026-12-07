@@ -1,6 +1,6 @@
 /**
  * The rest of the WSOP Dealer's Choice list: Stud Hi-Lo Regular (no
- * qualifier), 2-7 Razz, No-Limit Five Card Draw, Badeucy and Badacey, plus
+ * qualifier), 2-7 Razz, Pot-Limit Five-Card Double Draw High, Badeucy and Badacey, plus
  * Pot-Limit Hold'em, Pot-Limit 2-7 Triple Draw and Limit Omaha, which are old
  * games with new betting.
  */
@@ -83,13 +83,14 @@ describe("Stud Hi-Lo Regular", () => {
   });
 });
 
-describe("No-Limit Five Card Draw", () => {
+describe("Pot-Limit Five-Card Double Draw High", () => {
   it("is a high hand: the best poker hand wins", () => {
     expect(rankDraw("draw5", cards("As Ad Kc Kh 2s")).score).toBeLessThan(rankDraw("draw5", cards("As Ad Kc Qh 2s")).score);
   });
-  it("has one draw between two betting rounds, and pays the best high hand", () => {
-    const hand = callDown(deal("draw5", 4), 3);
-    expect(hand.betting.log.filter((r) => r.type === "draw").length).toBe(5);
+  it("has two draws between three pot-limit betting rounds, and pays the best high hand", () => {
+    const hand = callDown(deal("draw5", 4, { potLimit: true }), 3);
+    expect(hand.betting.log.filter((r) => r.type === "draw").length).toBe(10);
+    expect(new Set(hand.betting.log.filter((r) => r.type !== "draw").map((r) => r.street))).toEqual(new Set(["preflop", "turn", "river"]));
     const result = finishHand(hand);
     const best = Math.max(...hand.holeCards.map((h) => rankHand(h).score));
     const winner = result.finalStacks.indexOf(Math.max(...result.finalStacks));
@@ -138,7 +139,7 @@ describe("every new game end to end", () => {
     ["PL27TD", "triple27", { potLimit: true }],
     ["STUDHL", "studHL", {}],
     ["RAZZ27", "razz27", {}],
-    ["5CD", "draw5", {}],
+    ["5CD", "draw5", { potLimit: true }],
     ["BADEUCY", "badeucy", { limit: true }],
     ["BADACEY", "badacey", { limit: true }],
   ];

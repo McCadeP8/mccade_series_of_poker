@@ -51,7 +51,7 @@ const GAMES: readonly { code: string; name: string; family: QuickGameDef["family
   { code: "BADUGI", name: "Badugi", family: "Draw", max: 6 },
   { code: "BADEUCY", name: "Badeucy", family: "Draw", max: 6, levelFrom: "BADUGI" },
   { code: "BADACEY", name: "Badacey", family: "Draw", max: 6, levelFrom: "BADUGI" },
-  { code: "5CD", name: "No-Limit Five Card Draw", family: "Draw", max: 6, levelFrom: "27NL" },
+  { code: "5CD", name: "Pot-Limit Five-Card Double Draw High", family: "Draw", max: 6, levelFrom: "27NL" },
 ];
 
 /**

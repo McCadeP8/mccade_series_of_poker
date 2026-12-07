@@ -481,6 +481,9 @@ describe("tournament days", () => {
       if ((end as { redrawn: boolean }).redrawn) expect(table.buttonChair).toBe(-1);
       expect(table.clockMs).toBe(end.clockMs);
     }
+    // The last hands ran past the level's end, but the clock stopped there: Day 2's first level starts full.
+    expect(end.clockMs).toBe(3 * EIGHTEEN_PLAYER.levelMs);
+    expect(t.dayStartMs).toBe(3 * EIGHTEEN_PLAYER.levelMs);
     expect(totalChips(t)).toBe(90 * EIGHTEEN_PLAYER.startingStack);
     expect(dayEndMs(t)).toBe(6 * EIGHTEEN_PLAYER.levelMs);
   });

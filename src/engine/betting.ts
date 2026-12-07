@@ -91,7 +91,7 @@ export interface HandSetup {
    * Triple draw bets preflop, flop, turn and river (small, small, big, big);
    * Single Draw bets preflop and river.
    */
-  readonly draws?: 1 | 3;
+  readonly draws?: 1 | 2 | 3;
 }
 
 /** A bet and three raises a street (the big blind counts as the bet before the flop). */
@@ -184,7 +184,7 @@ export interface BettingState {
   /** Limit: this street's bet size once set by an open-pair bet on fourth street. */
   readonly streetBet?: number;
   /** Draw games: draws in the hand (see `HandSetup.draws`). */
-  readonly draws?: 1 | 3;
+  readonly draws?: 1 | 2 | 3;
   /** Draw games, during a draw: the seats still to draw, in order (the first is `toAct`). */
   readonly drawing?: readonly number[];
   /** Draw games: draws finished so far. */
@@ -228,7 +228,10 @@ type Draft = Mutable<Omit<BettingState, "players" | "log">> & {
 
 const STREETS: readonly Street[] = ["preflop", "flop", "turn", "river"];
 const SINGLE_DRAW_STREETS: readonly Street[] = ["preflop", "river"];
-export const streetsOf = (state: Pick<BettingState, "stud" | "draws">) => (state.stud ? STUD_STREETS : state.draws === 1 ? SINGLE_DRAW_STREETS : STREETS);
+/** Double draw: a round before the draws and one after each (the last is still the river). */
+const DOUBLE_DRAW_STREETS: readonly Street[] = ["preflop", "turn", "river"];
+export const streetsOf = (state: Pick<BettingState, "stud" | "draws">) =>
+  state.stud ? STUD_STREETS : state.draws === 1 ? SINGLE_DRAW_STREETS : state.draws === 2 ? DOUBLE_DRAW_STREETS : STREETS;
 
 function isChipCount(value: number): boolean {
   return Number.isInteger(value) && value >= 0;

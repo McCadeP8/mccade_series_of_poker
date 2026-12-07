@@ -21,7 +21,7 @@ const TABLES = Number(process.argv[2] ?? 80);
 const HANDS = Number(process.argv[3] ?? 2500);
 const GAME = process.argv[4] as GameKind | undefined;
 /** Each game as the series deals it: table size and betting. */
-const SETUP: Record<GameKind, { seats: number; limit: boolean }> = {
+const SETUP: Record<GameKind, { seats: number; limit: boolean; potLimit?: boolean }> = {
   holdem: { seats: 8, limit: false },
   omaha: { seats: 8, limit: false },
   omaha8: { seats: 8, limit: false },
@@ -36,7 +36,7 @@ const SETUP: Record<GameKind, { seats: number; limit: boolean }> = {
   badugi: { seats: 6, limit: true },
   studHL: { seats: 8, limit: true },
   razz27: { seats: 8, limit: true },
-  draw5: { seats: 6, limit: false },
+  draw5: { seats: 6, limit: false, potLimit: true },
   badeucy: { seats: 6, limit: true },
   badacey: { seats: 6, limit: true },
 };
@@ -66,7 +66,7 @@ const stats: ReturnType<typeof summarize>[] = [];
 for (let t = 0; t < TABLES; t++) {
   const bots = Array.from({ length: setup.seats }, () => Object.fromEntries(SKILL_NAMES.map((n) => [n, 1 + Math.round(rng() * 98)])) as unknown as Skills);
   played.push(...bots.map((b) => effectiveSkills(b)));
-  stats.push(...simulateTable(bots, { hands: HANDS, seed: 900 + t, ...(GAME ? { game: GAME, limit: setup.limit } : {}) }).map(summarize));
+  stats.push(...simulateTable(bots, { hands: HANDS, seed: 900 + t, ...(GAME ? { game: GAME, limit: setup.limit, potLimit: setup.potLimit } : {}) }).map(summarize));
   process.stderr.write(`table ${t + 1}/${TABLES}\r`);
 }
 

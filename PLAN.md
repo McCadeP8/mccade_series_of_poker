@@ -363,7 +363,7 @@ A step is done only when its test passes. Engine first, then one playable table,
 | 39 User Stats (December 6, 2026) | Done, at McCade's request: a User Stats item on the main menu shows every hand the profile has played in every mode, filterable to Everything, Career Mode, Quick Tournament or Quick Game (each with its hand count) or one session: hands and sessions, the scouting report, how you played (by game), the tournament review for one tournament, the situation filters and starting-hand grid, and a sessions list. Career Mode's events come from the career's results as before; Quick Tournaments and Quick Games are kept per profile in `userSessions.ts` (stats, starting hands, finish), their hands gzipped beside the career's under "q-" keys, saved every 5 hands, when a Quick Tournament ends, when you leave the table and when the page closes. Restarting a broke career clears only career hands now (`clearCareerHands`); deleting a profile clears everything. In a Quick Game the live stats on a player's card read "This session" | `src/ui/UserStats.tsx`, `src/career/userSessions.ts`, `src/ui/App.tsx` |
 | 40 Limit A-5 Triple Draw in Quick Game; two-board hand history (December 6, 2026) | Done, at McCade's request. A-5 Triple Draw (code A5TD) is dealt alone in Quick Game: Limit, small bet before the first draw and after it, big bet after the second and third; ace-to-five low (aces low, straights and flushes don't count, a wheel is best). No sheet event deals it alone, so it uses the Triple Draw Mix's first level. Tests check the bet sizes on each betting round, the ranking and the bots' discards. Hand history for two-board hands (bomb pots) shows each player's hand on the top and bottom board on separate lines and ticks each board they won. A player who won only the bottom board, or only the low half in hi-lo, now counts as a winner (before, only top-board winners did). |
 | 41 Analytics game by game; an all-games scouting report (December 6, 2026) | Done, at McCade's request (three hands of PLO Bomb Pot showed up on the Hold'em 13 × 13 grid from their first two cards). Every game now has its own analytics, on User Stats and on Career Mode's page: a game picker (All games, then each game played; a PLO bomb pot counts as its own game, PLO Bomb Pot, since nothing happens before its flop) that the scouting report, How you played and Situations all follow. Hold'em keeps the 169-hand grid. Omaha gets starting-hand groups (high: aces, big pair double-suited, rundown double-suited, big pair, rundown, suited ace, double-suited, small pair, other; hi-lo: A-2 with a low card, A-2, A-3 with a low card, aces, three low cards, ace and a low card, big cards, other); Stud and the draw games keep theirs; each game gets its own situation filters and units. Your stats in each game are counted from your hand logs (`heroStatsByGame`), with stats that mean nothing in a game hidden (a bomb pot's preflop; steals in Stud). All games shows each game side by side. Omaha hands saved before this are grouped again as they load (`upgradeRow`). The scouting report reads each game's stats through that game's own curves: `calibrateSkills.ts` now plays any game (`npx tsx src/cli/calibrateSkills.ts 60 600 omaha`, 36,000 hands a game, saved in data/calibration) and `gameCalibration.ts` keeps only the curves where a skill really shows in that game's stat. The readings are averaged by chances × game weight (Hold'em 1, every other game 0.5) × how clearly the game's stat shows the skill (slope against Hold'em's, squared). Overall and style follow from those skills as before. With only Hold'em it reads exactly as before; in tests, bots' skills read from Triple Draw and Omaha hands come out closer to the truth than reading those stats as Hold'em. Also fixed: bomb-pot hand logs didn't replay (`configFromLog` dropped the bomb pot and second board), and the simulator dealt No-Limit 2-7 as pot-limit. | `src/ui/GameAnalytics.tsx`, `src/career/scouting.ts`, `src/career/studStarts.ts`, `src/career/gameCalibration.ts`, `src/cli/calibrateSkills.ts`, `src/cli/gameCalibration.ts` |
-| 42 Every Dealer's Choice game in Quick Game (December 6, 2026) | Done, at McCade's request: Quick Game deals all 20 games of the WSOP Dealer's Choice list, plus 2-7 Razz, 23 games in all. New: Pot-Limit Hold'em (PLH), Limit Omaha high (LO), Pot-Limit 2-7 Triple Draw (PL27TD), Stud Hi-Lo Regular (STUDHL: Stud Hi-Lo with no qualifier, any five unpaired cards make an A-5 low), 2-7 Razz (RAZZ27: Stud for the lowest deuce-to-seven hand, aces high, straights and flushes count against it, the highest up card brings it in), No-Limit Five Card Draw (5CD: one draw, best high hand), Badeucy and Badacey (BADEUCY, BADACEY: Limit triple draw with five cards, the pot split between the best badugi from any four of them and the best low, 2-7 with aces high in Badeucy, A-5 with aces low in Badacey). No event in the sheet deals them alone, so each uses the first level of the event closest to it (NLH, O8, 27TD, STUD8, RAZZ, 27NL, BADUGI). They're in `GAME_RULES` and `PLAYABLE_GAMES`, ready for a Dealer's Choice event; that event itself (choosing the game each orbit) isn't built. Bots: Stud bots play the two new Stud games (2-7 Razz with its own fast scorer); draw bots keep high pairs and draws in Five Card Draw and play both halves in Badeucy and Badacey. Each game has its own analytics groups, hand-log names and showdown text, and its own calibration curves for the scouting report. Tests: `src/engine/dealersChoice.test.ts` (rankings, bring-in, splits, one draw, pot-limit and limit sizes, every new game logged and replayed, bots playing each). Checked in the browser: all 23 games in the picker, a few hands of each new game. | `src/engine/games.ts`, `src/engine/stud.ts`, `src/engine/draw.ts`, `src/engine/pots.ts`, `src/engine/handLog.ts`, `src/bots/studBot.ts`, `src/bots/drawBot.ts`, `src/events/library.ts`, `src/events/quickGames.ts` |
+| 42 Every Dealer's Choice game in Quick Game (December 6, 2026) | Done, at McCade's request: Quick Game deals all 20 games of the WSOP Dealer's Choice list, plus 2-7 Razz, 23 games in all. New: Pot-Limit Hold'em (PLH), Limit Omaha high (LO), Pot-Limit 2-7 Triple Draw (PL27TD), Stud Hi-Lo Regular (STUDHL: Stud Hi-Lo with no qualifier, any five unpaired cards make an A-5 low), 2-7 Razz (RAZZ27: Stud for the lowest deuce-to-seven hand, aces high, straights and flushes count against it, the highest up card brings it in), Pot-Limit Five-Card Double Draw High (5CD: two draws between three pot-limit betting rounds, best high hand; corrected December 6, 2026 from a no-limit single draw), Badeucy and Badacey (BADEUCY, BADACEY: Limit triple draw with five cards, the pot split between the best badugi from any four of them and the best low, 2-7 with aces high in Badeucy, A-5 with aces low in Badacey). No event in the sheet deals them alone, so each uses the first level of the event closest to it (NLH, O8, 27TD, STUD8, RAZZ, 27NL, BADUGI). They're in `GAME_RULES` and `PLAYABLE_GAMES`, ready for a Dealer's Choice event; that event itself (choosing the game each orbit) isn't built. Bots: Stud bots play the two new Stud games (2-7 Razz with its own fast scorer); draw bots keep high pairs and draws in Five Card Draw and play both halves in Badeucy and Badacey. Each game has its own analytics groups, hand-log names and showdown text, and its own calibration curves for the scouting report. Tests: `src/engine/dealersChoice.test.ts` (rankings, bring-in, splits, one draw, pot-limit and limit sizes, every new game logged and replayed, bots playing each). Checked in the browser: all 23 games in the picker, a few hands of each new game. | `src/engine/games.ts`, `src/engine/stud.ts`, `src/engine/draw.ts`, `src/engine/pots.ts`, `src/engine/handLog.ts`, `src/bots/studBot.ts`, `src/bots/drawBot.ts`, `src/events/library.ts`, `src/events/quickGames.ts` |
 | 19 Tournament screen | Partly done for one table: big level clock, top bar, Structure (payouts + all levels), Leaderboard (ICM values, eliminated players), finish screen, instant play-out after you bust or time out. Missing: event name, multi-table status, alerts | `src/ui/App.tsx`, `Structure.tsx`, `Leaderboard.tsx`, `FinishScreen.tsx` |
 | 20 Hover stats and hand history | Partly done: See Stats (15 live stats with formal definitions), See Skill, hand viewer from the feed, saved hand log, turn times in the feed. Not yet: stats limited to what you have actually seen | `src/ui/PlayerCard.tsx`, `src/ui/HandViewer.tsx` |
 | 26 Animation and sound | Started early: dealing, burns, board flips, bets, sweeps, pot pushes, folds, showdown highlight; synthesised sounds with a `?sounds` test panel. Tuning the feel and difficulty is still the final step | `src/ui/sound.ts`, `src/ui/styles.css` |
@@ -728,8 +728,78 @@ The series becomes a live world: every event runs on one series clock whether yo
   - #17's entries (fixed December 6): they ran about 20% short (150 to 160 against 198), because a $10,000 bullet puts players off re-entering: 38% of entries were re-entries against the usual 47% for two. `re_entry_share` 0.38 now gives 190 to 201 entries on four seeds; Day 1 keeps 66 to 78 of 150 to 159 entrants (47%; real 58 of 136, 43%: fewer of the sim's entrants wait for Day 2 than the real 31%), and Day 2 still ends at 10 to 14 (real 13).
   - Still off: #67's Day 1 varies a lot by seed and averages a little slow; its Day 2 is right.
 
-**Readiness of the 100 events (December 6, 2026)**: ready to roll: 84 playable events, #49, #66, #83 and the six draw events included (the Main's Day 2 and 3 still run fast). Not started (16):
-  - 16 mixed: #14, 20, 27, 28, 37, 45, 52, 54, 60, 64, 71, 74, 80, 91, 92, 97. Eight need only game switching: #14, 28, 37, 45, 54, 64, 91 (also each player's choice), 97.
+**The 13 rotating mixed events (December 6, 2026)**: #14 Mixed Omaha, #28 $600 Deepstack NLH/PLO, #37 H.O.R.S.E., #45 O8/Stud 8, #52 Nine Game Mix, #54 $10K H.O.R.S.E., #60 $50K Poker Players Championship, #64 $25K PLO/NLH, #71 Mixed Big Bet, #74 Eight Game, #80 $10K Eight Game, #92 T.O.R.S.E., #97 $25K H.O.R.S.E.
+  - Rules (2026 structure sheets and the Poker TDA): the games come in the sheet's order, each dealt for a set number of hands at each table, then the next. Hands per game: #14 and #28 8, #52 and #60 7, #71, #74 and #80 6; elsewhere a round (one hand per seat: 8 at an 8-handed table). A table opened later joins the rotation where the room is. Stud has no button: when the rotation reaches stud, the button moves on as if the next hand were a flop game and stays there through the stud games, and the next flop game deals from it.
+  - Rotations (`MIXED_EVENTS` in `library.ts`):
+    - H.O.R.S.E.: Limit Hold'em, Omaha Hi-Lo, Razz, Stud, Stud Hi-Lo.
+    - T.O.R.S.E.: the same with 2-7 Triple Draw in place of Hold'em.
+    - O8/Stud 8: Omaha Hi-Lo, Stud Hi-Lo.
+    - Mixed Omaha: PLO8, O8, Big O.
+    - #28: NLH then PLO.
+    - #64: PLO then NLH.
+    - Eight Game: NLH, Stud, O8, Razz, PLO, LHE, Stud 8, 2-7 Triple Draw.
+    - Nine Game and the PPC: the Eight Game plus NL 2-7 Single Draw.
+    - Mixed Big Bet: Big O, NLH, NL 2-7 Single Draw, PLO8, PL Five-Card Double Draw, PLO, PL 2-7 Triple Draw.
+  - Structures: the sheet gives each level an amount for each kind of game, all now in `structures.csv` (a `kind` column; 1,038 rows at 10:1):
+    - Limit flop and draw games: blinds and limits, no ante.
+    - Stud games: an ante, a bring-in and limits.
+    - Pot-limit: blinds and a big blind ante.
+    - No-limit: the same blinds and an ante of about 1.5 big blinds.
+    - Mixed Big Bet: a row for its big-bet draw games.
+  - Code: `src/game/mixed.ts` (`kindOf`, `blindsFor`, `rotationGameAt`, `rotationNext`). Each hand in `dealAt` takes its game, betting and amounts from the rotation. A few PDF typos were fixed ("1,,800", "1,0000", "3OO"). The day plans and late registration match the sheets. #54's "4 day event" is a spare day: it plays 10 levels, 10 levels, then down to a winner.
+  - Table:
+    - The top bar and level clock name the game being dealt, with a badge for the next game ("Razz in 3 hands").
+    - Limits, ante or bring-in show for the game being dealt.
+    - The Structure screen lists the rotation and gives a column to each kind of game.
+    - Quick Tournaments have a Mixed filter.
+  - Fields are drawn for every game in the rotation; a specialist's pull is the geometric mean of their pull in each game.
+  - Real Day 1 (bagged ÷ total entries, PokerNews 2025) against the sim, with each event's pace (`think_scale`):
+
+    | Event | Real Day 1 | Sim Day 1 | Pace |
+    |---|---|---|---|
+    | #14 | 21.2% | 21% | 1.0 |
+    | #28 | 4.0% | 5% | 1.0 |
+    | #37 | 21.9% | 22% | 1.0 |
+    | #45 | 34.8% | 36% | 1.0 |
+    | #52 | 34.7% | 33–35% | 0.85 |
+    | #54 | 36.5% | 37–38% | 0.75 |
+    | #60 | 61.1% | 59–61% | 1.25 |
+    | #64 | 28.0% | 28–30% | 0.6 |
+    | #71 | 22.1% (2025: 101 of 458) | 21–24% | 1.6 |
+    | #74 | 19.2% | 17% | 1.0 |
+    | #80 | 36.7% | 34% | 1.0 |
+    | #92 | 34.4% | 32–34% | 0.6 |
+    | #97 | 43.2% | 40–50% | 0.7 |
+
+    At a full table that is about 19 to 32 hands an hour. #97's spread is wide because its field is small (148).
+  - Fixed along the way: the draw bot's equity estimate ran out of cards with seven players drawing twice (Mixed Big Bet's Five-Card Double Draw) and crashed. It now stands in a random unseen card, as a dealer reshuffles the discards.
+  - Tests (`src/game/mixed.test.ts`): kinds and amounts, rows kept by `extendLevels`, every rotation order and hands per game, each hand's game, betting and amounts in a played PPC, the stud button freeze in H.O.R.S.E., and every mixed event played to a winner with no chips lost.
+  - Checked in the browser: #37 (Limit Hold'em into Omaha Hi-Lo into Razz with the stud amounts; the Structure screen matches the sheet), #77 and #71.
+
+**Set aside for now (McCade, December 6, 2026)**:
+  - #20 $1,500 Dealer's Choice (7-handed; Wednesday, June 3, 2026 at 2 PM; 3 days) and #27 $10,000 Dealer's Choice Championship (7-handed). Each player in turn picks the game from this list:
+    - No-Limit Hold'em; Limit Hold'em; Pot-Limit Hold'em.
+    - Razz; 2-7 Razz.
+    - Seven Card Stud; Seven Card Stud Hi-Lo 8 or Better; Seven Card Stud Hi-Lo Regular.
+    - 4 Card Pot-Limit Omaha; Pot-Limit Omaha Hi-Lo 8 or Better; Big O; Limit Omaha High; Omaha Hi-Lo 8 or Better.
+    - Pot-Limit 2-7 Lowball Triple Draw; Limit 2-7 Lowball Triple Draw; Ace to 5 Lowball Triple Draw; No-Limit 2-7 Lowball Draw.
+    - Badugi; Badeucy; Badacy.
+    - Pot-Limit Five-Card Double Draw High.
+
+    All 21 already deal in Quick Game.
+  - #91 $1,500 Pick Your PLO (8-handed; two re-entries; 3 days). Dealer's choice of: PLO; PLO-8; Five Card PLO Hi (single or double board); Big-O.
+
+**McCade's notes, round 1 (December 7, 2026)**:
+  - The nuts never folds on the river (`riverNuts` in `skilledBot.ts`); a real A-K on A-K-K-Q-A fold is a test. The live site only gets fixes once they're pushed to `build`.
+  - Uncalled chips come back on screen as soon as betting closes (an all-in called for less): the covering stack's chips and stack show the refund and lose the ALL-IN badge before the runout. Side pots sit beside the board (right of it, the burn pile is left), each labelled; the main pot is labelled under the board.
+  - A day that ends by levels starts the next day at the level boundary (`newDay`), so its first level has its full time; the last hands' few minutes past the end don't count. Split Day 1 flights keep the furthest table's clock.
+  - Your own table change is a big popup ("Table Change", like the end of the day) and holds the next deal until you close it.
+  - Event number in the top bar and the leaderboard (title, day, level, blinds); "Everyone I've played against" lists you too.
+  - Your result goes into the career (bankroll, stats, hands) as soon as you're out for good: registration closed and none of your entries alive (`heroOutForGood`, `heroFinishes` in `world.ts`), not when the event ends.
+  - Event review: a "Your tournament" section first when you played: finish and net, how far you got, peak stack, showdowns, your stack against the average in big blinds hand by hand, how you played (VPIP, PFR, 3-bet, steals, c-bet, aggression, showdown), and your key hands (where you went out, biggest pots won and lost, best hand shown down).
+  - #7 heads-up: each Day 1 flight's last first-round match holds its seat open through level 1 (20 minutes, `bracketLateMs`), and the schedule keeps that flight open until then. Taking it starts that match when you sit down. Not your own match (yours starts on time).
+
+**Readiness of the 100 events (December 6, 2026)**: ready to roll: 97 of 100 playable events, the 13 rotating mixed events included (the Main's Day 2 and 3 still run fast). Set aside: #20, #27, #91 (above).
 
 **Next steps**
 1. McCade plays a full event (#10, $600 Deepstack, about 4,500 entries) and sends notes: pacing, bot play, the bubble and final table, the schedule's results for skipped events.

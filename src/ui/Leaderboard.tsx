@@ -54,6 +54,7 @@ export function Leaderboard({
   yourTable,
   met,
   showIcm,
+  event,
 }: {
   players: LeaderBase[];
   detail: (tableSeat: number) => LeaderDetail;
@@ -71,6 +72,8 @@ export function Leaderboard({
   met: ReadonlySet<number>;
   /** Show the ICM column (small fields: it's worked out from every stack). */
   showIcm: boolean;
+  /** The event, e.g. "#2 · $5,000 8-Handed No-Limit Hold'em", and where it stands ("Day 2 · Level 14 · Blinds 1,000/2,000"). */
+  event?: { title: string; status: string };
 }) {
   const [query, setQuery] = useState("");
   const [metOnly, setMetOnly] = useState(false);
@@ -81,7 +84,7 @@ export function Leaderboard({
   // Searching or "played against": the matches (up to 100). Otherwise the top 20 still in (and you), and the 20 best finishers out.
   const q = query.trim().toLowerCase();
   const filtering = q !== "" || metOnly;
-  const keep = (r: LeaderBase) => (!metOnly || (met.has(r.tableSeat) && !r.isHero)) && (q === "" || r.name.toLowerCase().includes(q));
+  const keep = (r: LeaderBase) => (!metOnly || met.has(r.tableSeat) || r.isHero) && (q === "" || r.name.toLowerCase().includes(q));
   const ranked = alive.map((r, i) => [r, i + 1] as const);
   const aliveMatches = filtering ? ranked.filter(([r]) => keep(r)) : ranked.filter(([r, i]) => i <= LIMIT || r.isHero);
   const outMatches = filtering ? out.filter(keep) : out.slice(0, LIMIT);
@@ -129,7 +132,8 @@ export function Leaderboard({
       <div className="player-card leaderboard" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Leaderboard">
         <header className="player-card-head">
           <div>
-            <div className="player-card-name">Leaderboard</div>
+            {event && <div className="lb-event">{event.title}</div>}
+            <div className="player-card-name">Leaderboard{event ? <small className="lb-event-status"> · {event.status}</small> : null}</div>
             <div className="player-card-sub">
               {alive.length.toLocaleString("en-US")} left of {entries.toLocaleString("en-US")} entries{reEntries > 0 ? ` (${reEntries.toLocaleString("en-US")} re-entries)` : ""} · average stack {amount(Math.round(average))} · {tableCount} {tableCount === 1 ? "table" : "tables"}
             </div>

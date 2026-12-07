@@ -696,7 +696,7 @@ export function CareerScreen({
           <h3>Bankroll</h3>
           <BankrollGraph career={sub} />
           <p className="career-note">
-            The bankroll after each event (dashed line: where {scope.kind === "season" ? "the series" : "you"} started). Buy-ins come off it when you pay them; prizes go in when the event ends.
+            The bankroll after each event (dashed line: where {scope.kind === "season" ? "the series" : "you"} started). Buy-ins come off it when you pay them; prizes go in as soon as your finish is settled (out once registration has closed).
           </p>
         </section>
       )}

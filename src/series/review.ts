@@ -86,6 +86,23 @@ function equities(holes: readonly Card[][], board: readonly Card[], trials: numb
 const BOARD_AT = { preflop: 0, flop: 3, turn: 4, river: 5 } as const;
 
 /** The highlights in some hand logs, merged into what was kept before. */
+/**
+ * One of your hands as a hand card for the review: everyone who showed down or
+ * won, and you (whatever you did), with the pot in chips.
+ */
+export function heroHighlight(log: HandLog): HandHighlight {
+  const h = log.hand;
+  const pot = log.players.reduce((s, p) => s + p.committed, 0) + (h.ante ?? 0);
+  const board = cards(h.fullBoard || h.board);
+  const players = log.players
+    .filter((p) => p.wentToShowdown || p.wonAPot || p.isHero)
+    .map((p) => {
+      const r = p.wentToShowdown && p.holeCards && board.length === 5 ? rankHole(cards(p.holeCards), board) : null;
+      return { name: p.name, cards: p.holeCards, made: r ? describeHand(r) : p.handDescription, won: p.wonAPot, allIn: p.allIn, place: p.place ?? null };
+    });
+  return { label: h.label ?? String(h.handNumber), level: h.level, clockMs: h.endClockMs ?? null, board: h.board, potChips: pot, bigBlind: h.bigBlind, players, score: pot / h.bigBlind, log };
+}
+
 export function highlightsFrom(logs: readonly HandLog[], prior: Highlights = NO_HIGHLIGHTS, rng: () => number = Math.random): Highlights {
   const pots: HandHighlight[] = [];
   const best: HandHighlight[] = [];

@@ -201,7 +201,7 @@ export const VARIANT_GAME: Record<string, GameKind> = {
 /** Names for each game on the career page. */
 export const GAME_NAMES: Record<GameKind, string> = {
   holdem: "Hold'em", omaha: "Omaha", omaha8: "Omaha Hi-Lo", omaha5: "5-card PLO", bigO: "Big O", stud: "Stud", stud8: "Stud Hi-Lo", razz: "Razz", draw27: "2-7 Single Draw", triple27: "2-7 Triple Draw", tripleA5: "A-5 Triple Draw", badugi: "Badugi",
-  studHL: "Stud Hi-Lo Regular", razz27: "2-7 Razz", draw5: "Five Card Draw", badeucy: "Badeucy", badacey: "Badacey",
+  studHL: "Stud Hi-Lo Regular", razz27: "2-7 Razz", draw5: "Five-Card Double Draw", badeucy: "Badeucy", badacey: "Badacey",
 };
 
 /** Names for each game in the analytics, a PLO bomb pot apart from PLO. */

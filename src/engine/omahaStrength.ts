@@ -241,6 +241,37 @@ export function madeStrength(hole: readonly Card[], board: readonly Card[], game
 }
 
 /**
+ * True when no hand an opponent could hold beats my high hand on this board:
+ * Hold'em plays the best five of all seven cards, Omaha exactly two from the
+ * hand and three from the board. On the river that hand can't lose (a tie at
+ * most), so it never folds.
+ */
+export function holdsTheNuts(hole: readonly Card[], board: readonly Card[]): boolean {
+  if (board.length < 3) return false;
+  if (hole.length > 2) return beatenShare(hole, board) === 0;
+  const best = (cards: readonly Card[]) => {
+    let top = -1;
+    const n = cards.length;
+    for (let a = 0; a < n; a++)
+      for (let b = a + 1; b < n; b++)
+        for (let c = b + 1; c < n; c++)
+          for (let d = c + 1; d < n; d++)
+            for (let e = d + 1; e < n; e++) {
+              const sc = scoreFive(cards[a]!, cards[b]!, cards[c]!, cards[d]!, cards[e]!);
+              if (sc > top) top = sc;
+            }
+    return top;
+  };
+  const key = (c: Card) => c.rank * 4 + "cdhs".indexOf(c.suit);
+  const seen = new Set([...hole, ...board].map(key));
+  const unseen = createDeck().filter((c) => !seen.has(key(c)));
+  const mine = best([...hole, ...board]);
+  for (let i = 0; i < unseen.length; i++)
+    for (let j = i + 1; j < unseen.length; j++) if (best([unseen[i]!, unseen[j]!, ...board]) > mine) return false;
+  return true;
+}
+
+/**
  * Omaha's nut check: the share of the hands an opponent could hold (every two
  * unseen cards, played with three from the board) that beat my high hand now.
  * 0 means I hold the nuts. Big Omaha pots go to the nuts, so good players

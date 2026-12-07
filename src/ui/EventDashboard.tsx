@@ -5,14 +5,17 @@
  * the money and the final table came, each day's end, the hands worth
  * remembering (biggest pots, bad beats, best hands), and how you did.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { HandLog } from "../engine/handLog";
 import { HandViewer } from "./HandViewer";
 import type { EventDef } from "../events/library";
-import type { Career } from "../career/career";
+import { addStats, resultKey, type Career, type EventResult } from "../career/career";
+import { loadEventHands } from "../career/handStore";
+import type { HandRow } from "../career/handRows";
+import { emptyStats, summarize } from "../bots/skillStats";
 import type { WorldEvent } from "../series/store";
-import type { HandHighlight } from "../series/review";
+import { heroHighlight, type HandHighlight } from "../series/review";
 import { clockParts, type EventTimes } from "../series/timetable";
 import { LineChart } from "./Situations";
 
@@ -79,6 +82,129 @@ function HandCard({ h, kind, onOpen }: { h: HandHighlight; kind: "pot" | "beat" 
   );
 }
 
+const pct = (v: number) => `${Math.round(v * 100)}%`;
+
+/**
+ * Your part of an event you played: each entry's finish, how far you got, your
+ * stack against the field's average hand by hand, how you played, and your key
+ * hands (where you went out, your biggest pots won and lost, your best showdown).
+ */
+function YourTournament({ mine, rows, onOpen }: { mine: readonly EventResult[]; rows: readonly HandRow[] | null; onOpen: (log: HandLog) => void }) {
+  const spent = mine.reduce((s, r) => s + r.cost, 0);
+  const won = mine.reduce((s, r) => s + r.prize + (r.bounties ?? 0), 0);
+  const tile = (label: string, value: string, sub?: string) => (
+    <div className="dash-tile" key={label}>
+      <div className="dash-tile-label">{label}</div>
+      <div className="dash-tile-value">{value}</div>
+      {sub && <div className="dash-tile-sub">{sub}</div>}
+    </div>
+  );
+  const hands = [...(rows ?? [])].sort((a, b) => a.entry - b.entry || a.clockMs - b.clockMs);
+  const best = mine.reduce<EventResult | null>((b, r) => (r.place !== null && (b?.place == null || r.place < b.place) ? r : b), null);
+  const peak = hands.reduce<HandRow | null>((p, r) => (!p || r.endStack > p.endStack ? r : p), null);
+  const last = hands[hands.length - 1];
+  const showdowns = hands.filter((r) => r.showdown);
+  const showdownsWon = showdowns.filter((r) => r.endStack > r.startStack).length;
+  const stats = mine.reduce((t, r) => (r.stats ? addStats(t, r.stats) : t), emptyStats());
+  const sum = stats.hands ? summarize(stats) : null;
+
+  // Your stack and the average, in big blinds, hand by hand (a gap between entries). At most about 300 points.
+  const every = Math.max(1, Math.ceil(hands.length / 300));
+  const points: { label: string; you: number | null; avg: number | null }[] = [];
+  hands.forEach((r, i) => {
+    if (i > 0 && r.entry !== hands[i - 1]!.entry) points.push({ label: `Entry ${r.entry}`, you: null, avg: null });
+    const end = i === hands.length - 1 || hands[i + 1]!.entry !== r.entry;
+    if (i % every === 0 || end) points.push({ label: `${r.label} · Level ${r.level}${r.day > 1 ? `, Day ${r.day}` : ""}`, you: r.endStack / Math.max(1, r.bigBlind), avg: r.averageStack / Math.max(1, r.bigBlind) });
+  });
+
+  // Key hands: where each entry went out, the biggest pots you won and lost, your best hand shown down.
+  const withLog = hands.filter((r) => r.log);
+  const busts = withLog.filter((r, i) => r.endStack === 0 && (i === withLog.length - 1 || withLog[i + 1]!.entry !== r.entry));
+  const wonPots = withLog.filter((r) => r.endStack > r.startStack).sort((a, b) => b.pot / b.bigBlind - a.pot / a.bigBlind);
+  const lostPots = withLog.filter((r) => r.endStack < r.startStack && r.endStack > 0).sort((a, b) => a.endStack - a.startStack - (b.endStack - b.startStack));
+  const compareRank = (a: readonly number[], b: readonly number[]) => {
+    for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) - (b[i] ?? 0);
+    return 0;
+  };
+  const bestShown = withLog.filter((r) => r.showdown && r.madeRank).sort((a, b) => compareRank(b.madeRank!, a.madeRank!))[0];
+  const key: { title: string; row: HandRow; note: string }[] = [
+    ...busts.map((r) => ({ title: busts.length > 1 || mine.length > 1 ? `Entry ${r.entry} out` : "Where you went out", row: r, note: r.beatBy ? `Beaten by ${r.beatBy}` : `${r.cards}` })),
+    ...(wonPots[0] ? [{ title: "Biggest pot you won", row: wonPots[0], note: `+${count(wonPots[0].endStack - wonPots[0].startStack)} chips` }] : []),
+    ...(lostPots[0] ? [{ title: "Biggest pot you lost", row: lostPots[0], note: `−${count(lostPots[0].startStack - lostPots[0].endStack)} chips${lostPots[0].beatBy ? `, to ${lostPots[0].beatBy}` : ""}` }] : []),
+    ...(bestShown ? [{ title: "Your best hand shown down", row: bestShown, note: bestShown.made ?? "" }] : []),
+  ];
+
+  return (
+    <section className="dash-yours">
+      <h3>Your tournament</h3>
+      <div className="dash-tiles">
+        {mine.map((r, i) =>
+          tile(
+            mine.length > 1 ? `Entry ${r.entry ?? i + 1}` : "Your finish",
+            r.place ? ordinal(r.place) : "Unfinished",
+            `${r.prize ? `won ${money(r.prize)}` : "no cash"}${r.bounties ? ` + ${money(r.bounties)} bounties` : ""} · of ${count(r.fieldSize)}`,
+          ),
+        )}
+        {tile("Net", `${won - spent >= 0 ? "+" : "−"}${money(Math.abs(won - spent))}`, `${money(spent)} in, ${money(won)} back`)}
+        {best?.place && tile("Better than", pct(1 - best.place / Math.max(1, best.fieldSize)), "of the field")}
+        {last && tile("Lasted", `Day ${last.day}, level ${last.level}`, `${count(hands.length)} hands dealt`)}
+        {peak && tile("Peak stack", count(peak.endStack), `${Math.round(peak.endStack / Math.max(1, peak.bigBlind))} BB · level ${peak.level}`)}
+        {showdowns.length > 0 && tile("Showdowns won", `${showdownsWon} of ${showdowns.length}`, pct(showdownsWon / showdowns.length))}
+      </div>
+
+      {points.length > 2 && (
+        <>
+          <h4 className="review-h">Your stack against the average, in big blinds</h4>
+          <LineChart
+            ariaLabel="Your stack and the average stack in big blinds, hand by hand"
+            labels={points.map((p) => p.label)}
+            format={(v) => `${Math.round(v)} BB`}
+            tipTitle={(l) => (l.startsWith("Entry") ? l : `Hand ${l}`)}
+            series={[
+              { name: "You", className: "s-you", values: points.map((p) => p.you) },
+              { name: "Average stack", className: "s-avg", values: points.map((p) => p.avg) },
+            ]}
+          />
+        </>
+      )}
+
+      {sum && (
+        <>
+          <h4 className="review-h">How you played</h4>
+          <div className="dash-tiles dash-tiles-small">
+            {tile("Hands played", pct(sum.vpip), "VPIP")}
+            {tile("Raised first in", pct(sum.pfr), "PFR")}
+            {tile("3-bet", pct(sum.threeBet))}
+            {tile("Steals", pct(sum.steal), "from the cutoff, button, small blind")}
+            {tile("C-bet", pct(sum.cBet))}
+            {tile("Aggression", pct(sum.aggression), "bets and raises, of actions after the flop")}
+            {tile("Went to showdown", pct(sum.wtsd))}
+            {tile("Won at showdown", pct(sum.wonAtShowdown))}
+          </div>
+        </>
+      )}
+
+      {key.length > 0 && (
+        <>
+          <h4 className="review-h">Your key hands</h4>
+          <div className="dash-hands">
+            {key.map((k, i) => (
+              <div key={i} className="dash-key">
+                <div className="dash-key-title">
+                  {k.title}
+                  {k.note && <small> · {k.note}</small>}
+                </div>
+                <HandCard h={heroHighlight(k.row.log!)} kind="pot" onOpen={onOpen} />
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+      {rows === null && <p className="career-note">Loading your hands…</p>}
+    </section>
+  );
+}
+
 /** Entries in each level, first entries and re-entries stacked, on a readable scale, with a readout on hover. */
 function EntryBars({ data }: { data: readonly { level: number; first: number; reEntries: number }[] }) {
   const [hover, setHover] = useState<number | null>(null);
@@ -137,15 +263,25 @@ function EntryBars({ data }: { data: readonly { level: number; first: number; re
   );
 }
 
-export function EventDashboard({ e, ev, times, career, onClose }: { e: EventDef; ev: WorldEvent; times: EventTimes; career: Career; onClose: () => void }) {
+export function EventDashboard({ e, ev, times, career, profileId, onClose }: { e: EventDef; ev: WorldEvent; times: EventTimes; career: Career; profileId: string; onClose: () => void }) {
   const [viewing, setViewing] = useState<HandLog | null>(null);
   const [query, setQuery] = useState("");
   const f = ev.final!;
   const tl = ev.timeline;
   const hl = ev.highlights;
   const mine = career.results.filter((r) => r.eventNumber === e.number && r.season === career.season);
-  const spent = mine.reduce((s, r) => s + r.cost, 0);
-  const won = mine.reduce((s, r) => s + r.prize + (r.bounties ?? 0), 0);
+  // Your hands in this event (stored apart from the career), for "Your tournament".
+  const [rows, setRows] = useState<HandRow[] | null>(null);
+  const mineKey = mine.map(resultKey).join("|");
+  useEffect(() => {
+    if (!mine.length) return;
+    let live = true;
+    void Promise.all(mine.map((r) => loadEventHands(profileId, resultKey(r)))).then((lists) => live && setRows(lists.flat()));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mineKey, profileId]);
   const tile = (label: string, value: string, sub?: string) => (
     <div className="dash-tile">
       <div className="dash-tile-label">{label}</div>
@@ -181,6 +317,8 @@ export function EventDashboard({ e, ev, times, career, onClose }: { e: EventDef;
             {tl && tile("Hands dealt", count(tl.hands), `${tl.levels} levels`)}
           </div>
 
+          {mine.length > 0 && <YourTournament mine={mine} rows={rows} onOpen={setViewing} />}
+
           <section className="dash-winner">
             <h3>The winner</h3>
             <p>
@@ -200,22 +338,6 @@ export function EventDashboard({ e, ev, times, career, onClose }: { e: EventDef;
               </button>
             )}
           </section>
-
-          {mine.length > 0 && (
-            <section>
-              <h3>How you did</h3>
-              <div className="dash-tiles">
-                {mine.map((r, i) =>
-                  tile(
-                    mine.length > 1 ? `Entry ${r.entry ?? i + 1}` : "Your finish",
-                    r.place ? ordinal(r.place) : "Unfinished",
-                    `${r.prize ? `won ${money(r.prize)}` : "no cash"}${r.bounties ? ` + ${money(r.bounties)} bounties` : ""} · of ${count(r.fieldSize)}`,
-                  ),
-                )}
-                {tile("Net", `${won - spent >= 0 ? "+" : "−"}${money(Math.abs(won - spent))}`, `${money(spent)} in, ${money(won)} back`)}
-              </div>
-            </section>
-          )}
 
           {f.bounties && (
             <section>

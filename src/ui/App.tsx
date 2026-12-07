@@ -18,10 +18,11 @@ import structuresCsv from "../../data/events/structures.csv?raw";
 import headsUpCsv from "../../data/events/heads_up.csv?raw";
 import { gridHoleCards, sortDrawCards, sortHoleCards, sortStudCards } from "./sortCards";
 import { bestHighFive, describeLow, isDrawGame } from "../engine/games";
-import { acesHigh, describeDraw, DRAW_NAMES, drawRounds, isSplitDraw, type DrawGame } from "../engine/draw";
+import { acesHigh, describeDraw, DRAW_NAMES, drawRounds, drawStreetName, isSplitDraw, type DrawGame } from "../engine/draw";
 import { isStud, isStudLow, isUpCard } from "../engine/stud";
 import { eventOptions as libraryEventOptions, isTagTeam, parseCsv, PLAYABLE_GAMES, readLibrary } from "../events/library";
 import { quickGameOptions, type QuickGameDef, type QuickGameSetup } from "../events/quickGames";
+import { blindsFor, fieldGames, kindOf, mixGameName, mixShortName, rotationNext, rotationPosition, rotationView } from "../game/mixed";
 import { drawTeams, memberOf } from "../players/teams";
 import { PartnerPicker } from "./PartnerPicker";
 import { playedBlinds, TAG_REASON_TEXT } from "../game/tagTeam";
@@ -51,6 +52,7 @@ const ICM_LEADERBOARD_UP_TO = 60;
 import { summarize } from "../bots/skillStats";
 import { StatTracker } from "../bots/skillStats";
 import { legalActions, potTotal, type Action, type ActionRecord, type LegalActions } from "../engine/betting";
+import { buildPots } from "../engine/pots";
 import type { Card } from "../engine/cards";
 import { combineLogs, describeShown, positionNames } from "../engine/handLog";
 import { icmEquities } from "../engine/icm";
@@ -72,6 +74,7 @@ import {
   type Session,
   levelStartMs,
   levelNumberAt,
+  type BlindLevel,
 } from "../game/session";
 import { flightClock, flightLateReg, flightLevels, dayEndsPlan,
   actAt,
@@ -113,6 +116,8 @@ import { flightClock, flightLateReg, flightLevels, dayEndsPlan,
   matchLabel,
   seatedPerson,
   requestTag,
+  handGameAt,
+  rotationIndex,
 } from "../game/tournament";
 import { trackFromLog } from "../bots/skillStats";
 import { rushed, type FieldInit, type Progress } from "../game/offscreen";
@@ -238,7 +243,7 @@ function handLogLines(session: Session, withResult = true): LogLine[] {
   const drawGame = isDrawGame(hand.config.game);
   // Draw games have no flop: each betting round after the first follows a draw.
   const streetName = (s: string) =>
-    drawGame ? (drawRounds(hand.config.game as DrawGame) === 1 ? (s === "preflop" ? "Before the draw" : "The draw") : ({ preflop: "Before the draw", flop: "First draw", turn: "Second draw", river: "Third draw" } as Record<string, string>)[s] ?? s) : s[0]!.toUpperCase() + s.slice(1);
+    drawGame ? drawStreetName(drawRounds(hand.config.game as DrawGame), s) : s[0]!.toUpperCase() + s.slice(1);
   hand.betting.log.forEach((record, index) => {
     if (record.street !== street) {
       street = record.street;
@@ -563,9 +568,9 @@ function pickOpponents(pool: readonly Player[], seed: number, count: number): Pl
   const event = eventOptions(seed);
   // Tag Team: every entry is two players, paired the way real teams form; yours is the partner you chose.
   if (event.tagTeam && HERO_PARTNER)
-    return drawTeams(pool, count + 1, seed, fieldToughness(event.fieldToughness ?? 0, QUALITY), event.buyInDollars ?? 1500, event.game ?? "holdem", { country: HERO_PROFILE.country, partner: HERO_PARTNER });
+    return drawTeams(pool, count + 1, seed, fieldToughness(event.fieldToughness ?? 0, QUALITY), event.buyInDollars ?? 1500, fieldGames(event), { country: HERO_PROFILE.country, partner: HERO_PARTNER });
   // Players also weigh whether they can afford the buy-in, so pricier events draw players for whom it's spending money.
-  return drawField(pool, count, seed, fieldToughness(event.fieldToughness ?? 0, QUALITY), event.buyInDollars ?? 1500, event.game ?? "holdem");
+  return drawField(pool, count, seed, fieldToughness(event.fieldToughness ?? 0, QUALITY), event.buyInDollars ?? 1500, fieldGames(event));
 }
 
 const nameOf = (p: Player) => `${p.firstName} ${p.lastName}`;
@@ -1444,8 +1449,18 @@ function Game({
   /** Career mode: your bankroll now (buy-ins paid, prizes in), and why a re-entry can't be paid. */
   const bankroll = careerBankroll();
   const reEntryBlocked = bankroll !== null && LIBRARY_EVENT ? cantAfford(careerOf(profileById(CAREER_ID!)!), LIBRARY_EVENT.buyIn) : null;
-  const blinds = currentLevel(session);
-  const upcoming = nextLevel(session);
+  // Mixed games: the game of the hand on show (with its betting), the level's amounts for it, and what comes next.
+  const mixedEvent = !!tour.options.rotation?.length;
+  const handKind = kindOf({ game: hand.config.game ?? "holdem", limit: hand.config.limit, potLimit: hand.config.potLimit });
+  const forHand = (l: BlindLevel): BlindLevel => (mixedEvent ? { ...l, ...blindsFor(l, handKind, hand.config.potLimit) } : l);
+  const blinds = forHand(currentLevel(session));
+  const nextUp = nextLevel(session);
+  const upcoming = nextUp ? forHand(nextUp) : null;
+  const viewedTable = tour.tables[tableId];
+  const mixNow = mixedEvent && viewedTable ? handGameAt(tour.options, viewedTable) : null;
+  const mixNext = mixedEvent && viewedTable ? rotationNext(tour.options, rotationIndex(viewedTable) - 1) : null;
+  const mixPlace = mixNow && viewedTable ? rotationPosition(tour.options, rotationIndex(viewedTable) - 1) : null;
+  const limitNow = !!hand.config.limit;
   const handsLeft = handsLeftAtLevel(session);
   const playerCount = session.players.length;
   const playersLeft = seatsWithChips(session).length;
@@ -1490,6 +1505,20 @@ function Game({
   const boardShown2 = hand.board2 ? hand.board2.slice(0, boardShown.length) : null;
   /** The result, once it can be shown (after any runout). */
   const shownResult = runningOut ? null : result;
+  // Uncalled chips go back as soon as the betting is over: a big stack whose all-in is called
+  // for less gets the rest back before the runout, and isn't all-in any more.
+  const refunds = result && !shownResult ? result.refunds : null;
+  const refundOf = (handSeat: number) => (refunds && handSeat >= 0 ? (refunds[handSeat] ?? 0) : 0);
+  const refunded = refunds ? refunds.reduce((sum, r) => sum + r, 0) : 0;
+  // The pots in the middle: the main pot under the board, any side pots beside it. While a street
+  // is being bet, only the chips from earlier streets (bets in front of players aren't in a pot yet).
+  const middlePots = (() => {
+    if (shownResult) return [];
+    if (result) return result.pots.map((pot) => pot.amount);
+    const before = { ...betting, players: betting.players.map((p) => ({ ...p, totalCommitted: p.totalCommitted - p.committed })) };
+    return buildPots(before).pots.map((pot) => pot.amount);
+  })().filter((amount) => amount > 0);
+  const sidePots = middlePots.length > 1 ? middlePots.slice(1) : [];
 
   /** "Day 2 · " in a multi-day event. */
   const yourFlight = tour.tables[tableId]?.flight ?? 0;
@@ -1502,7 +1531,7 @@ function Game({
   const inYourFlight = (table: number) => !splitFlights(tour) || tour.tables[table]?.flight === yourFlight;
 
   // ---- Tournament moments: popups for the final table and the money, notices for moves ----
-  const [moment, setMoment] = useState<{ kind: "final" | "money" | "day"; text: string } | null>(null);
+  const [moment, setMoment] = useState<{ kind: "final" | "money" | "day" | "move"; text: string } | null>(null);
   const [notices, setNotices] = useState<{ id: number; text: string }[]>([]);
   // News from before you sat down (registering late: earlier days, tables, moves) is not announced.
   const seenEvents = useRef(start.tour.events.length);
@@ -1560,7 +1589,20 @@ function Game({
         });
       } else if (e.type === "move") {
         // Other tables' moves and breaks happen quietly in the background: only your own move is news.
-        if (e.player === HERO) say.push(`You move to Table ${e.to + 1}, seat ${e.chair + 1}.`);
+        // Your own move gets the big popup (a bracket's next match is announced on its own).
+        if (e.player === HERO && !tour.bracket) {
+          const broke = fresh.some((x) => x.type === "break" && x.table === e.from);
+          const there = tour.tables[e.to]!.chairs.filter((c) => c !== null).length;
+          const mineNow = tour.players[HERO]!.stack;
+          const rank = 1 + tour.players.filter((p) => p.stack > mineNow).length;
+          // A final table, a day's end or the bubble says more: they win the popup.
+          if (!fresh.some((x) => x.type === "finalTable" || x.type === "dayEnd" || x.type === "money")) {
+            setMoment({
+              kind: "move",
+              text: `${broke ? `Table ${e.from + 1} is breaking.` : "The tables are being balanced."} You move to Table ${e.to + 1}, seat ${e.chair + 1}, with ${there} players. You have ${chips(mineNow)}, ${ordinal(rank)} in chips.`,
+            });
+          }
+        } else if (e.player === HERO) say.push(`You move to Table ${e.to + 1}, seat ${e.chair + 1}.`);
       } else if (e.type === "register") {
         if (isYou(e.player)) say.push(`You re-enter: Table ${e.table + 1}, seat ${e.chair + 1}.`);
       } else if (e.type === "bounty") {
@@ -1600,8 +1642,10 @@ function Game({
         countLogs(logs, ready);
         let next = ready;
         const at = tableOf(next, HERO) ?? tableId;
-        // The final table or the money just arrived: hold the deal until you've seen the popup.
-        const big = next.events.slice(tour.events.length).some((e) => e.type === "finalTable" || e.type === "money" || e.type === "dayEnd");
+        // The final table, the money, the day's end or your table change just arrived: hold the deal until you've seen the popup.
+        const big = next.events
+          .slice(tour.events.length)
+          .some((e) => e.type === "finalTable" || e.type === "money" || e.type === "dayEnd" || (e.type === "move" && e.player === HERO && !next.bracket));
         if (big && tableOf(next, HERO) !== null) {
           setTourState(next);
           return;
@@ -2196,23 +2240,24 @@ function Game({
       )}
       <header className="top-bar">
         <h1>McCade's Series of Poker</h1>
-        {LIBRARY_EVENT && <span className="event-name">{LIBRARY_EVENT.name}</span>}
+        {LIBRARY_EVENT && <span className="event-name">Event #{LIBRARY_EVENT.number} · {LIBRARY_EVENT.name}</span>}
         {QUICK_GAME && <span className="event-name">Quick Game · {QUICK_GAME.game.name}</span>}
         <div className="tournament-info">
           <span className="info-main">
             {QUICK_GAME ? "" : `${dayLabel}Level ${session.levelIndex + 1} · `}
-            {/* Draw games say which is being played (Mixed Triple Draw changes game every round). */}
-            {draw && `${DRAW_NAMES[hand.config.game as DrawGame]} · `}
+            {/* A mixed event says which game is being played; so do draw games. */}
+            {mixNow ? `${mixGameName(mixNow)} · ` : draw && `${DRAW_NAMES[hand.config.game as DrawGame]} · `}
             {options.bombPot
               ? `Bomb pot · Ante ${plain(blinds.ante)} each · Two boards`
-              : isStud(options.game)
+              : stud
               ? `Ante ${plain(blinds.ante)} · Bring-in ${plain(blinds.smallBlind)} · Limits ${plain(blinds.bigBlind)}/${plain(blinds.bigBlind * 2)}`
-              : `Blinds ${plain(blinds.smallBlind)}/${plain(blinds.bigBlind)} · ${options.limit ? `Limits ${plain(blinds.bigBlind)}/${plain(blinds.bigBlind * 2)}` : `Ante ${plain(blinds.ante)}`}`}
-            {blindsJustRose && <span className="blinds-up">{isStud(options.game) ? "Limits up" : "Blinds up"}</span>}
+              : `Blinds ${plain(blinds.smallBlind)}/${plain(blinds.bigBlind)} · ${limitNow ? `Limits ${plain(blinds.bigBlind)}/${plain(blinds.bigBlind * 2)}` : `Ante ${plain(blinds.ante)}`}`}
+            {blindsJustRose && <span className="blinds-up">{stud || limitNow ? "Limits up" : "Blinds up"}</span>}
+            {mixNext && <span className="mix-next">{mixNext.left === 0 ? `${mixGameName(mixNext.next)} next hand` : `${mixGameName(mixNext.next)} in ${mixNext.left + 1} hands`}</span>}
           </span>
           <span hidden={!!QUICK_GAME}>
             {upcoming
-              ? `Next: ${options.bombPot ? `ante ${plain(upcoming.ante)}` : isStud(options.game) ? `limits ${plain(upcoming.bigBlind)}/${plain(upcoming.bigBlind * 2)}` : `${plain(upcoming.smallBlind)}/${plain(upcoming.bigBlind)}`} ${
+              ? `Next: ${options.bombPot ? `ante ${plain(upcoming.ante)}` : stud ? `limits ${plain(upcoming.bigBlind)}/${plain(upcoming.bigBlind * 2)}` : `${plain(upcoming.smallBlind)}/${plain(upcoming.bigBlind)}`} ${
                   levelLeft !== null
                     ? levelLeft > 0
                       ? `in ${formatBank(levelLeft)}`
@@ -2309,20 +2354,21 @@ function Game({
           {/* The level clock, big, in the corner behind the table. */}
           <div className={`level-clock${levelLeft !== null && levelLeft < 60_000 ? " soon" : ""}`} aria-label="Level clock">
             <div className="level-clock-level">{QUICK_GAME ? QUICK_GAME.game.name : `${dayLabel}Level ${session.levelIndex + 1}`}</div>
+            {mixNow && <div className="level-clock-game">{mixGameName(mixNow)}</div>}
             <div className="level-clock-time">
               {QUICK_GAME ? `Hand ${session.handNumber}` : levelLeft === null ? "Final" : levelLeft > 0 ? formatBank(levelLeft) : "0:00"}
             </div>
             <div className="level-clock-blinds">
               {options.bombPot
                 ? `ante ${plain(blinds.ante)} each`
-                : isStud(options.game)
+                : stud
                 ? `${plain(blinds.bigBlind)} / ${plain(blinds.bigBlind * 2)} · ante ${plain(blinds.ante)} · bring-in ${plain(blinds.smallBlind)}`
-                : `${plain(blinds.smallBlind)} / ${plain(blinds.bigBlind)} · ${options.limit ? `limits ${plain(blinds.bigBlind)} / ${plain(blinds.bigBlind * 2)}` : `ante ${plain(blinds.ante)}`}`}
+                : `${plain(blinds.smallBlind)} / ${plain(blinds.bigBlind)} · ${limitNow ? `limits ${plain(blinds.bigBlind)} / ${plain(blinds.bigBlind * 2)}` : `ante ${plain(blinds.ante)}`}`}
             </div>
             {upcoming && (
               <div className="level-clock-next">
                 {levelLeft === 0 ? "Up next hand: " : "Next: "}
-                {options.bombPot ? `ante ${plain(upcoming.ante)}` : isStud(options.game) ? `${plain(upcoming.bigBlind)} / ${plain(upcoming.bigBlind * 2)}` : `${plain(upcoming.smallBlind)} / ${plain(upcoming.bigBlind)}`}
+                {options.bombPot ? `ante ${plain(upcoming.ante)}` : stud ? `${plain(upcoming.bigBlind)} / ${plain(upcoming.bigBlind * 2)}` : `${plain(upcoming.smallBlind)} / ${plain(upcoming.bigBlind)}`}
               </div>
             )}
             {lateRegLeft !== null && (
@@ -2354,6 +2400,21 @@ function Game({
                 ) : (
                   <div className="felt-table">Table {tableId + 1}</div>
                 )}
+                {mixNow && mixPlace && (
+                  // Mixed games: the game being dealt and how far into it the table is.
+                  <div className="mix-tiles">
+                    <div className="mix-tile" title={mixGameName(mixNow)}>
+                      <span className="mix-tile-label">Game</span>
+                      <span className="mix-tile-value">{mixShortName(mixNow)}</span>
+                    </div>
+                    <div className={`mix-tile${mixPlace.hand === mixPlace.per ? " mix-tile-last" : ""}`} title={mixNext ? `${mixGameName(mixNext.next)} next` : undefined}>
+                      <span className="mix-tile-label">Hand</span>
+                      <span className="mix-tile-value">
+                        {mixPlace.hand} of {mixPlace.per}
+                      </span>
+                    </div>
+                  </div>
+                )}
                 <div className="logo" aria-hidden="true">
                   <span className="logo-name">McCade's</span>
                   <span className="logo-line">Series of Poker</span>
@@ -2380,6 +2441,19 @@ function Game({
                       />
                     );
                   })}
+                  {sidePots.length > 0 && (
+                    // Side pots sit beside the board, each with what's in it.
+                    <div className="side-pots" aria-label="Side pots">
+                      {sidePots.map((amount, i) => (
+                        <div key={i} className="side-pot">
+                          <ChipStack amount={amount} />
+                          <span className="pot-name">
+                            {sidePots.length > 1 ? `Side pot ${i + 1}` : "Side pot"}{chipMode ? ` ${chips(amount)}` : ""}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 {boardShown2 && (
                   // Double Board Bomb Pot: the second board, dealt card for card with the first; half of each pot rides on it.
@@ -2400,7 +2474,8 @@ function Game({
                   </div>
                 )}
                 <div className="pot">
-                  {!shownResult && <ChipStack amount={potInMiddle} />}
+                  {!shownResult && <ChipStack amount={sidePots.length > 0 ? middlePots[0]! : potInMiddle - refunded} />}
+                  {sidePots.length > 0 && <span className="pot-name">Main pot{chipMode ? ` ${chips(middlePots[0]!)}` : ""}</span>}
                 </div>
               </div>
             </div>
@@ -2412,14 +2487,14 @@ function Game({
             const handSeat = session.seats.indexOf(tableSeat);
             const dealtIn = handSeat >= 0;
             const state = dealtIn ? betting.players[handSeat]! : null;
-            const stack = shownResult || !state ? player.stack : state.stack;
+            const stack = shownResult || !state ? player.stack : state.stack + refundOf(handSeat);
             const action = dealtIn ? lastAction.get(handSeat) : undefined;
             // Cards are tabled at a showdown, and as soon as an all-in runout starts.
             const reveal = dealtIn && (tableSeat === HERO || ((showdown || runningOut) && !state!.folded));
             const holeCount = hand.holeCards[handSeat]?.length ?? 2;
             // Omaha's four or five cards go out faster, so a deal takes about as long as Hold'em's two.
             const dealStep = (DEAL_STEP * 2) / holeCount;
-            const allInNow = dealtIn && state!.allIn && !state!.folded && !shownResult;
+            const allInNow = dealtIn && state!.allIn && !state!.folded && !shownResult && refundOf(handSeat) === 0;
             const rank = showdown && dealtIn ? result!.ranks[handSeat] : null;
             const place = placeOf(session, tableSeat);
             const out = !runningOut && place !== null && place > 1;
@@ -2861,8 +2936,13 @@ function Game({
               {heroOut
                 ? `Your ${ordinal(yourEntries)} entry is out, with ${playersLeft} players left${tour.registrationOpen ? " so far" : ""}. Your place is settled once registration closes.`
                 : "Your time bank ran out: you sit out and fold until the blinds take your chips."}{" "}
-              The event plays on in the series. {tour.registrationOpen ? "While registration is open you can re-enter from the schedule." : ""} Your result goes into
-              your career when the event is over.
+              The event plays on in the series.{" "}
+              {tour.registrationOpen
+                ? "While registration is open you can re-enter from the schedule. Your result goes into your career once registration closes."
+                : (() => {
+                    const prize = yourPlace !== null && LIBRARY_EVENT ? prizeFor(session, yourPlace) * heroShare(LIBRARY_EVENT) : 0;
+                    return `You finish ${yourPlace !== null ? ordinal(yourPlace) : "out"} of ${tour.players.length.toLocaleString("en-US")}${prize > 0 ? `, for ${dollars(prize)}` : ""}. Your result${prize > 0 ? ", prize" : ""} and stats go into your career when you head back to the schedule.`;
+                  })()}
             </p>
             <div className="moment-buttons">
               <button className="btn btn-raise" onClick={() => onLeave!(buildSave())}>
@@ -2944,8 +3024,8 @@ function Game({
       )}
       {moment && (
         <div className="card-backdrop" onClick={() => setMoment(null)}>
-          <div className={`player-card moment moment-${moment.kind}`} onClick={(e) => e.stopPropagation()} role="dialog" aria-label={moment.kind === "final" ? "Final table" : moment.kind === "day" ? "End of the day" : "In the money"}>
-            <div className="moment-title">{moment.kind === "final" ? "Final Table" : moment.kind === "day" ? "Chips Bagged" : "In The Money"}</div>
+          <div className={`player-card moment moment-${moment.kind}`} onClick={(e) => e.stopPropagation()} role="dialog" aria-label={moment.kind === "final" ? "Final table" : moment.kind === "day" ? "End of the day" : moment.kind === "move" ? "Table change" : "In the money"}>
+            <div className="moment-title">{moment.kind === "final" ? "Final Table" : moment.kind === "day" ? "Chips Bagged" : moment.kind === "move" ? "Table Change" : "In The Money"}</div>
             <p className="moment-text">{moment.text}</p>
             {moment.kind === "final" && (
               <ol className="moment-list">
@@ -2995,6 +3075,7 @@ function Game({
           buyIn={options.buyIn ?? 1}
           dayEnds={tour.bracket ? [] : dayEndsPlan(tour)}
           limit={!!tour.options.limit}
+          rotation={mixedEvent ? rotationView(tour.options, viewedTable ? rotationIndex(viewedTable) - 1 : 0) : undefined}
           stud={isStud(tour.options.game)}
           note={
             yourMatch
@@ -3038,6 +3119,14 @@ function Game({
         });
         return (
           <Leaderboard
+            event={
+              LIBRARY_EVENT
+                ? {
+                    title: `Event #${LIBRARY_EVENT.number} · ${LIBRARY_EVENT.name}`,
+                    status: `${dayLabel}Level ${session.levelIndex + 1} · ${stud ? `Limits ${plain(blinds.bigBlind)}/${plain(blinds.bigBlind * 2)}` : `Blinds ${plain(blinds.smallBlind)}/${plain(blinds.bigBlind)}`}`,
+                  }
+                : undefined
+            }
             units={units}
             players={players}
             detail={(tableSeat): LeaderDetail => {
@@ -3183,7 +3272,7 @@ function Game({
           {!shownResult && (
             <div className="pot-info">
               <span>
-                Pot <strong>{chips(potTotal(betting))}</strong>
+                Pot <strong>{chips(potTotal(betting) - refunded)}</strong>
               </span>
               {heroToAct && legal && legal.callAmount > 0 && (
                 <span>

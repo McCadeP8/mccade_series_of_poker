@@ -18,7 +18,7 @@ import { comfortableBuyIn } from "../bots/skilledBot";
 import { createRng } from "../engine/rng";
 import type { GameKind } from "../engine/games";
 import type { Player } from "./createPlayer";
-import { entryWeight } from "./expertise";
+import { entryWeight, mixEntryWeight } from "./expertise";
 
 /** The opponent quality setting, shifting the event's own field character. */
 export const QUALITIES = ["very soft", "soft", "standard", "tough", "very tough"] as const;
@@ -76,9 +76,11 @@ function poolStats(pool: readonly Player[]): { mean: number; sd: number } {
  * $400 event draws nearly anyone. Leave it out for the field by skill alone.
  *
  * With `game`, specialists weigh it too (`entryWeight`): Omaha experts flock
- * to Omaha events, Hold'em experts mostly skip them.
+ * to Omaha events, Hold'em experts mostly skip them. A mixed event passes its
+ * games: each player weighs them all (`mixEntryWeight`), so H.O.R.S.E. draws
+ * the mixed-game crowd.
  */
-export function drawField(pool: readonly Player[], count: number, seed: number, toughness = 0, buyInDollars?: number, game?: GameKind): Player[] {
+export function drawField(pool: readonly Player[], count: number, seed: number, toughness = 0, buyInDollars?: number, game?: GameKind | readonly GameKind[]): Player[] {
   const n = Math.min(count, pool.length);
   if (n <= 0) return [];
   const rng = createRng(seed ^ 0x5bd1e995);
@@ -88,7 +90,7 @@ export function drawField(pool: readonly Player[], count: number, seed: number, 
     const p = pool[i]!;
     let weight = Math.exp((toughness * (p.overall - mean)) / sd);
     if (buyInDollars !== undefined) weight /= 1 + (buyInDollars / comfortableBuyIn(p.skills.bankrollShare)) ** 2.5;
-    if (game !== undefined) weight *= entryWeight(p, game);
+    if (game !== undefined) weight *= typeof game === "string" ? entryWeight(p, game) : mixEntryWeight(p, game);
     keys[i] = Math.log(rng() || Number.MIN_VALUE) / weight;
   }
   const order = Array.from({ length: pool.length }, (_, i) => i);

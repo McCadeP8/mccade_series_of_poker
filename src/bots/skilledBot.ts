@@ -10,7 +10,7 @@ import type { Action, LegalActions } from "../engine/betting";
 import type { Card } from "../engine/cards";
 import { isDrawGame, isHiLo, type GameKind } from "../engine/games";
 import { estimateEquity, estimateEquityVsRanges, strengthNow } from "../engine/handStrength";
-import { beatenShare, madeStrength, omahaPercentile } from "../engine/omahaStrength";
+import { beatenShare, holdsTheNuts, madeStrength, omahaPercentile } from "../engine/omahaStrength";
 import { icmCallNeed } from "../engine/icm";
 import type { Rng } from "../engine/rng";
 import { createRng } from "../engine/rng";
@@ -454,12 +454,43 @@ export function chooseSkilledAction(
   };
   if (!preflop) ctx.equity = rangeEquity(ctx, context.equityTrials ?? 60);
 
+  // The nuts on the river, facing a bet: decided before anything else (even a blunder).
+  const nuts = preflop ? null : riverNuts(ctx);
+  if (nuts) return nuts;
+
   // A sloppy player now and then simply makes a bad play.
   if (rng() < (1 - s("accuracy")) * 0.08) {
     const mistake = blunder(ctx);
     if (mistake) return mistake;
   }
   return preflop ? preflopAction(ctx) : postflopAction(ctx);
+}
+
+/**
+ * Facing a bet on the river with a hand nobody can beat. The usual weighing of
+ * equity against price adds up worries (big pot, stack at risk) that can pass
+ * 100%, so the nuts is handled here instead:
+ * - High-only games (Hold'em, Pot-Limit Omaha, five-card Omaha): always raise.
+ *   It can't lose (a chop at worst), so every chip that goes in is won. With
+ *   two boards that needs the nuts on both; the nuts on one is a call.
+ * - Hi-lo (Omaha Hi-Lo, Big O): call. The best high can still be quartered, so
+ *   raising isn't automatic, but it never folds: it wins at least half the
+ *   pot, which is always more than the call costs.
+ * null when it doesn't apply.
+ */
+function riverNuts(ctx: Ctx): Action | null {
+  const { view, legal } = ctx;
+  if (view.board.length < 5 || legal.callAmount <= 0) return null;
+  const nutsOne = holdsTheNuts(view.holeCards, view.board);
+  const nutsTwo = view.board2 !== undefined && holdsTheNuts(view.holeCards, view.board2);
+  if (!nutsOne && !nutsTwo) return null;
+  const scoops = view.board2 === undefined || (nutsOne && nutsTwo);
+  if (!ctx.hiLo && scoops) {
+    const pot = ctx.input.pot!;
+    const sizing = 0.33 + ctx.s("betSizing") * 0.67;
+    return raiseTo(ctx, legal.callAmount * 2.5 + committedNow(ctx) + pot * sizing * 0.5);
+  }
+  return { type: "call" };
 }
 
 /**

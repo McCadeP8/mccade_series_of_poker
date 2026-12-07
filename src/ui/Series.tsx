@@ -14,12 +14,12 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { EventDef } from "../events/library";
 import { levelLengthMs, levelStartMs } from "../game/session";
 import type { Player } from "../players/createPlayer";
-import { totalEntries, canReEnter, canRegister, entriesOf, flightLateReg, flightLetter, flightLevels, latestEntry, pendingEntryMs, reEnter, registerLate, tournamentClock, type Tournament } from "../game/tournament";
+import { bracketLateMs, totalEntries, canReEnter, canRegister, entriesOf, flightLateReg, flightLetter, flightLevels, latestEntry, pendingEntryMs, reEnter, registerLate, tournamentClock, type Tournament } from "../game/tournament";
 import { eventOptions } from "../events/library";
 import { cantAfford, finishEvent, isBusto, pendingEvent, pendingOf, resultKey, type CalendarEvent, type Career, type EntryOutcome, type ReEntryChoice } from "../career/career";
 import { gridOf, type HandRow } from "../career/handRows";
 import { saveEventHands } from "../career/handStore";
-import { clockAt, fieldInit, HERO, liveSummary, seriesTimeOf, startEvent, timesOf, withPartner, type FinalSummary, type LiveSummary } from "../series/world";
+import { clockAt, fieldInit, HERO, heroFinishes, heroOutForGood, liveSummary, seriesTimeOf, startEvent, timesOf, withPartner, type FinalSummary, type LiveSummary } from "../series/world";
 import { isTagTeam } from "../events/library";
 import { overlap } from "../series/timetable";
 import { PartnerPicker } from "./PartnerPicker";
@@ -148,13 +148,16 @@ export function SeriesScreen({
   // Leaving the schedule: save where things stand (the catcher carries on).
   useEffect(() => () => void flushWorld(), []);
 
-  // Events you played that the catcher has finished: their results go into your career.
+  // Your results go into your career as soon as your finish is settled: out for good once
+  // registration has closed (your place and prize are final then), not when the event ends.
   useEffect(() => {
     if (!world) return;
     for (const e of playable) {
       const ev = world.events[e.number];
-      if (ev?.final && ev.hero && !ev.recorded) {
-        recordResults(e, ev);
+      if (!ev?.hero || ev.recorded) continue;
+      const settled = ev.final ? ev.final.yours : ev.tour && !ev.heroAlive && heroOutForGood(ev.tour) ? heroFinishes(ev.tour) : null;
+      if (settled) {
+        recordResults(e, ev, settled, ev.final?.entries ?? ev.tour!.players.length);
         patchEvent(careerKey, { ...ev, recorded: true }, true);
       }
     }
@@ -183,11 +186,10 @@ export function SeriesScreen({
   };
 
   /** An event is over and you played it: each entry's result goes into your career. */
-  const recordResults = (e: EventDef, ev: WorldEvent) => {
-    const f = ev.final!;
+  const recordResults = (e: EventDef, ev: WorldEvent, yours: FinalSummary["yours"], fieldSize: number) => {
     const hero = ev.hero as { entries?: Map<number, BotStats>; rows?: HandRow[]; reEntryChoices?: ReEntryChoice[]; tourPlayers?: { id: number; entry: number }[] } | undefined;
     const rows = hero?.rows ?? [];
-    const perEntry: EntryOutcome[] = f.yours.map((y, i) => {
+    const perEntry: EntryOutcome[] = yours.map((y, i) => {
       const hands = rows.filter((r) => r.entry === y.entry);
       const entryId = hero?.tourPlayers?.find((p) => p.entry === y.entry)?.id;
       return {
@@ -197,11 +199,11 @@ export function SeriesScreen({
         stats: entryId !== undefined ? hero?.entries?.get(entryId) : undefined,
         grid: hands.length ? gridOf(hands) : undefined,
         hands,
-        reEntryChoices: i === f.yours.length - 1 ? hero?.reEntryChoices : undefined,
+        reEntryChoices: i === yours.length - 1 ? hero?.reEntryChoices : undefined,
       };
     });
     if (!pendingEvent(career, e.number)) return;
-    const updated = changeCareer((c) => finishEvent(c, { eventNumber: e.number, place: f.yours[f.yours.length - 1]?.place ?? null, prize: 0, fieldSize: f.entries, tableMax: e.tableMax, perEntry }));
+    const updated = changeCareer((c) => finishEvent(c, { eventNumber: e.number, place: yours[yours.length - 1]?.place ?? null, prize: 0, fieldSize, tableMax: e.tableMax, perEntry }));
     if (updated) {
       const fresh = updated.results.slice(-perEntry.length);
       fresh.forEach((r, i) => void saveEventHands(careerKey.split(":")[0]!, resultKey(r), perEntry[i]!.hands ?? []));
@@ -334,7 +336,7 @@ export function SeriesScreen({
       )}
       {broke && <p className="sched-empty finish-down">Your bankroll doesn't cover any event: see your career for a fresh start.</p>}
       {reviewing !== null && world.events[reviewing]?.final && defOf(reviewing) && timesOf(defOf(reviewing)!, world.season) && (
-        <EventDashboard e={defOf(reviewing)!} ev={world.events[reviewing]!} times={timesOf(defOf(reviewing)!, world.season)!} career={career} onClose={() => setReviewing(null)} />
+        <EventDashboard e={defOf(reviewing)!} ev={world.events[reviewing]!} times={timesOf(defOf(reviewing)!, world.season)!} career={career} profileId={careerKey.split(":")[0]!} onClose={() => setReviewing(null)} />
       )}
       {busy && !hidden && <BusyPopup busy={busy} onHide={() => setHidden(true)} />}
       {partnerFor &&
@@ -650,7 +652,9 @@ function EventTileView({
 /** Flights on their own dates whose late registration hasn't closed at series time `now`. */
 function openFlights(e: EventDef, times: EventTimes, now: number): number[] {
   const o = eventOptions(e);
-  return (times.flightStarts ?? []).flatMap((start, f) => (now < start + (flightLateReg(o, f)?.closeMs ?? 0) ? [f] : []));
+  // A heads-up bracket has no late registration, but each flight holds one seat open through level 1.
+  const late = (f: number) => (o.bracket ? bracketLateMs(o.bracket.rounds[0]!) : (flightLateReg(o, f)?.closeMs ?? 0));
+  return (times.flightStarts ?? []).flatMap((start, f) => (now < start + late(f) ? [f] : []));
 }
 
 /** Pick a later time to sit down: (a flight,) a level (from now to the end of late registration) and how far into it. */

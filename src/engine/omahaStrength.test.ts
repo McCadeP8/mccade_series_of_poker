@@ -3,7 +3,7 @@ import { cardFromString, createDeck } from "./cards";
 import { lowScoreHole, paceOf, rankLow } from "./games";
 import { estimateEquity, estimateEquityVsRanges, findDraws, strengthNow } from "./handStrength";
 import { rankHole } from "./games";
-import { beatenShare, lowStrength, madeStrength, omahaPercentile } from "./omahaStrength";
+import { beatenShare, holdsTheNuts, lowStrength, madeStrength, omahaPercentile } from "./omahaStrength";
 import { createRng } from "./rng";
 
 const cards = (text: string) => text.split(" ").map(cardFromString);
@@ -107,5 +107,17 @@ describe("game pace", () => {
     expect(plo.think.postflop).toBeGreaterThan(nl.think.postflop);
     expect(o8.think.postflop).toBeLessThan(paceOf("omaha8").think.postflop);
     expect(lhe.handOverheadMs).toBeLessThan(nl.handOverheadMs);
+  });
+});
+
+describe("holdsTheNuts", () => {
+  it("knows the nut flush from a smaller one, Hold'em and Omaha", () => {
+    const board = cards("4h 7h Qh 2d 9h");
+    // Hold'em: one heart is enough on a four-flush board; the ace is the nuts.
+    expect(holdsTheNuts(cards("Qc Ah"), board)).toBe(true);
+    expect(holdsTheNuts(cards("4s Th"), board)).toBe(false);
+    // Omaha needs two hearts from the hand: the lone ace isn't a flush at all.
+    expect(holdsTheNuts(cards("Ah Kh 3c 3d"), board)).toBe(true);
+    expect(holdsTheNuts(cards("Ah Qc 3c 3d"), board)).toBe(false);
   });
 });

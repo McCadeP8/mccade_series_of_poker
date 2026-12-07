@@ -15,7 +15,7 @@
  * `tableView` gives one table as a single-table `Session`, which the game
  * screen already knows how to draw.
  */
-import type { GameKind } from "../engine/games";
+import { paceOf, type GameKind } from "../engine/games";
 import { wsopBands, wsopPayouts } from "./payouts";
 import { reEntryChance } from "../bots/skilledBot";
 import type { Skills } from "../bots/botInput";
@@ -28,6 +28,8 @@ import { createRng } from "../engine/rng";
 import { bountyValue, drawEnvelope, knockedOutBy, mysteryEnvelopes, splitBounty, type BountyPaid, type BountyRules, type BountyState } from "./bounty";
 import { dealtTo, manualPlan, newTeamSeat, tagged, tagNow, teamPlan, AVERAGE_MEMBER, type TagMember, type TagPlan, type TagReason, type TeamSeat } from "./tagTeam";
 import { DEFAULT_LEVELS, gameSetup, levelIndexAt, levelNumberAt, levelStartMs, type BlindLevel, type Session, type SessionOptions, type TablePlayer } from "./session";
+import { blindsFor, kindOf, rotationGameAt, type RotationEntry, type RotationGame } from "./mixed";
+import { isStud } from "../engine/stud";
 
 export interface TournamentOptions {
   readonly seed: number;
@@ -152,10 +154,13 @@ export interface TournamentOptions {
   /** The game dealt: Hold'em if missing, or Omaha (four hole cards; `omaha8` splits the pot high and low). */
   readonly game?: GameKind;
   /**
-   * Mixed games: the games dealt in turn, each for a round (a hand per seat at
-   * the table) before the next. `game` is the first. All limit here (Mixed Triple Draw).
+   * Mixed games: the games dealt in turn, each with its own betting, for
+   * `rotationHands` hands before the next (see `mixed.ts`). `game` is the
+   * first. Older saves list only the games (all bet as `limit` / `potLimit`).
    */
-  readonly rotation?: readonly GameKind[];
+  readonly rotation?: readonly RotationEntry[];
+  /** Mixed games: hands each game is dealt for at a table before the next (the sheet's "games change every 7 hands"); a round (a hand per seat) if missing. */
+  readonly rotationHands?: number;
   /** Double Board Bomb Pot: every hand everyone antes, the flop comes with no betting before it, and two boards split each pot (see `HandSetup.bombPot`). */
   readonly bombPot?: boolean;
   /**
@@ -563,6 +568,12 @@ export interface TableState {
   readonly handNumber: number;
   /** This table's own count of hands dealt: the "14" in hand "1.14". */
   readonly tableHands: number;
+  /**
+   * Mixed games: where in the rotation this table started. A table opened
+   * once play is under way starts on the game the room is playing, not the
+   * first. The table's next game is the rotation's at `rotationStart + tableHands`.
+   */
+  readonly rotationStart?: number;
   /** Tournament clock when the current hand was dealt. */
   readonly handStartMs: number;
   readonly clockMs: number;
@@ -1071,7 +1082,16 @@ const nextOccupied = (chairs: readonly (number | null)[], from: number) => {
   return -1;
 };
 
-const handOverheadOf = (o: TournamentOptions, dealt: number) => o.handOverheadMs + o.overheadPerPlayerMs * dealt;
+/**
+ * The dealer's part of the hand just played: the event's pace, or in a mixed
+ * event that hand's game's (a stud hand pitches more cards than a Hold'em hand).
+ */
+const handOverheadOf = (o: TournamentOptions, dealt: number, table?: Pick<TableState, "tableHands" | "rotationStart">) => {
+  const mix = table && o.rotation?.length ? handGameAt(o, table) : null;
+  if (!mix) return o.handOverheadMs + o.overheadPerPlayerMs * dealt;
+  const pace = paceOf(mix.game, mix.limit);
+  return pace.handOverheadMs + pace.overheadPerPlayerMs * dealt;
+};
 
 /**
  * Whether a table may deal now. It must be between hands; while a table
@@ -1204,10 +1224,12 @@ export function dealAt(t: Tournament, tableId: number): Tournament {
 
   const handNumber = t.handsDealt + 1;
   const handForHandFrom = t.handForHand ? handForHandStart(t, table) : null;
-  const clockMs = handForHandFrom ?? (table.handNumber > 0 ? table.clockMs + handOverheadOf(o, table.seats.length) : table.clockMs);
+  const clockMs = handForHandFrom ?? (table.handNumber > 0 ? table.clockMs + handOverheadOf(o, table.seats.length, table) : table.clockMs);
   const levelClock = levelClockOf(t, table);
   const levelIndex = levelIndexAt(levelClock, clockMs);
-  const blinds = levelClock.levels[levelIndex]!;
+  // Mixed games: this hand's game, its betting and its row of the level's amounts.
+  const mix = rotationGameAt(o, rotationIndex(table));
+  const blinds = mix ? blindsFor(levelClock.levels[levelIndex]!, kindOf(mix), mix.potLimit) : levelClock.levels[levelIndex]!;
   // Tag Team: between hands each team at the table may tag; then the hand and its blinds go to whoever is in.
   if (o.tagTeam) t = tagAtTable(t, table, order, { button, small, big, previousBig: table.bigBlindChair }, clockMs, blinds.bigBlind);
   // Quick Game: everyone starts the hand on the same stack again, whatever the last hand did.
@@ -1225,14 +1247,17 @@ export function dealAt(t: Tournament, tableId: number): Tournament {
     ante: blinds.ante,
     anteType: "bigBlind",
     deadSmallBlind: deadSmall,
-    ...gameSetup({ ...o, game: gameAt(o, table) }),
+    ...gameSetup(mix ? { game: mix.game, limit: mix.limit, potLimit: mix.potLimit } : o),
     seed: (o.seed + handNumber * 7919) >>> 0,
   });
+  // Stud has no button: through a stud game the button stays where the next flop game will use it (TDA), so
+  // stud hands deal from it but don't move it on. The first flop hand after deals from where it would have.
+  const frozen = !!mix && isStud(mix.game) && table.bigBlindChair >= 0;
   const dealt: TableState = {
     ...table,
-    buttonChair: button,
-    smallBlindChair: small,
-    bigBlindChair: big,
+    buttonChair: frozen ? table.buttonChair : button,
+    smallBlindChair: frozen ? table.smallBlindChair : small,
+    bigBlindChair: frozen ? table.bigBlindChair : big,
     handNumber,
     tableHands: table.tableHands + 1,
     handStartMs: clockMs,
@@ -1249,11 +1274,23 @@ export function dealAt(t: Tournament, tableId: number): Tournament {
   return settleTable({ ...t, handsDealt: handNumber }, dealt);
 }
 
-/** The game the next hand at this table deals: a mixed event's rotation moves on a round (a hand per seat) at a time. */
-export function gameAt(o: Pick<TournamentOptions, "game" | "rotation" | "seatsPerTable">, table: Pick<TableState, "tableHands">): GameKind | undefined {
-  if (!o.rotation?.length) return o.game;
-  const round = Math.max(2, o.seatsPerTable ?? 6);
-  return o.rotation[Math.floor(table.tableHands / round) % o.rotation.length];
+/** Where the next hand at this table is in a mixed event's rotation. */
+export const rotationIndex = (table: Pick<TableState, "tableHands" | "rotationStart">) => (table.rotationStart ?? 0) + table.tableHands;
+
+/** The game the next hand at this table deals (a mixed event's rotation moves on every `rotationHands` hands). */
+export function gameAt(o: Pick<TournamentOptions, "game" | "rotation" | "rotationHands" | "seatsPerTable" | "limit" | "potLimit">, table: Pick<TableState, "tableHands" | "rotationStart">): GameKind | undefined {
+  return rotationGameAt(o, rotationIndex(table))?.game ?? o.game;
+}
+
+/** The game of the hand in progress (or just finished) at this table, with its betting: a mixed event's, else the event's own. */
+export function handGameAt(o: TournamentOptions, table: Pick<TableState, "tableHands" | "rotationStart">): RotationGame | null {
+  return rotationGameAt(o, rotationIndex(table) - 1);
+}
+
+/** A table opened once play is under way joins the rotation where the room is (the first open table's next game). */
+function roomRotation(tables: readonly TableState[]): Pick<TableState, "rotationStart"> {
+  const room = tables.find((x) => !x.broken && x.tableHands > 0);
+  return room ? { rotationStart: rotationIndex(room) } : {};
 }
 
 /** Tag Team, as a hand is dealt: each team at the table tags if it wants to, then hands and blinds go to whoever is in. */
@@ -1634,7 +1671,7 @@ function registration(t: Tournament): Tournament {
     } else {
       // Every table is full: a new one opens on the clock (its lane's own on a split day, not one further on); balancing fills it.
       const at = flight >= 0 && flightNow ? flightNow[flight]! : now;
-      target = { ...emptyTable(tables.length, t.options.seatsPerTable, Math.max(0, flight)), clockMs: at };
+      target = { ...emptyTable(tables.length, t.options.seatsPerTable, Math.max(0, flight)), clockMs: at, ...roomRotation(tables) };
       tables = [...tables, target];
       events.push({ type: "newTable", table: target.id, clockMs: at });
     }
@@ -1772,7 +1809,7 @@ export function reEnter(t: Tournament, person: number, atMs?: number, flight?: n
  */
 export function registerLate(t: Tournament, person: number, atMs?: number, flight = 0): Tournament {
   if (!canRegister(t, person, flight)) throw new Error("Can't register now");
-  if (t.bracket) return enterBracket(t, person, 1, flight);
+  if (t.bracket) return enterBracket(t, person, 1, flight, atMs);
   const lane = laneOf(t, flight);
   atMs = Math.max(flightClock(t, lane), Math.min(atMs ?? flightClock(t, lane), closeFor(t, lane) - 1));
   return organise({ ...t, arrivals: withArrival(t.arrivals, { person, entry: 1, flight, atMs }) });
@@ -1821,7 +1858,10 @@ function movePlayer(t: Tournament, fromId: number, toId: number): Tournament {
  */
 function newDay(t: Tournament, endMs = 0): Tournament {
   const live = activeTables(t);
-  const clockMs = Math.max(endMs, ...live.map((x) => x.clockMs));
+  // A day that ends by levels: the last hands run a few minutes past the level's end, but the
+  // clock was stopped there, so the next day starts its first level with the full time on it.
+  // (A split Day 1's flights run on clocks of their own: there, the furthest table's.)
+  const clockMs = endMs > 0 && !splitFlights(t) ? endMs : Math.max(endMs, ...live.map((x) => x.clockMs));
   // Tomorrow is a split Day 2: each group of flights is bagged and redrawn among itself.
   const tomorrow = { options: t.options, day: t.day + 1 };
   const lanes = splitDay2(tomorrow) ? laneCount(tomorrow) : 1;
@@ -1855,7 +1895,7 @@ function newDay(t: Tournament, endMs = 0): Tournament {
         .forEach((chair, i) => (chairs[chair] = theirs[i]!));
       // Reuse a table still open; a group that needs one more than is left opens a new one.
       let table = spare.shift();
-      if (!table) opened.push((table = { ...emptyTable(t.tables.length + opened.length, seats, lane), clockMs }));
+      if (!table) opened.push((table = { ...emptyTable(t.tables.length + opened.length, seats, lane), clockMs, ...roomRotation(t.tables) }));
       newChairs.set(table.id, { chairs, lane });
     }
   }
@@ -2351,6 +2391,16 @@ function drawStage(t: Tournament, index: number, clockMs: number): Tournament {
  * stack; the match starts when the later of them is free (`dayStartMs` at the
  * start of a day), and the button is drawn.
  */
+/** How long a flight's late seat waits: the first round's level 1. */
+export const bracketLateMs = (round: Pick<BracketRound, "levels">, fallbackMs = 20 * 60_000) => round.levels[0]?.ms ?? fallbackMs;
+
+/** The flight's late seat: its last first-round match (highest section, then slot). */
+function isLateSeat(matches: readonly BracketMatch[], m: BracketMatch): boolean {
+  const firsts = matches.filter((x) => x.stage === m.stage && x.round === m.round);
+  const last = firsts.reduce((a, x) => (x.section > a.section || (x.section === a.section && x.slot > a.slot) ? x : a));
+  return last === m;
+}
+
 function seatMatches(t: Tournament, dayStartMs: number): Tournament {
   const b = t.bracket!;
   let next = t;
@@ -2360,8 +2410,13 @@ function seatMatches(t: Tournament, dayStartMs: number): Tournament {
     const [p0, p1] = m.players as [number, number];
     const at = [tableOf(next, p0), tableOf(next, p1)];
     const fed = matches.filter((x) => x.stage === m.stage && x.section === m.section && x.round === m.round - 1 && (x.slot === m.slot * 2 || x.slot === m.slot * 2 + 1));
-    const startMs = fed.length ? Math.max(...fed.map((x) => x.endMs ?? 0)) : dayStartMs;
     const round = t.options.bracket!.rounds[m.round - 1]!;
+    // A Day 1 flight's last first-round match holds its seat open for its first level: someone
+    // registering a little late (you) can still take it. Nobody comes, and it starts then.
+    // (Not a match you're already in: yours starts on time.)
+    const yours = [p0, p1].some((p) => next.players[p]!.isHero || next.players[p]!.person === t.options.heroId);
+    const lateSeat = !fed.length && !yours && bracketStages(t.options)[m.stage]!.flight !== null && isLateSeat(matches, m);
+    const startMs = fed.length ? Math.max(...fed.map((x) => x.endMs ?? 0)) : dayStartMs + (lateSeat ? bracketLateMs(round) : 0);
     let tables = next.tables.slice();
     const events: TourEvent[] = [];
     const live = at.filter((x): x is number => x !== null).sort((x, y) => x - y);
@@ -2498,7 +2553,7 @@ function swappable(t: Tournament, stage: number): number | null {
  * come, else in place of a newcomer whose first match hasn't started (they
  * leave the event, never having played a hand).
  */
-function enterBracket(t: Tournament, person: number, entry: number, flight: number): Tournament {
+function enterBracket(t: Tournament, person: number, entry: number, flight: number, atMs?: number): Tournament {
   const stage = bracketStages(t.options).find((s) => s.flight === flight)!;
   if (t.bracket!.stage < stage.index) return { ...t, arrivals: withArrival(t.arrivals, { person, entry, flight, atMs: tournamentClock(t) }) };
   const id = swappable(t, stage.index)!;
@@ -2507,7 +2562,17 @@ function enterBracket(t: Tournament, person: number, entry: number, flight: numb
   // Entries are counted as they are added: one changed in place is counted afresh.
   seatedCounts.delete(t.options);
   seatedCounts.delete(t.players);
-  return { ...t, players, events: [...t.events, { type: "register", player: id, table: tableOf(t, id)!, chair: t.tables[tableOf(t, id)!]!.chairs.indexOf(id), clockMs: tournamentClock(t), entry }] };
+  // Taking the flight's late seat: its match starts when you sit down, not when the seat would have given up waiting.
+  const at = tableOf(t, id)!;
+  const table = t.tables[at]!;
+  let tables = t.tables;
+  let bracket = t.bracket!;
+  if (atMs !== undefined && table.match !== undefined && atMs < table.clockMs) {
+    const startMs = Math.max(atMs, t.dayStartMs);
+    tables = t.tables.map((x) => (x.id === at ? { ...x, clockMs: startMs } : x));
+    bracket = { ...bracket, matches: bracket.matches.map((m, i) => (i === table.match ? { ...m, startMs } : m)) };
+  }
+  return { ...t, players, tables, bracket, events: [...t.events, { type: "register", player: id, table: at, chair: table.chairs.indexOf(id), clockMs: tournamentClock(t), entry }] };
 }
 
 /** What a player in a match knows: a heads-up match for its stacks, nothing paid until it's won (no ICM). */

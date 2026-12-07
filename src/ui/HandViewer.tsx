@@ -5,6 +5,7 @@
  * the down cards marked.
  */
 import { cardFromString } from "../engine/cards";
+import { drawStreetName } from "../engine/draw";
 import type { HandLog } from "../engine/handLog";
 import { isUpCard } from "../engine/stud";
 
@@ -49,11 +50,11 @@ export function HandViewer({ log, money, onClose }: { log: HandLog; money: (amou
   const dealt = log.hand.board ? log.hand.board.split(" ").length : 0;
   const full = log.hand.fullBoard ? log.hand.fullBoard.split(" ") : [];
   // Stud: no board (but the one community card when the deck ran short), a bring-in and limits.
-  const stud = ["STUD", "STUD8", "RAZZ"].includes(log.hand.variant);
+  const stud = ["STUD", "STUD8", "STUDHL", "RAZZ", "RAZZ27"].includes(log.hand.variant);
   // Draw games: no board; each betting round after the first follows a draw.
   const draw = ["27SD", "27TD", "PL27TD", "A5TD", "BADUGI", "5CD", "BADEUCY", "BADACEY"].includes(log.hand.variant);
   const streetName = (s: string) =>
-    draw ? (log.hand.variant === "27SD" || log.hand.variant === "5CD" ? (s === "preflop" ? "Before the draw" : "After the draw") : ({ preflop: "Before the draw", flop: "First draw", turn: "Second draw", river: "Third draw" } as Record<string, string>)[s] ?? s) : STREET_NAMES[s] ?? s;
+    draw ? drawStreetName(log.hand.variant === "27SD" ? 1 : log.hand.variant === "5CD" ? 2 : 3, s) : STREET_NAMES[s] ?? s;
   const players = log.players.slice().sort((a, b) => a.seat - b.seat);
   return (
     <div className="card-backdrop" onClick={onClose}>

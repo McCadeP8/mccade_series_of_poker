@@ -159,13 +159,18 @@ describe("mental and skill group", () => {
   });
 
   it("wins more with higher Accuracy", () => {
-    // Same style, different accuracy, heads-up for many hands.
+    // Same style, different accuracy, heads-up for many hands. One 2,500-hand
+    // match swings by about 2,500 chips either way, so add up six.
     const sharp = withSkills({ accuracy: 95 });
     const sloppy = withSkills({ accuracy: 5 });
-    const [a, b] = simulateTable([sharp, sloppy], { hands: 2500, seed: 5, equityTrials: 30 });
-    expect(a!.net).toBeGreaterThan(0);
-    expect(a!.net).toBe(-b!.net);
-  }, 60_000);
+    let total = 0;
+    for (let seed = 1; seed <= 6; seed++) {
+      const [a, b] = simulateTable([sharp, sloppy], { hands: 2500, seed, equityTrials: 30 });
+      expect(a!.net).toBe(-b!.net);
+      total += a!.net;
+    }
+    expect(total).toBeGreaterThan(0);
+  }, 180_000);
 
   it("bluffs more into players who fold a lot, by Adaptability", () => {
     // A flop checked to the bot heads-up, holding nothing.
@@ -258,5 +263,81 @@ describe("gambling as re-entry closes", () => {
     expect(end).toBeCloseTo(2 * half);
     expect(end).toBeGreaterThan(0.5);
     expect(gambleFactor(skills, info(0, 0.1))).toBeLessThan(0.1);
+  });
+});
+
+describe("the nuts on the river", () => {
+  it("always raises in Hold'em, however deep and whatever its skills (a real 300 BB hand: the nut flush folded to a check-raise)", () => {
+    // Seats: 0 small blind, 3 opens, 6 and 8 call; checked to the river, 6 bets, 0 raises.
+    let hand: Hand = dealHand({ stacks: Array(9).fill(30000), button: 8, smallBlind: 50, bigBlind: 100, seed: 1 });
+    const check = { type: "check" } as const;
+    const script = [
+      { type: "fold" }, { type: "raise", to: 290 }, { type: "fold" }, { type: "fold" },
+      { type: "call" }, { type: "fold" }, { type: "call" }, { type: "call" }, { type: "fold" },
+      check, check, check, check, check, check, check, check,
+      check, check, { type: "raise", to: 830 }, { type: "fold" }, { type: "raise", to: 3600 }, { type: "fold" },
+    ] as const;
+    for (const action of script) hand = actInHand(hand, action);
+    hand = { ...hand, board: cards("4h 7h Qh 2d 9h"), holeCards: hand.holeCards.map((h, i) => (i === 6 ? cards("Qc Ah") : i === 0 ? cards("4s Th") : h)) };
+    const legal = legalActions(hand.betting)!;
+    expect(legal.seat).toBe(6);
+    const rng = createRng(9);
+    let raises = 0;
+    for (let i = 0; i < 400; i++) {
+      const skills = Object.fromEntries(SKILL_NAMES.map((name) => [name, Math.round(5 + rng() * 90)])) as unknown as Skills;
+      const action = chooseSkilledAction(botView(hand, 6), legal, skills, rng, {});
+      if (action.type === "raise" && action.to > legal.minRaiseTo - 1) raises++;
+    }
+    expect(raises).toBe(400);
+  });
+
+  it("never folds a full house that is the nuts (a real hand: A-K on A-K-K-Q-A folded to a river bet)", () => {
+    // Seats: 0 small blind, 1 big blind, 2 UTG ... 7 button. UTG+1 opens, UTG+2, the button and the big blind call;
+    // UTG+2 bets the flop and the turn, the button calls; UTG+2 checks the river and the button bets.
+    let hand: Hand = dealHand({ stacks: Array(8).fill(10000), button: 7, smallBlind: 50, bigBlind: 100, ante: 100, anteType: "bigBlind", seed: 1 });
+    const script = [
+      { type: "fold" }, { type: "raise", to: 290 }, { type: "call" }, { type: "fold" }, { type: "fold" }, { type: "call" }, { type: "fold" }, { type: "call" },
+      { type: "check" }, { type: "check" }, { type: "raise", to: 820 }, { type: "call" }, { type: "fold" }, { type: "fold" },
+      { type: "raise", to: 1840 }, { type: "call" },
+      { type: "check" }, { type: "raise", to: 5250 },
+    ] as const;
+    for (const action of script) hand = actInHand(hand, action);
+    hand = { ...hand, board: cards("Ac Kc Kd Qs Ah"), holeCards: hand.holeCards.map((h, i) => (i === 4 ? cards("Ad Ks") : i === 7 ? cards("Kh 7h") : h)) };
+    const legal = legalActions(hand.betting)!;
+    expect(legal.seat).toBe(4);
+    const rng = createRng(11);
+    for (let i = 0; i < 300; i++) {
+      const skills = Object.fromEntries(SKILL_NAMES.map((name) => [name, Math.round(5 + rng() * 90)])) as unknown as Skills;
+      expect(chooseSkilledAction(botView(hand, 4), legal, skills, rng, {}).type).toBe("raise");
+    }
+  });
+
+  it("always raises in Pot-Limit Omaha, and calls in Omaha Hi-Lo, where the best high can be quartered", () => {
+    // Heads-up, checked to the river; the first to act there bets and the nut flush faces it.
+    const riverSpot = (game: "omaha" | "omaha8") => {
+      let hand: Hand = dealHand({ stacks: [20000, 20000], button: 0, smallBlind: 50, bigBlind: 100, seed: 3, game, potLimit: true });
+      while (hand.betting.street !== "river") {
+        const legal = legalActions(hand.betting)!;
+        hand = actInHand(hand, legal.callAmount > 0 ? { type: "call" } : { type: "check" });
+      }
+      const bettor = hand.betting.toAct!;
+      hand = actInHand(hand, { type: "raise", to: 150 });
+      const hero = hand.betting.toAct!;
+      const holeCards = hand.holeCards.map((h, i) => (i === hero ? cards("Ah Kh 3c 3d") : i === bettor ? cards("Th 8h Jc Js") : h));
+      return { hand: { ...hand, board: cards("4h 7h Qh 2d 9h"), holeCards }, hero };
+    };
+    const actions = (game: "omaha" | "omaha8") => {
+      const { hand, hero } = riverSpot(game);
+      const legal = legalActions(hand.betting)!;
+      const rng = createRng(4);
+      const seen = new Set<string>();
+      for (let i = 0; i < 200; i++) {
+        const skills = Object.fromEntries(SKILL_NAMES.map((name) => [name, Math.round(5 + rng() * 90)])) as unknown as Skills;
+        seen.add(chooseSkilledAction(botView(hand, hero), legal, skills, rng, {}).type);
+      }
+      return [...seen];
+    };
+    expect(actions("omaha")).toEqual(["raise"]);
+    expect(actions("omaha8")).toEqual(["call"]);
   });
 });

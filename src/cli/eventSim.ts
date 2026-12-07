@@ -15,6 +15,7 @@ import { bankAfter, TIME_BANK_MS, TURN_DELAY_MS } from "../game/clock";
 import { clockText, handLogSink, newTournament, playerToAct, seatedPerson, playOut, startingPlayers, totalEntries, tourInfo, type Decider } from "../game/tournament";
 import { eventOptions, readLibrary } from "../events/library";
 import { levelNumberAt } from "../game/session";
+import { fieldGames } from "../game/mixed";
 import { drawField } from "../players/field";
 import { drawTeams, memberOf } from "../players/teams";
 import { isExpertIn, playSkills, SPECIALTY_NAMES, specialtyOf } from "../players/expertise";
@@ -56,8 +57,8 @@ for (let run = 0; run < RUNS; run++) {
   const entries = totalEntries({ ...base, seed });
   // Tag Team: two people to an entry (persons 0..entries-1, then each one's partner).
   const people = base.tagTeam
-    ? drawTeams(pool, entries, seed, base.fieldToughness ?? 0, base.buyInDollars, base.game ?? "holdem")
-    : drawField(pool, entries, seed, base.fieldToughness ?? 0, base.buyInDollars, base.game ?? "holdem");
+    ? drawTeams(pool, entries, seed, base.fieldToughness ?? 0, base.buyInDollars, fieldGames(base))
+    : drawField(pool, entries, seed, base.fieldToughness ?? 0, base.buyInDollars, fieldGames(base));
   const rng = createRng(seed);
   const banks: number[] = [];
   const decide: Decider = (t, tableId, legal) => {

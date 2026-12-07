@@ -194,6 +194,17 @@ export function playSkills(p: Pick<Player, "id" | "overall" | "skills">, game: G
 }
 
 /**
+ * A mixed event: how much a player wants to play all of its games, the
+ * geometric mean of each game's weight (a Stud and Razz expert is keen on
+ * H.O.R.S.E., a Hold'em specialist who would skip three of its five games isn't).
+ */
+export function mixEntryWeight(p: Pick<Player, "id" | "overall" | "skills">, games: readonly GameKind[]): number {
+  const list = [...new Set(games)];
+  if (list.length === 0) return 1;
+  return Math.exp(list.reduce((t, g) => t + Math.log(entryWeight(p, g)), 0) / list.length);
+}
+
+/**
  * How much more (or less) likely a player is to enter an event of this game,
  * as a weight on the field draw: experts favour their own game (and an
  * Omaha expert the other kind of Omaha a little), Hold'em experts mostly skip

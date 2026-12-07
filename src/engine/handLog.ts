@@ -391,7 +391,7 @@ const VARIANTS: Record<Variant, Pick<HandConfig, "game" | "limit" | "potLimit">>
   PL27TD: { game: "triple27", potLimit: true },
   A5TD: { game: "tripleA5", limit: true },
   BADUGI: { game: "badugi", limit: true },
-  "5CD": { game: "draw5" },
+  "5CD": { game: "draw5", potLimit: true },
   BADEUCY: { game: "badeucy", limit: true },
   BADACEY: { game: "badacey", limit: true },
 };
