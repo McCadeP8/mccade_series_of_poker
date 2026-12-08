@@ -3,7 +3,8 @@ import { createRng } from "../engine/rng";
 import { createPlayer } from "../players/createPlayer";
 import { TIME_BANK_MS } from "./clock";
 import { runJob, type FieldInit } from "./offscreen";
-import { dealAt, EIGHTEEN_PLAYER, isTournamentOver, newTournament, placeIn, tableOf } from "./tournament";
+import { chooseRandomAction } from "../bots/randomBot";
+import { advanceTables, canDeal, dayEndFor, dealAt, EIGHTEEN_PLAYER, isTournamentOver, newTournament, placeIn, playerToAct, tableOf, type Decider } from "./tournament";
 
 const field = (n: number): FieldInit => {
   const rng = createRng(5);
@@ -28,6 +29,29 @@ describe("background jobs", () => {
     expect(after.some((b, i) => b !== banks[i])).toBe(true);
     // The input is left alone (it is the page's state).
     expect(banks.every((b) => b === TIME_BANK_MS)).toBe(true);
+  });
+
+  it("flights on their own dates: once your flight's day is over, the others play theirs (with progress), then Day 2 starts", () => {
+    // A real hang: #11's Day 1A ended and the game sat still, as Day 1B starts a day later on the calendar.
+    const init = field(40);
+    let t = newTournament({ ...EIGHTEEN_PLAYER, seed: 12, names, heroId: 0, flights: 2, dayLevels: [2, 2], flightOffsetMs: [0, 24 * 3_600_000] });
+    const rng = createRng(12);
+    // Day 1A to its end, you folding or checking; Day 1B hasn't started.
+    const decide: Decider = (x, tableId, legal) => {
+      const you = playerToAct(x, tableId) === 0;
+      return { action: you ? (legal.canCheck ? { type: "check" } : { type: "fold" }) : chooseRandomAction(legal, rng), ms: 3000 };
+    };
+    t = advanceTables(t, decide, [dayEndFor(t, { flight: 0 }), 0], null, true);
+    const mine = tableOf(t, 0)!;
+    expect(t.players[0]!.stack).toBeGreaterThan(0);
+    expect(t.day).toBe(1);
+    expect(canDeal(t, mine)).toBe(false);
+    const seen: string[] = [];
+    const { tour } = runJob(init, { kind: "between", tour: t, tableId: mine, banks: Array.from({ length: 36 }, () => TIME_BANK_MS) }, createRng(13), (p) => p.flights && seen.push(p.flights.names));
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen[0]).toBe("Day 1B");
+    expect(tour.day).toBe(2);
+    expect(tableOf(tour, 0)).not.toBeNull();
   });
 
   it("once you're out: plays everyone else to a winner, reporting progress", () => {

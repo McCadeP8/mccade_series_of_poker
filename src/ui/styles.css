@@ -163,7 +163,11 @@ body {
   text-transform: uppercase;
 }
 
-.board { display: flex; gap: clamp(4px, 0.6vw, 8px); }
+.board { display: flex; --board-gap: clamp(4px, 0.6vw, 8px); gap: var(--board-gap); }
+/* Sort Cards: the flop slides into order, highest first, once it has landed. */
+.board-slot { display: flex; }
+.board-sorting { animation: board-sort 0.35s ease var(--sort-delay, 0ms) both; }
+@keyframes board-sort { from { translate: 0 0; } to { translate: var(--sort-x) 0; } }
 /* Board cards shrink with the table so logo, cards and pot always fit inside the line. */
 .board .card { --card-w: min(clamp(38px, 4.8vw, 68px), 23cqh); }
 /* Double Board Bomb Pot: two boards, one above the other, a little smaller so both fit. */
@@ -772,7 +776,7 @@ body {
   100% { box-shadow: 0 0 0 3px rgba(47, 158, 107, 0.5), 0 0 12px rgba(47, 158, 107, 0.4); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .deal-in, .board-in, .burn-in, .bet-in, .bet-sweep, .pot-award, .seat-active .plate, .seat-winner .plate { animation-duration: 1ms !important; animation-delay: 0ms !important; }
+  .deal-in, .board-in, .board-sorting, .burn-in, .bet-in, .bet-sweep, .pot-award, .seat-active .plate, .seat-winner .plate { animation-duration: 1ms !important; animation-delay: 0ms !important; }
 }
 
 /* After a showdown: the winning five lift and glow, the other cards fade. */

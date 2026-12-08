@@ -13,7 +13,7 @@ import { advanceEvent } from "../series/world";
 import type { EventTimes } from "../series/timetable";
 import type { Player } from "../players/createPlayer";
 import { bankAfter, finalTableBanks, refillBanks, TIME_BANK_MS, TURN_DELAY_MS } from "./clock";
-import { seatedPerson, flightClock, laneOf, sameMoment, advanceTables, handLogSink, isTournamentOver, latestEntry, organise, pendingEntryMs, playersLeft, tournamentClock, playerToAct, playOut, readyTable, tableOf, tourInfo, type Decider, type Tournament } from "./tournament";
+import { activeTables, canDeal, dayEndFor, laneCount, laneName, splitFlights, seatedPerson, flightClock, laneOf, sameMoment, advanceTables, handLogSink, isTournamentOver, latestEntry, organise, pendingEntryMs, playersLeft, tournamentClock, playerToAct, playOut, readyTable, tableOf, tourInfo, type Decider, type Tournament } from "./tournament";
 import { highlightsFrom, type Highlights } from "../series/review";
 
 type Skills = Player["skills"];
@@ -60,6 +60,8 @@ export interface Progress {
   readonly handsDealt: number;
   /** The tournament clock, while you wait to be seated. */
   readonly clockMs?: number;
+  /** Your flight's day is over and the others are still playing theirs: which (as "Day 1B"), and where they've got to. */
+  readonly flights?: { readonly names: string; readonly startMs: number; readonly levelClockMs: number; readonly dayEndMs: number };
 }
 
 /**
@@ -116,6 +118,39 @@ function withClockRules(before: Tournament, after: Tournament, banks: number[]):
   return out;
 }
 
+/** A split day's lanes still playing while yours is done for the day (your table can't deal). Empty when that isn't so. */
+function lanesStillToPlay(t: Tournament, tableId: number): number[] {
+  const table = t.tables[tableId];
+  if (!table || !splitFlights(t) || canDeal(t, tableId) || isTournamentOver(t)) return [];
+  if (table.clockMs < dayEndFor(t, table)) return [];
+  const done = (lane: number) => activeTables(t).filter((x) => x.flight === lane).every((x) => x.clockMs >= dayEndFor(t, x));
+  return Array.from({ length: laneCount(t) }, (_, f) => f).filter((f) => f !== table.flight && !done(f));
+}
+
+/** Plays the other lanes to the end of the day, ten minutes of their clocks at a time (so progress shows), until the day ends. */
+function playOtherFlights(t: Tournament, tableId: number, decide: Decider, onProgress?: (p: Progress) => void): Tournament {
+  let tour = t;
+  const day = tour.day;
+  for (let guard = 0; guard < 5000 && tour.day === day && !isTournamentOver(tour); guard++) {
+    const lanes = lanesStillToPlay(tour, tableId);
+    if (lanes.length === 0) break;
+    const before = Array.from({ length: laneCount(tour) }, (_, f) => flightClock(tour, f));
+    const until = before.map((c, f) => (lanes.includes(f) ? c + 10 * 60_000 : c));
+    tour = organise(advanceTables(tour, decide, until, "hero", true));
+    if (tour.day !== day) break;
+    const lane = lanes[0]!;
+    onProgress?.({
+      playersLeft: playersLeft(tour),
+      entries: tour.players.length,
+      handsDealt: tour.handsDealt,
+      flights: { names: lanes.map((f) => `Day ${day}${laneName(tour, f)}`).join(" and "), startMs: day === 1 ? 0 : tour.dayStartMs, levelClockMs: flightClock(tour, lane), dayEndMs: dayEndFor(tour, { flight: lane }) },
+    });
+    const after = Array.from({ length: laneCount(tour) }, (_, f) => flightClock(tour, f));
+    if (after.every((c, f) => c === before[f])) break; // nothing more can happen
+  }
+  return tour;
+}
+
 function runJobInner(init: FieldInit, job: Job, rng: () => number, onProgress?: (p: Progress) => void): JobResult {
   const banks = job.banks.slice();
   if (job.kind === "series") {
@@ -152,8 +187,16 @@ function runJobInner(init: FieldInit, job: Job, rng: () => number, onProgress?: 
       }
       // Moves and table breaks happen between hands; then your table gets ready to deal (waiting on the others if it must).
       tour = readyTable(tour, job.tableId, decide);
-      const at = (hero < 0 ? null : tableOf(tour, hero)) ?? job.tableId;
+      let at = (hero < 0 ? null : tableOf(tour, hero)) ?? job.tableId;
       if (at !== job.tableId) tour = readyTable(tour, at, decide);
+      // Flights on their own dates: your flight's day is over, and the others still have theirs to play
+      // (they don't start until later on the calendar, so catching up to your clock never moves them).
+      // They play to the end of the day here, then Day 2 starts.
+      if (lanesStillToPlay(tour, at).length > 0) {
+        tour = playOtherFlights(tour, at, decide, onProgress);
+        at = (hero < 0 ? null : tableOf(tour, hero)) ?? at;
+        tour = readyTable(tour, at, decide);
+      }
     } else if (job.kind === "wait") {
       const report = () => onProgress?.({ playersLeft: playersLeft(tour), entries: tour.players.length, handsDealt: tour.handsDealt, clockMs: tournamentClock(tour) });
       const before = latestEntry(tour, init.heroId);

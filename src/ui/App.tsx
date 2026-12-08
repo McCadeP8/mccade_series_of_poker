@@ -26,7 +26,7 @@ import { blindsFor, fieldGames, kindOf, mixGameName, mixShortName, rotationNext,
 import { drawTeams, memberOf } from "../players/teams";
 import { PartnerPicker } from "./PartnerPicker";
 import { playedBlinds, TAG_REASON_TEXT } from "../game/tagTeam";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { botView } from "../bots/botInput";
 import { chooseSkilledAction } from "../bots/skilledBot";
 import { loadPlayerPool } from "../players/pool";
@@ -1147,6 +1147,8 @@ function Game({
   const generation = useRef(0);
   /** The rest of the event being played out after you're done: how far it has got. */
   const [playingOut, setPlayingOut] = useState<Progress | null>(null);
+  /** Your flight's day is over and the other flights are playing theirs (on their own dates) before the next day. */
+  const [flightWait, setFlightWait] = useState<Progress | null>(null);
 
   const [tour, setTourState] = useState(start.tour);
   // The series time at your table: the background catcher brings the other events up to it.
@@ -1634,7 +1636,10 @@ function Game({
     let timer = 0;
     const started = Date.now();
     const gen = generation.current;
-    void runner.run({ kind: "between", tour, tableId, banks: banksRef.current }).then(({ tour: ready, banks: after, logs }) => {
+    void runner.run({ kind: "between", tour, tableId, banks: banksRef.current }, (p) => {
+      if (p.flights && !cancelled && gen === generation.current) setFlightWait(p);
+    }).then(({ tour: ready, banks: after, logs }) => {
+      setFlightWait(null);
       if (cancelled || gen !== generation.current) return;
       timer = window.setTimeout(() => {
         if (cancelled || gen !== generation.current) return;
@@ -2092,6 +2097,29 @@ function Game({
   const burns = stud || draw ? 0 : boardShown.length >= 5 ? 3 : boardShown.length >= 4 ? 2 : boardShown.length >= 3 ? 1 : 0;
   // In a runout from preflop the flop comes a card a second, so its cards don't stagger.
   const flopTogether = !(runoutFrom !== null && runoutFrom < 3);
+  /**
+   * Sort Cards: a board card in its slot. Once the flop's three cards have landed,
+   * they slide into order, highest first (the turn and river stay where they land).
+   */
+  const flopSlot = (board: readonly Card[], index: number, key: string, view: ReactNode, extraMs = 0) => {
+    const sorted = display.sortCards && index < 3 && board.length >= 3;
+    let shift = 0;
+    if (sorted) {
+      const order = [0, 1, 2].sort((a, b) => board[b]!.rank - board[a]!.rank || a - b);
+      shift = order.indexOf(index) - index;
+    }
+    // After the last flop card has landed (0.42 s), and a moment to see it.
+    const after = BURN_LEAD + (flopTogether ? 2 * BOARD_STEP : 0) + 420 + 300 + extraMs;
+    return (
+      <span
+        key={key}
+        className={`board-slot${sorted && shift !== 0 ? " board-sorting" : ""}`}
+        style={{ "--sort-x": `calc(${shift} * (100% + var(--board-gap)))`, "--sort-delay": `${after}ms` } as CSSProperties}
+      >
+        {view}
+      </span>
+    );
+  };
   const streetKey = `${session.handNumber}-${betting.street}-${result ? "end" : "live"}`;
   if (liveBets.current.key !== streetKey) {
     if (liveBets.current.items.length > 0) sweeping.current = { key: liveBets.current.key, items: liveBets.current.items };
@@ -2439,7 +2467,7 @@ function Game({
                     if (!card) return <span key={index} className="card card-empty" />;
                     // The flop's three cards land one after another, after the burn.
                     const delay = BURN_LEAD + (index < 3 && flopTogether ? index * BOARD_STEP : 0);
-                    return (
+                    const view = (
                       <CardView
                         key={`${session.handNumber}-b${index}`}
                         card={card}
@@ -2447,6 +2475,7 @@ function Game({
                         style={{ "--board-delay": `${delay}ms` } as CSSProperties}
                       />
                     );
+                    return stud || draw ? view : flopSlot(boardShown, index, `${session.handNumber}-b${index}`, view);
                   })}
                   {sidePots.length > 0 && (
                     // Side pots sit beside the board, each with what's in it.
@@ -2469,13 +2498,17 @@ function Game({
                       const card = boardShown2[index];
                       if (!card) return <span key={index} className="card card-empty" />;
                       const delay = BURN_LEAD + (index < 3 && flopTogether ? index * BOARD_STEP : 0) + 120;
-                      return (
+                      return flopSlot(
+                        boardShown2,
+                        index,
+                        `${session.handNumber}-c${index}`,
                         <CardView
                           key={`${session.handNumber}-c${index}`}
                           card={card}
                           className={"board-in" + highlight(card, "board2")}
                           style={{ "--board-delay": `${delay}ms` } as CSSProperties}
-                        />
+                        />,
+                        120,
                       );
                     })}
                   </div>
@@ -2893,6 +2926,22 @@ function Game({
                 <div style={{ width: `${Math.round((100 * (playingOut.entries - playingOut.playersLeft)) / Math.max(1, playingOut.entries - 1))}%` }} />
               </div>
             )}
+          </div>
+        </div>
+      )}
+      {flightWait?.flights && (
+        <div className="card-backdrop">
+          <div className="player-card moment playing-out" role="status" aria-label="The other flights are playing">
+            <div className="moment-title">Chips Bagged</div>
+            <p className="moment-text">
+              Your flight's day is over: you bag {chips(tour.players[HERO]?.stack ?? 0)}. {flightWait.flights.names} {flightWait.flights.names.includes(" and ") ? "are" : "is"} being played before Day {tour.day + 1}.
+            </p>
+            <p className="moment-text">
+              {flightWait.playersLeft.toLocaleString()} of {flightWait.entries.toLocaleString()} players left · {flightWait.handsDealt.toLocaleString()} hands dealt
+            </p>
+            <div className="playing-out-bar">
+              <div style={{ width: `${Math.min(100, Math.round((100 * (flightWait.flights.levelClockMs - flightWait.flights.startMs)) / Math.max(1, flightWait.flights.dayEndMs - flightWait.flights.startMs)))}%` }} />
+            </div>
           </div>
         </div>
       )}
