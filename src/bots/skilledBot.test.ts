@@ -312,6 +312,27 @@ describe("the nuts on the river", () => {
     }
   });
 
+  it("never folds for a tiny price (a real hand: A-8 folded to a 4 BB all-in raise over its own 76 BB river bet)", () => {
+    // Heads-up, called down to the river. Seat 0 (A-8, top pair) bets big; seat 1 raises all-in for a little more.
+    let hand: Hand = dealHand({ stacks: [30000, 10500], button: 0, smallBlind: 50, bigBlind: 100, seed: 5 });
+    while (hand.betting.street !== "river") {
+      const legal = legalActions(hand.betting)!;
+      hand = actInHand(hand, legal.callAmount > 0 ? { type: "call" } : { type: "check" });
+    }
+    if (hand.betting.toAct === 1) hand = actInHand(hand, { type: "check" });
+    hand = actInHand(hand, { type: "raise", to: 10000 });
+    hand = actInHand(hand, { type: "raise", to: 10400 });
+    hand = { ...hand, board: cards("9d Ah 5d 4h Js"), holeCards: [cards("As 8c"), cards("Ac Qd")] };
+    const legal = legalActions(hand.betting)!;
+    expect(legal.seat).toBe(0);
+    expect(legal.callAmount).toBe(400);
+    const rng = createRng(8);
+    for (let i = 0; i < 300; i++) {
+      const skills = Object.fromEntries(SKILL_NAMES.map((name) => [name, Math.round(5 + rng() * 90)])) as unknown as Skills;
+      expect(chooseSkilledAction(botView(hand, 0), legal, skills, rng, {}).type).toBe("call");
+    }
+  });
+
   it("always raises in Pot-Limit Omaha, and calls in Omaha Hi-Lo, where the best high can be quartered", () => {
     // Heads-up, checked to the river; the first to act there bets and the nut flush faces it.
     const riverSpot = (game: "omaha" | "omaha8") => {

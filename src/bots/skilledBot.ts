@@ -457,6 +457,9 @@ export function chooseSkilledAction(
   // The nuts on the river, facing a bet: decided before anything else (even a blunder).
   const nuts = preflop ? null : riverNuts(ctx);
   if (nuts) return nuts;
+  // A call that costs next to nothing against the pot: decided before anything else too.
+  const cheap = preflop ? null : cheapCall(ctx);
+  if (cheap) return cheap;
 
   // A sloppy player now and then simply makes a bad play.
   if (rng() < (1 - s("accuracy")) * 0.08) {
@@ -491,6 +494,23 @@ function riverNuts(ctx: Ctx): Action | null {
     return raiseTo(ctx, legal.callAmount * 2.5 + committedNow(ctx) + pot * sizing * 0.5);
   }
   return { type: "call" };
+}
+
+/** Below this price (the call's share of the pot after calling) a call is all but free: 19 to 1 or better. */
+const CHEAP_PRICE = 0.05;
+
+/**
+ * Facing a bet that costs almost nothing against the pot, such as a small
+ * all-in raise over a big river bet. Nobody folds a hand with any chance there:
+ * the usual weighing adds worries (big pot, stack in it) that can outweigh a
+ * price this good, so it's handled here. Only a hand that can hardly win folds:
+ * one whose equity is under half the price. null when it doesn't apply.
+ */
+function cheapCall(ctx: Ctx): Action | null {
+  if (ctx.legal.callAmount <= 0) return null;
+  const price = ctx.input.potOdds!;
+  if (price >= CHEAP_PRICE) return null;
+  return ctx.equity > price * 0.5 ? { type: "call" } : null;
 }
 
 /**
