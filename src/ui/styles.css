@@ -1564,6 +1564,7 @@ body {
 .paused-box { display: grid; gap: 10px; justify-items: center; text-align: center; max-width: 360px; padding: 22px 26px; border-radius: 14px; background: #12306e; color: #e8eefc; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5); }
 .paused-box b { font-size: 22px; letter-spacing: 0.04em; }
 .struct-day-end td { text-align: center; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #ffd479; background: rgba(255, 212, 121, 0.08); border-top: 1px solid rgba(255, 212, 121, 0.35); }
+.struct-cash td { color: #7ee2a8; background: rgba(126, 226, 168, 0.08); border-top-color: rgba(126, 226, 168, 0.35); }
 .struct-days { margin: 4px 0 10px; }
 
 /* The bracket of a heads-up event (in place of the leaderboard). */

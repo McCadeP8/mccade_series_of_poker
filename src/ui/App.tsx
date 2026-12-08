@@ -21,6 +21,7 @@ import { bestHighFive, describeLow, isDrawGame } from "../engine/games";
 import { acesHigh, describeDraw, DRAW_NAMES, drawRounds, drawStreetName, isSplitDraw, type DrawGame } from "../engine/draw";
 import { isStud, isStudLow, isUpCard } from "../engine/stud";
 import { eventOptions as libraryEventOptions, isTagTeam, parseCsv, PLAYABLE_GAMES, readLibrary } from "../events/library";
+import { estimatedCashLevel } from "../events/cashing";
 import { quickGameOptions, type QuickGameDef, type QuickGameSetup } from "../events/quickGames";
 import { blindsFor, fieldGames, kindOf, mixGameName, mixShortName, rotationNext, rotationPosition, rotationView } from "../game/mixed";
 import { drawTeams, memberOf } from "../players/teams";
@@ -3140,6 +3141,15 @@ function Game({
           projected={tour.registrationOpen && !tour.bracket}
           buyIn={options.buyIn ?? 1}
           dayEnds={tour.bracket ? [] : dayEndsPlan(tour)}
+          cashing={(() => {
+            // When the money comes: where it did, or a guess from the structure (on the entries so far once registration has closed).
+            if (tour.bracket || !LIBRARY_EVENT || !tour.payouts.length) return undefined;
+            const paid = tour.payouts.length;
+            const money = tour.events.find((x) => x.type === "money");
+            if (money) return { level: levelNumberAt(tour.options, money.clockMs) + 1, done: true, paid };
+            const level = estimatedCashLevel(tour.registrationOpen ? LIBRARY_EVENT : { ...LIBRARY_EVENT, expectedEntries: tour.players.length, placesPaid: paid });
+            return level === null ? undefined : { level, done: false, paid };
+          })()}
           registrationEnd={(() => {
             // When late registration closes, on your flight's level clock: at a level's end, or partway into one.
             if (tour.bracket || lateClose === undefined) return undefined;

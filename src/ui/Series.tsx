@@ -14,7 +14,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { EventDef } from "../events/library";
 import { levelLengthMs, levelStartMs } from "../game/session";
 import type { Player } from "../players/createPlayer";
-import { bracketLateMs, totalEntries, canReEnter, canRegister, entriesOf, flightLateReg, flightLetter, flightLevels, latestEntry, pendingEntryMs, reEnter, registerLate, tournamentClock, type Tournament } from "../game/tournament";
+import { bracketLateMs, payoutsFor, totalEntries, canReEnter, canRegister, entriesOf, flightLateReg, flightLetter, flightLevels, latestEntry, pendingEntryMs, reEnter, registerLate, tournamentClock, type Tournament } from "../game/tournament";
 import { eventOptions } from "../events/library";
 import { cantAfford, finishEvent, isBusto, pendingEvent, pendingOf, resultKey, type CalendarEvent, type Career, type EntryOutcome, type ReEntryChoice } from "../career/career";
 import { gridOf, type HandRow } from "../career/handRows";
@@ -28,6 +28,10 @@ import { anyBehind, catchUpNow, currentWorld, flushWorld, kick, openWorld, patch
 import { clockParts, type EventTimes } from "../series/timetable";
 import type { BotStats } from "../bots/skillStats";
 import { EventDashboard, LiveEventView } from "./EventDashboard";
+import { Structure } from "./Structure";
+import { estimatedCashLevel } from "../events/cashing";
+import { isStudGame } from "../engine/games";
+import { createPortal } from "react-dom";
 
 const money = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
 const count = (n: number) => Math.round(n).toLocaleString("en-US");
@@ -105,6 +109,8 @@ export function SeriesScreen({
   const [partnerFor, setPartnerFor] = useState<{ e: EventDef; entryMs: number | null; flight?: number } | null>(null);
   /** The finished event whose dashboard is open. */
   const [reviewing, setReviewing] = useState<number | null>(null);
+  /** An event still to come whose structure is open. */
+  const [structureOf, setStructureOf] = useState<number | null>(null);
   /** An event under way whose current state is open (it becomes its review once it's over). */
   const [watching, setWatching] = useState<number | null>(null);
   const [catching, setCatching] = useState<CatcherStatus | null>(null);
@@ -351,6 +357,7 @@ export function SeriesScreen({
           if (!ev.tour) return null;
           return <LiveEventView e={def} ev={ev} live={liveSummary(ev.tour, world.clock, times)} times={times} onClose={close} />;
         })()}
+      {structureOf !== null && defOf(structureOf) && <FutureStructure e={defOf(structureOf)!} times={timesOf(defOf(structureOf)!, world.season)} onClose={() => setStructureOf(null)} />}
       {busy && !hidden && <BusyPopup busy={busy} onHide={() => setHidden(true)} />}
       {partnerFor &&
         (() => {
@@ -404,6 +411,7 @@ export function SeriesScreen({
               simulating={catching?.eventNumber === c.number}
               onReview={() => setReviewing(c.number)}
               onWatch={() => setWatching(c.number)}
+              onStructure={() => setStructureOf(c.number)}
               onReturn={onContinue}
               onPick={() => setPicking(picking === c.number ? null : c.number)}
               onRegister={(ms, flight) => {
@@ -423,6 +431,51 @@ export function SeriesScreen({
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * An event still to come: its structure as the sheet has it, with the payouts
+ * projected on its expected entries, where each day ends, when registration
+ * closes and when the money should come.
+ */
+function FutureStructure({ e, times, onClose }: { e: EventDef; times: EventTimes | null; onClose: () => void }) {
+  const o = eventOptions(e);
+  const payouts = payoutsFor(e.expectedEntries, e.buyIn, o);
+  // Each day's end, from the sheet's levels per day (a day that ends at a player count says so).
+  const dayEnds: { day: number; afterLevel?: number; players?: number; done: boolean }[] = [];
+  let at: number | null = 0;
+  e.days.slice(0, -1).forEach((d, i) => {
+    const afterLevel: number | undefined = at !== null && d.levels !== undefined ? at + d.levels : undefined;
+    dayEnds.push({ day: i + 1, ...(afterLevel !== undefined ? { afterLevel } : {}), ...(d.playersLeft !== undefined ? { players: d.playersLeft } : {}), done: false });
+    at = afterLevel ?? null;
+  });
+  const cash = estimatedCashLevel(e);
+  const minutes = (e.levels[0]?.ms ?? 60 * 60_000) / 60_000;
+  return createPortal(
+    <Structure
+      levels={e.levels}
+      current={-1}
+      levelMinutes={minutes}
+      handsPerLevel={0}
+      timeLeft={null}
+      payouts={payouts}
+      buyIn={e.buyIn}
+      entries={e.expectedEntries}
+      projected
+      winners={[]}
+      dayEnds={dayEnds}
+      registrationEnd={e.lateRegCloseLevel > 0 ? { afterLevel: e.lateRegCloseLevel, done: false } : undefined}
+      cashing={cash !== null ? { level: cash, done: false, paid: payouts.length } : undefined}
+      limit={!!o.limit}
+      stud={isStudGame(o.game)}
+      note={`#${e.number} ${title(e.name)}${times ? ` · starts ${dateOnly(times.from)}, ${clockOnly(times.from)}` : ""} · ${count(e.startingStack)} chips · about ${count(e.expectedEntries)} entries expected`}
+      blinds={(n) => count(n)}
+      units={money}
+      ordinal={ordinal}
+      onClose={onClose}
+    />,
+    document.body,
   );
 }
 
@@ -462,6 +515,7 @@ function EventTileView({
   onRegister,
   onReview,
   onWatch,
+  onStructure,
   onReturn,
 }: {
   e: EventDef;
@@ -478,6 +532,8 @@ function EventTileView({
   onReview: () => void;
   /** Open the event's current state while it's under way. */
   onWatch: () => void;
+  /** Open the structure of an event still to come. */
+  onStructure: () => void;
   onRegister: (entryMs: number | null, flight?: number) => void;
   /** Back to your seat in this event. */
   onReturn: () => void;
@@ -545,7 +601,7 @@ function EventTileView({
       </div>
 
       {status === "soon" && (
-        <div className="series-stats">
+        <div className="series-stats series-stats-open" onClick={onStructure} title="See the structure: blind levels, days, late registration, the money and projected payouts">
           <span>
             Projected <b>{count(e.expectedEntries)}</b> entries
           </span>
@@ -556,6 +612,9 @@ function EventTileView({
             <b>{count(e.placesPaid)}</b> paid
           </span>
           <span>Late registration through level {e.lateRegCloseLevel}</span>
+          <button className="sit-chip series-review" onClick={onStructure}>
+            Structure →
+          </button>
         </div>
       )}
 

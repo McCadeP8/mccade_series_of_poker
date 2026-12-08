@@ -55,6 +55,27 @@ export interface RegistrationEnd {
 
 const regEndText = (r: RegistrationEnd) => (r.intoMin !== undefined ? `End of Registration (${r.intoMin} min into level ${r.afterLevel})` : "End of Registration");
 
+/** When the money comes: the level it's guessed to come in, or the level it came in. */
+export interface Cashing {
+  /** The marker goes under this level (counted from 1). */
+  readonly level: number;
+  /** The bubble has burst (then `level` is where it did). */
+  readonly done: boolean;
+  readonly paid: number;
+}
+
+const cashText = (c: Cashing) => (c.done ? `In the Money (${c.paid.toLocaleString("en-US")} paid)` : `Estimated Cashing (${c.paid.toLocaleString("en-US")} paid)`);
+
+/** The cashing row under its level. */
+function cashRow(c: Cashing | undefined, level: number, cols: number) {
+  if (!c || c.level !== level) return [];
+  return [
+    <tr key="cash" className={`struct-day-end struct-cash${c.done ? " lvl-done" : ""}`}>
+      <td colSpan={cols}>{cashText(c)}</td>
+    </tr>,
+  ];
+}
+
 /** The End of Registration row under its level. */
 function regEndRow(r: RegistrationEnd | undefined, level: number, cols: number) {
   if (!r || r.afterLevel !== level) return [];
@@ -92,6 +113,7 @@ export function Structure({
   winners,
   dayEnds = [],
   registrationEnd,
+  cashing,
   note,
   limit = false,
   stud = false,
@@ -121,6 +143,8 @@ export function Structure({
   dayEnds?: readonly { day: number; afterLevel?: number; players?: number; done: boolean }[];
   /** When late registration closes: marked under that level like the end of a day, and listed above the levels. */
   registrationEnd?: RegistrationEnd;
+  /** When the money comes (guessed, or where it came): marked under its level, and listed above the levels. */
+  cashing?: Cashing;
   /** A line under the heading (a heads-up match: its day, round and section). */
   note?: string;
   /** Limit Hold'em: the bet sizes (small bet / big bet) in place of the ante. */
@@ -180,12 +204,17 @@ export function Structure({
           <section>
             <h3>Blind levels</h3>
             {rotation && <RotationOrder rotation={rotation} />}
-            {(dayEnds.length > 0 || registrationEnd) && (
+            {(dayEnds.length > 0 || registrationEnd || cashing) && (
               <ul className="dash-facts struct-days">
                 {registrationEnd && (
                   <li className={registrationEnd.done ? "lb-muted" : ""}>
                     Registration {registrationEnd.done ? "closed" : "closes"}{" "}
                     {registrationEnd.intoMin !== undefined ? `${registrationEnd.intoMin} minutes into level ${registrationEnd.afterLevel}` : `at the end of level ${registrationEnd.afterLevel}`}
+                  </li>
+                )}
+                {cashing && (
+                  <li className={cashing.done ? "lb-muted" : ""}>
+                    {cashing.done ? `The money came in level ${cashing.level}` : `The money should come around level ${cashing.level} (a guess from the structure)`}, {cashing.paid.toLocaleString("en-US")} paid
                   </li>
                 )}
                 {dayEnds.map((d) => (
@@ -200,7 +229,7 @@ export function Structure({
               </ul>
             )}
             {levels.some((l) => l.mixed) ? (
-              <MixedLevels levels={levels} current={current} levelMinutes={levelMinutes} handsPerLevel={handsPerLevel} timeLeft={timeLeft} dayEnds={dayEnds} registrationEnd={registrationEnd} blinds={blinds} game={rotation?.games[rotation.current] ?? ""} kind={rotation?.kind ?? "limit"} potLimit={rotation?.potLimit ?? false} />
+              <MixedLevels levels={levels} current={current} levelMinutes={levelMinutes} handsPerLevel={handsPerLevel} timeLeft={timeLeft} dayEnds={dayEnds} registrationEnd={registrationEnd} cashing={cashing} blinds={blinds} game={rotation?.games[rotation.current] ?? ""} kind={rotation?.kind ?? "limit"} potLimit={rotation?.potLimit ?? false} />
             ) : (
             <table className="lb-table">
               <thead>
@@ -227,6 +256,7 @@ export function Structure({
                       </td>
                     </tr>,
                     ...regEndRow(registrationEnd, i + 1, 5),
+                    ...cashRow(cashing, i + 1, 5),
                     ...ends.map((d) => (
                       <tr key={`day${d.day}`} className="struct-day-end">
                         <td colSpan={5}>
@@ -261,6 +291,7 @@ function MixedLevels({
   timeLeft,
   dayEnds,
   registrationEnd,
+  cashing,
   blinds,
   game,
   kind,
@@ -273,6 +304,7 @@ function MixedLevels({
   timeLeft: string | null;
   dayEnds: readonly { day: number; afterLevel?: number; players?: number }[];
   registrationEnd?: RegistrationEnd;
+  cashing?: Cashing;
   blinds: (amount: number, bigBlind: number) => string;
   game: string;
   kind: MixKind;
@@ -321,6 +353,7 @@ function MixedLevels({
                 </td>
               </tr>,
               ...regEndRow(registrationEnd, i + 1, heads.length + 2),
+              ...cashRow(cashing, i + 1, heads.length + 2),
               ...dayEnds
                 .filter((d) => d.afterLevel === i + 1)
                 .map((d) => (
