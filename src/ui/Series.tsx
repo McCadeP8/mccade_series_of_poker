@@ -27,7 +27,7 @@ import { loadWorld, newWorld, seriesOver, withNewEvents, worldEvents, type World
 import { anyBehind, catchUpNow, currentWorld, flushWorld, kick, openWorld, patchEvent, patchWorld, setHeroClock, startCatcher, subscribeCatcher, subscribeWorld, type CatcherStatus } from "../series/catcher";
 import { clockParts, type EventTimes } from "../series/timetable";
 import type { BotStats } from "../bots/skillStats";
-import { EventDashboard } from "./EventDashboard";
+import { EventDashboard, LiveEventView } from "./EventDashboard";
 
 const money = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
 const count = (n: number) => Math.round(n).toLocaleString("en-US");
@@ -105,6 +105,8 @@ export function SeriesScreen({
   const [partnerFor, setPartnerFor] = useState<{ e: EventDef; entryMs: number | null; flight?: number } | null>(null);
   /** The finished event whose dashboard is open. */
   const [reviewing, setReviewing] = useState<number | null>(null);
+  /** An event under way whose current state is open (it becomes its review once it's over). */
+  const [watching, setWatching] = useState<number | null>(null);
   const [catching, setCatching] = useState<CatcherStatus | null>(null);
   useEffect(() => subscribeCatcher(setCatching), []);
   const season = career.season;
@@ -338,6 +340,17 @@ export function SeriesScreen({
       {reviewing !== null && world.events[reviewing]?.final && defOf(reviewing) && timesOf(defOf(reviewing)!, world.season) && (
         <EventDashboard e={defOf(reviewing)!} ev={world.events[reviewing]!} times={timesOf(defOf(reviewing)!, world.season)!} career={career} profileId={careerKey.split(":")[0]!} onClose={() => setReviewing(null)} />
       )}
+      {watching !== null &&
+        (() => {
+          const ev = world.events[watching];
+          const def = defOf(watching);
+          const times = def ? timesOf(def, world.season) : null;
+          if (!ev || !def || !times) return null;
+          const close = () => setWatching(null);
+          if (ev.final) return <EventDashboard e={def} ev={ev} times={times} career={career} profileId={careerKey.split(":")[0]!} onClose={close} />;
+          if (!ev.tour) return null;
+          return <LiveEventView e={def} ev={ev} live={liveSummary(ev.tour, world.clock, times)} times={times} onClose={close} />;
+        })()}
       {busy && !hidden && <BusyPopup busy={busy} onHide={() => setHidden(true)} />}
       {partnerFor &&
         (() => {
@@ -390,6 +403,7 @@ export function SeriesScreen({
               disabled={!!busy}
               simulating={catching?.eventNumber === c.number}
               onReview={() => setReviewing(c.number)}
+              onWatch={() => setWatching(c.number)}
               onReturn={onContinue}
               onPick={() => setPicking(picking === c.number ? null : c.number)}
               onRegister={(ms, flight) => {
@@ -447,6 +461,7 @@ function EventTileView({
   onPick,
   onRegister,
   onReview,
+  onWatch,
   onReturn,
 }: {
   e: EventDef;
@@ -461,6 +476,8 @@ function EventTileView({
   onPick: () => void;
   /** Open the finished event's dashboard. */
   onReview: () => void;
+  /** Open the event's current state while it's under way. */
+  onWatch: () => void;
   onRegister: (entryMs: number | null, flight?: number) => void;
   /** Back to your seat in this event. */
   onReturn: () => void;
@@ -543,7 +560,7 @@ function EventTileView({
       )}
 
       {live && (
-        <div className="series-stats">
+        <div className="series-stats series-stats-open" onClick={onWatch} title="See where this event stands: chip counts, eliminations and hands so far">
           <span>
             <b>{count(live.playersLeft)}</b> left of {count(live.entries)}
           </span>
@@ -571,6 +588,9 @@ function EventTileView({
             Min cash {money(live.minCash)} · 1st {money(live.firstPrize)}
           </span>
           {regLeft !== null && live.registrationOpen && <span className="series-reg">Registration closes in {untilText(regLeft)}</span>}
+          <button className="sit-chip series-review" onClick={onWatch}>
+            Current state →
+          </button>
         </div>
       )}
 

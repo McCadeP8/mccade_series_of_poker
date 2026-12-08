@@ -15,8 +15,10 @@ import { loadEventHands } from "../career/handStore";
 import type { HandRow } from "../career/handRows";
 import { emptyStats, summarize } from "../bots/skillStats";
 import type { WorldEvent } from "../series/store";
-import { heroHighlight, type HandHighlight } from "../series/review";
+import { heroHighlight, type HandHighlight, type Highlights } from "../series/review";
 import { clockParts, type EventTimes } from "../series/timetable";
+import { HERO as HERO_PERSON, type LiveSummary } from "../series/world";
+import { placeIn } from "../game/tournament";
 import { LineChart } from "./Situations";
 
 const money = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
@@ -263,6 +265,46 @@ function EntryBars({ data }: { data: readonly { level: number; first: number; re
   );
 }
 
+
+/** The hands worth remembering: bad beats and coolers, the biggest pots, the best hands shown down. */
+function HighlightSections({ hl, onOpen }: { hl: Highlights; onOpen: (log: HandLog) => void }) {
+  if (hl.biggestPots.length === 0 && hl.badBeats.length === 0 && hl.bestHands.length === 0 && !(hl.coolers?.length ?? 0)) return null;
+  const setViewing = onOpen;
+  return (
+<>
+              {(hl.badBeats.length > 0 || (hl.coolers?.length ?? 0) > 0) && (
+                <section>
+                  <h3>Bad beats</h3>
+                  {hl.badBeats.length > 0 && (
+                    <>
+                      <h4 className="review-h">Suck-outs: all in as a big favourite, and lost</h4>
+                      <div className="dash-hands">{hl.badBeats.map((h, i) => <HandCard key={i} h={h} kind="beat" onOpen={setViewing} />)}</div>
+                    </>
+                  )}
+                  {(hl.coolers?.length ?? 0) > 0 && (
+                    <>
+                      <h4 className="review-h">Coolers: the best hands that came second at showdown</h4>
+                      <div className="dash-hands">{hl.coolers!.map((h, i) => <HandCard key={i} h={h} kind="cooler" onOpen={setViewing} />)}</div>
+                    </>
+                  )}
+                </section>
+              )}
+{hl.biggestPots.length > 0 && (
+                <section>
+                  <h3>Biggest pots</h3>
+                  <div className="dash-hands">{hl.biggestPots.map((h, i) => <HandCard key={i} h={h} kind="pot" onOpen={setViewing} />)}</div>
+                </section>
+              )}
+              {hl.bestHands.length > 0 && (
+                <section>
+                  <h3>Best hands shown down</h3>
+                  <div className="dash-hands">{hl.bestHands.map((h, i) => <HandCard key={i} h={h} kind="best" onOpen={setViewing} />)}</div>
+                </section>
+              )}
+            </>
+  );
+}
+
 export function EventDashboard({ e, ev, times, career, profileId, onClose }: { e: EventDef; ev: WorldEvent; times: EventTimes; career: Career; profileId: string; onClose: () => void }) {
   const [viewing, setViewing] = useState<HandLog | null>(null);
   const [query, setQuery] = useState("");
@@ -459,43 +501,157 @@ export function EventDashboard({ e, ev, times, career, profileId, onClose }: { e
             </>
           )}
 
-          {hl && (hl.biggestPots.length > 0 || hl.badBeats.length > 0 || hl.bestHands.length > 0) && (
-            <>
-              {(hl.badBeats.length > 0 || (hl.coolers?.length ?? 0) > 0) && (
-                <section>
-                  <h3>Bad beats</h3>
-                  {hl.badBeats.length > 0 && (
-                    <>
-                      <h4 className="review-h">Suck-outs: all in as a big favourite, and lost</h4>
-                      <div className="dash-hands">{hl.badBeats.map((h, i) => <HandCard key={i} h={h} kind="beat" onOpen={setViewing} />)}</div>
-                    </>
-                  )}
-                  {(hl.coolers?.length ?? 0) > 0 && (
-                    <>
-                      <h4 className="review-h">Coolers: the best hands that came second at showdown</h4>
-                      <div className="dash-hands">{hl.coolers!.map((h, i) => <HandCard key={i} h={h} kind="cooler" onOpen={setViewing} />)}</div>
-                    </>
-                  )}
-                </section>
-              )}
-{hl.biggestPots.length > 0 && (
-                <section>
-                  <h3>Biggest pots</h3>
-                  <div className="dash-hands">{hl.biggestPots.map((h, i) => <HandCard key={i} h={h} kind="pot" onOpen={setViewing} />)}</div>
-                </section>
-              )}
-              {hl.bestHands.length > 0 && (
-                <section>
-                  <h3>Best hands shown down</h3>
-                  <div className="dash-hands">{hl.bestHands.map((h, i) => <HandCard key={i} h={h} kind="best" onOpen={setViewing} />)}</div>
-                </section>
-              )}
-            </>
-          )}
+          {hl && <HighlightSections hl={hl} onOpen={setViewing} />}
         </div>
       </div>
       {viewing && (
         // Clicks in the hand viewer stay there (they would close the review behind it).
+        <div onClick={(x) => x.stopPropagation()}>
+          <HandViewer log={viewing} money={(n) => count(n)} onClose={() => setViewing(null)} />
+        </div>
+      )}
+    </div>,
+    document.body,
+  );
+}
+
+/**
+ * An event still being played, opened from its tile on the schedule: where it
+ * stands (day, level, players left, the money), the chip counts (top 20 and
+ * yours, with a search), who went out last, and the hands worth remembering
+ * so far. It follows the event as the series clock runs.
+ */
+export function LiveEventView({ e, ev, live, times, onClose }: { e: EventDef; ev: WorldEvent; live: LiveSummary; times: EventTimes; onClose: () => void }) {
+  const [viewing, setViewing] = useState<HandLog | null>(null);
+  const [query, setQuery] = useState("");
+  const t = ev.tour!;
+  const tile = (label: string, value: string, sub?: string) => (
+    <div className="dash-tile">
+      <div className="dash-tile-label">{label}</div>
+      <div className="dash-tile-value">{value}</div>
+      {sub && <div className="dash-tile-sub">{sub}</div>}
+    </div>
+  );
+  // Where each player sits now.
+  const tableOf = new Map<number, number>();
+  for (const table of t.tables) for (const id of table.chairs) if (id !== null) tableOf.set(id, table.id);
+  const alive = t.players.filter((p) => p.stack > 0).sort((a, b) => b.stack - a.stack);
+  const rankOf = new Map(alive.map((p, i) => [p.id, i + 1]));
+  const q = query.trim().toLowerCase();
+  const shown = q ? alive.filter((p) => p.name.toLowerCase().includes(q)).slice(0, 100) : alive.filter((p, i) => i < 20 || p.person === HERO_PERSON);
+  const bb = live.bigBlind;
+  const tables = new Set(tableOf.values()).size;
+  const mine = t.players.filter((p) => p.person === HERO_PERSON);
+  const busts = t.bustOrder.slice(-10).reverse();
+  const level = t.options.levels[Math.min(live.level, t.options.levels.length) - 1];
+  return createPortal(
+    <div className="card-backdrop" onClick={onClose}>
+      <div className="player-card dash" onClick={(x) => x.stopPropagation()} role="dialog" aria-label={`Event #${e.number} now`}>
+        <header className="player-card-head">
+          <div>
+            <div className="player-card-name">
+              #{e.number} {e.name.replace(/^#\d+\s*/, "")}
+            </div>
+            <div className="player-card-sub">
+              <span className="series-live-dot">Live</span> · Day {live.day}
+              {live.lane ?? ""} · Level {live.level}
+              {level ? ` · Blinds ${count(level.smallBlind)}/${count(level.bigBlind)}${level.ante ? ` · Ante ${count(level.ante)}` : ""}` : ""}
+              {live.bagged ? " · bagged for the night" : ""} · {clockParts(times.from).date} · {money(e.buyIn)} buy-in
+            </div>
+          </div>
+          <button className="player-card-close" onClick={onClose} aria-label="Close">
+            ×
+          </button>
+        </header>
+        <div className="player-card-body">
+          <div className="dash-tiles">
+            {tile("Players left", count(live.playersLeft), `of ${count(live.entries)} entries${live.registrationOpen ? " so far" : ""}`)}
+            {tile("Average stack", count(live.averageStack), bb ? `${Math.round(live.averageStack / bb)} BB` : undefined)}
+            {tile("Prize pool", money(live.prizePool), `${count(live.placesPaid)} paid${live.registrationOpen ? ", still growing" : ""}`)}
+            {tile("The money", live.inTheMoney ? "In the money" : `${count(live.playersLeft - live.placesPaid)} away`, `Min cash ${money(live.minCash)}`)}
+            {tile("First prize", money(live.firstPrize), alive[0] ? `Chip leader: ${alive[0].name}` : undefined)}
+            {tile("Tables", count(tables), live.registrationOpen ? "Registration open" : "Registration closed")}
+          </div>
+
+          {mine.length > 0 && (
+            <section>
+              <h3>You</h3>
+              <ul className="dash-facts">
+                {mine.map((p) => {
+                  const place = placeIn(t, p.id);
+                  return (
+                    <li key={p.id}>
+                      Entry {p.entry}:{" "}
+                      {p.stack > 0
+                        ? `${count(p.stack)} chips${bb ? ` (${Math.round(p.stack / bb)} BB)` : ""}, ${ordinal(rankOf.get(p.id)!)} of ${count(alive.length)}`
+                        : place
+                          ? `out in ${ordinal(place)}${!t.registrationOpen && t.payouts[place - 1] ? `, won ${money(t.payouts[place - 1]!)}` : ""}`
+                          : "out"}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
+
+          <section>
+            <h3>
+              Chip counts
+              <small> · {q ? `${shown.length} found` : `top 20 of ${count(alive.length)}`}: search everyone still in</small>
+            </h3>
+            <input className="lb-search" type="search" placeholder="Search players" value={query} onChange={(x) => setQuery(x.target.value)} aria-label="Search players" />
+            <table className="lb-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Player</th>
+                  <th className="lb-num">Chips</th>
+                  <th className="lb-num">BB</th>
+                  <th className="lb-num">Table</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((p) => (
+                  <tr key={p.id} className={p.person === HERO_PERSON ? "lb-hero" : ""}>
+                    <td className="lb-rank">{rankOf.get(p.id)}</td>
+                    <td className="lb-name">{p.name}</td>
+                    <td className="lb-num">{count(p.stack)}</td>
+                    <td className="lb-num lb-muted">{bb ? Math.round(p.stack / bb) : "–"}</td>
+                    <td className="lb-num lb-muted">{tableOf.has(p.id) ? tableOf.get(p.id)! + 1 : "–"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+
+          {busts.length > 0 && (
+            <section>
+              <h3>
+                Latest eliminations<small> · {count(t.bustOrder.length)} out so far{t.registrationOpen ? ", places set when registration closes" : ""}</small>
+              </h3>
+              <table className="lb-table">
+                <tbody>
+                  {busts.map((id) => {
+                    const p = t.players[id]!;
+                    const place = placeIn(t, id);
+                    const prize = place && !t.registrationOpen ? (t.payouts[place - 1] ?? 0) : 0;
+                    return (
+                      <tr key={id} className={p.person === HERO_PERSON ? "lb-hero" : ""}>
+                        <td className="lb-rank">{place && !t.registrationOpen ? ordinal(place) : "Out"}</td>
+                        <td className="lb-name">{p.name}</td>
+                        <td className="lb-num lb-prize">{prize ? money(prize) : "–"}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </section>
+          )}
+
+          {ev.highlights && <HighlightSections hl={ev.highlights} onOpen={setViewing} />}
+        </div>
+      </div>
+      {viewing && (
         <div onClick={(x) => x.stopPropagation()}>
           <HandViewer log={viewing} money={(n) => count(n)} onClose={() => setViewing(null)} />
         </div>

@@ -1502,6 +1502,8 @@ body {
 .series-live-dot::before { content: "●"; margin-right: 6px; animation: menu-blink 1.6s ease-in-out infinite; }
 .series-stats { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 13px; color: #cfe0fb; }
 .series-stats b { color: #fff; }
+.series-stats-open { cursor: pointer; }
+.series-stats-open:hover { color: #fff; }
 .series-reg { color: #ffe08a; font-variant-numeric: tabular-nums; }
 .series-win-hand { flex-basis: 100%; color: var(--muted); }
 .series-yours { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; font-weight: 700; }
