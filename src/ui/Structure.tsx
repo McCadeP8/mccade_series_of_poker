@@ -90,7 +90,7 @@ function regEndRow(r: RegistrationEnd | undefined, level: number, cols: number) 
 const KIND_NAMES: Record<MixKind, string> = { limit: "Limit games", stud: "Stud games", pl: "Pot-limit", nl: "No-limit", draw: "Big-bet draw" };
 
 /** Runs of places paying the same prize (below the final table), as [first, last] indexes. */
-function tiers(payouts: readonly number[]): [number, number][] {
+export function tiers(payouts: readonly number[]): [number, number][] {
   const out: [number, number][] = [];
   for (let i = 0; i < payouts.length; i++) {
     const last = out[out.length - 1];

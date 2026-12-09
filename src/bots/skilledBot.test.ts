@@ -226,6 +226,37 @@ describe("ICM with real payouts", () => {
   });
 });
 
+describe("a 5-bet shove", () => {
+  // A real hand: UTG+1 opens, UTG+3 3-bets, the button calls, UTG+1 4-bets and UTG+3
+  // shoves 69 BB. The button called off with A-J on the bubble (93 left, 92 paid) and busted.
+  const spot = (hole: string): Hand => {
+    let hand: Hand = dealHand({ stacks: [8000, 12000, 8000, 7000, 8000, 8000, 9000, 8000, 8000], button: 6, smallBlind: 50, bigBlind: 100, ante: 100, anteType: "bigBlind", seed: 1 });
+    const script = [{ type: "fold" }, { type: "raise", to: 290 }, { type: "fold" }, { type: "raise", to: 900 }, { type: "fold" }, { type: "fold" }, { type: "call" }, { type: "fold" }, { type: "fold" }, { type: "raise", to: 3570 }] as const;
+    for (const action of script) hand = actInHand(hand, action);
+    hand = actInHand(hand, { type: "raise", to: legalActions(hand.betting)!.maxRaiseTo });
+    return { ...hand, holeCards: hand.holeCards.map((h, i) => (i === 6 ? cards(hole) : h)) };
+  };
+  const callRate = (hole: string, playersLeft: number) => {
+    const hand = spot(hole);
+    const legal = legalActions(hand.betting)!;
+    expect(legal.seat).toBe(6);
+    const tournament: TournamentInfo = { playersLeft, placesPaid: 92, averageStack: 8000, nextPayJump: 0, chipsInPlay: 8000 * playersLeft, level: 12 };
+    const rng = createRng(3);
+    let calls = 0;
+    for (let i = 0; i < 200; i++) {
+      const skills = Object.fromEntries(SKILL_NAMES.map((name) => [name, Math.round(5 + rng() * 90)])) as unknown as Skills;
+      if (chooseSkilledAction(botView(hand, 6), legal, skills, rng, { tournament }).type !== "fold") calls++;
+    }
+    return calls / 200;
+  };
+  it("folds A-J almost always, never on the bubble; calls queens far from the money", () => {
+    expect(callRate("Ad Jc", 93)).toBeLessThan(0.02);
+    expect(callRate("Ad Jc", 500)).toBeLessThan(0.1);
+    expect(callRate("Qd Qc", 500)).toBeGreaterThan(0.9);
+    expect(callRate("Qd Qc", 93)).toBeLessThan(callRate("Qd Qc", 500));
+  });
+});
+
 describe("re-entry decisions", () => {
   const at = (skills: Partial<Skills>, buyInDollars: number, freshBigBlinds = 50, entriesUsed = 1) =>
     reEntryChance(withSkills(skills), { buyInDollars, freshBigBlinds, entriesUsed });

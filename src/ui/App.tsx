@@ -40,7 +40,7 @@ import type { GameKind } from "../engine/games";
 import { countryCode } from "../players/names";
 import { PlayerCard, STATS } from "./PlayerCard";
 import { FinishScreen } from "./FinishScreen";
-import { Structure } from "./Structure";
+import { Structure, tiers } from "./Structure";
 import { Bracket } from "./Bracket";
 import { setSoundOn, sound, unlockOnGesture } from "./sound";
 import { thinkTime, tempoFor } from "../bots/thinkTime";
@@ -1534,7 +1534,7 @@ function Game({
   const inYourFlight = (table: number) => !splitFlights(tour) || tour.tables[table]?.flight === yourFlight;
 
   // ---- Tournament moments: popups for the final table and the money, notices for moves ----
-  const [moment, setMoment] = useState<{ kind: "final" | "money" | "day" | "move"; text: string } | null>(null);
+  const [moment, setMoment] = useState<{ kind: "final" | "money" | "day" | "move"; text: string; left?: number } | null>(null);
   const [notices, setNotices] = useState<{ id: number; text: string }[]>([]);
   // News from before you sat down (registering late: earlier days, tables, moves) is not announced.
   const seenEvents = useRef(start.tour.events.length);
@@ -1552,7 +1552,7 @@ function Game({
         setMoment({ kind: "final", text: `You've made the final table, with ${tour.players.filter((p) => p.stack > 0).length} players left.${redrawn ? " Seats have been redrawn." : ""}` });
       } else if (e.type === "money" && heroIn && !tour.bracket) {
         const left = tour.players.filter((p) => p.stack > 0).length;
-        setMoment({ kind: "money", text: `The bubble has burst. You're guaranteed at least ${units(tour.payouts[left - 1] ?? 0)}.` });
+        setMoment({ kind: "money", text: `The bubble has burst with ${left} players left.`, left });
       } else if (e.type === "dayEnd" && heroIn && tour.bracket) {
         // A bracket day is over: who goes on, and your next match if today's draw has you in it.
         const stages = bracketStages(tour.options);
@@ -3107,10 +3107,24 @@ function Game({
                   ))}
               </ol>
             )}
-            {moment.kind === "money" && (
-              <p className="moment-text">
-                Pays {tour.payouts.map((p, i) => `${ordinal(i + 1)} ${units(p)}`).join(" · ")}
-              </p>
+            {moment.kind === "money" && moment.left !== undefined && (
+              <>
+                <div className="money-floor">
+                  <b>{units(tour.payouts[moment.left - 1] ?? 0)}</b>
+                  <span>guaranteed</span>
+                </div>
+                <div className="money-ladder" aria-label="Payouts">
+                  {tiers(tour.payouts).map(([from, to]) => {
+                    const here = moment.left! - 1 >= from && moment.left! - 1 <= to;
+                    return (
+                      <div key={from} className={`money-tier${here ? " money-here" : ""}${from === 0 ? " money-top" : ""}`}>
+                        <span>{to > from ? `${ordinal(from + 1)}–${ordinal(to + 1)}` : ordinal(from + 1)}</span>
+                        <span>{units(tour.payouts[from]!)}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
             )}
             <button className="btn btn-raise" onClick={() => setMoment(null)}>Let's go</button>
           </div>

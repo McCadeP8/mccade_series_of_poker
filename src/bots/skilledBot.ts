@@ -1112,7 +1112,8 @@ function bigPreflopCall(ctx: Ctx, strength: number): Action | null {
   const raiserBb = (raiser.totalCommitted + raiser.stack) / bb;
   let theirRange = raiserBb <= 8 ? 0.5 : raiserBb <= 12 ? 0.38 : raiserBb <= 18 ? 0.27 : raiserBb <= 30 ? 0.16 : raiserBb <= 50 ? 0.07 : 0.035;
   const raisesBefore = view.betting.log.filter((r) => r.street === "preflop" && r.type === "raise").length;
-  if (raisesBefore >= 2) theirRange *= 0.6; // a re-raise all-in is stronger
+  // Each re-raise narrows it: a 3-bet all-in is strong, a 5-bet shove is about QQ+ and AK.
+  theirRange *= RAISE_NARROWING[Math.min(raisesBefore, RAISE_NARROWING.length - 1)]!;
   const read = ctx.reads?.[last.seat];
   if (read && read.handsSeen >= 20) theirRange *= 0.6 + read.looseness * 1.6;
   const a = s("accuracy");
@@ -1125,12 +1126,22 @@ function bigPreflopCall(ctx: Ctx, strength: number): Action | null {
   const raiseIndex = view.betting.log.lastIndexOf(last);
   const callers = view.betting.log.slice(raiseIndex + 1).filter((r) => r.type === "call" && r.seat !== me).map((r) => r.seat);
   const callerMin = 1 - theirRange * 0.8;
+  // Anyone else who re-raised and is still in, yet to answer the all-in, holds a big hand too.
+  const raisersBehind = new Set(
+    view.betting.log
+      .filter((r) => r.street === "preflop" && r.type === "raise" && r.seat !== me && r.seat !== last.seat && !callers.includes(r.seat))
+      .map((r) => r.seat)
+      .filter((seat) => !players[seat]!.folded),
+  );
   const game = ctx.game;
   const equity = estimateEquityVsRanges(
     view.holeCards,
     [],
-    [(cards) => preflopPercentile(cards, game) >= minPercentile, ...callers.map(() => (cards: readonly Card[]) => preflopPercentile(cards, game) >= callerMin)],
-    120,
+    [
+      (cards) => preflopPercentile(cards, game) >= minPercentile,
+      ...[...callers, ...raisersBehind].map(() => (cards: readonly Card[]) => preflopPercentile(cards, game) >= callerMin),
+    ],
+    BIG_CALL_TRIALS,
     rng,
     ctx.hiLo,
   );
@@ -1145,6 +1156,13 @@ function bigPreflopCall(ctx: Ctx, strength: number): Action | null {
   const myRaise = view.betting.log.some((r) => r.seat === me && r.street === "preflop" && r.type === "raise");
   need += (s("foldToReRaise") - 0.5) * (myRaise ? 0.3 : 0.08) - (s("showdown") - 0.5) * 0.06;
   need += clamp(ctx.fear, -0.2, 0.6) * 0.08;
+  // On the bubble everyone knows a bust (or a crippling loss) gets nothing: the more
+  // of the stack at stake, the better the hand must be, by Bubble tightness.
+  const t = ctx.tournament;
+  if (t && t.playersLeft > t.placesPaid) {
+    const share = risk / myStack;
+    need += ctx.pressure * share * share * (BUBBLE_CALL + BUBBLE_CALL * 2 * s("bubbleTightness"));
+  }
   // A bust now only costs another buy-in: take flips and worse.
   need -= ctx.gamble * 0.2;
   need += lifePremium(ctx);
@@ -1152,7 +1170,8 @@ function bigPreflopCall(ctx: Ctx, strength: number): Action | null {
   // committed (more in the pot than behind, as a short pot-limit raise leaves them).
   if (raiser.allIn || raiser.stack <= raiser.totalCommitted) need += patience(ctx).callAllIn * shortField(ctx);
   const left = view.betting.players.filter((p, i) => i !== me && i !== last.seat && !p.folded && !p.allIn && p.actedAtBet === null).length;
-  need += left * 0.03;
+  // A re-raiser still to answer can wake up with a bigger hand, or take the side pot.
+  need += (left + raisersBehind.size) * 0.03;
   // A misread hand shifts the judgement the same way it does everywhere else.
   const felt = equity + (strength - preflopPercentile(view.holeCards, game)) * 0.3;
   if (felt < need) return { type: "fold" };
@@ -1177,6 +1196,13 @@ function bountyAtStake(ctx: Ctx): number {
   if (!them.allIn || me.totalCommitted + me.stack < them.totalCommitted) return 0;
   return chips * (0.85 + 0.3 * ctx.s("accuracy"));
 }
+
+/** How much each preflop raise (index: raises so far, the all-in included) narrows an all-in raiser's range. */
+/** Equity trials for a stack-sized preflop call: 120 left about ±4 points of noise, enough to call off AJ against a 5-bet. */
+const BIG_CALL_TRIALS = 400;
+const RAISE_NARROWING = [1, 1, 0.6, 0.4, 0.3];
+/** Extra equity a stack-sized call needs right on the bubble, at Bubble tightness 0 (triple at 100). */
+const BUBBLE_CALL = 0.03;
 
 /** The pay ladder's weight in `lifePremium`, at the final table's door (fitted to real Day 2 survivors). */
 const LADDER = 0.6;
