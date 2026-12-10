@@ -119,3 +119,35 @@ export async function bigRemovePrefix(prefix: string): Promise<void> {
   const d = await db();
   if (d) await run(d, "readwrite", (s) => s.delete(IDBKeyRange.bound(prefix, prefix + "￿"))).catch(() => undefined);
 }
+
+/** Every key and value in the big store (for a backup). */
+export async function bigAll(): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  const d = await db();
+  if (d) {
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = d.transaction(STORE, "readonly");
+        const req = tx.objectStore(STORE).openCursor();
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (!cursor) return;
+          if (typeof cursor.value === "string") out[String(cursor.key)] = cursor.value;
+          cursor.continue();
+        };
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+  return out;
+}
+
+/** Empties the big store (before a backup is restored). */
+export async function bigClear(): Promise<void> {
+  const d = await db();
+  if (d) await run(d, "readwrite", (s) => s.clear()).catch(() => undefined);
+}

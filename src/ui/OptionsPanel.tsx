@@ -2,7 +2,8 @@
  * The Options screen: every setting in the game, grouped. The same panel opens
  * from the main menu and, as an overlay, from the table.
  */
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
+import { describeBackup, exportBackup, readBackup, restoreBackup } from "../game/backup";
 import { QUALITIES, type Quality } from "../players/field";
 import { OPTION_GROUPS, OPTION_INFO, QUALITY_INFO, type OptionName, type Options } from "./options";
 
@@ -74,6 +75,8 @@ export function OptionsPanel({
             )}
           </section>
         ))}
+        {/* Backups: from the menu only (not mid-hand), since restoring replaces everything. */}
+        {!overlay && <SavesSection />}
       </div>
       <footer className="options-foot">
         <button className="menu-big-button small" onClick={onClose}>
@@ -88,5 +91,70 @@ export function OptionsPanel({
     </div>
   ) : (
     body
+  );
+}
+
+/** Back up every save on this device to a file, or restore one (moving to another device). */
+function SavesSection() {
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+
+  const backUp = async () => {
+    setBusy(true);
+    setNote(null);
+    try {
+      const how = await exportBackup();
+      setNote(how === "cancelled" ? null : how === "shared" ? "Backup made." : "Backup downloaded.");
+    } catch (e) {
+      setNote(`Couldn't make the backup: ${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const restore = async (file: File | undefined) => {
+    if (!file) return;
+    setBusy(true);
+    setNote(null);
+    try {
+      const backup = await readBackup(file);
+      const ok = window.confirm(
+        `Restore this backup (${describeBackup(backup)})?\n\nEverything saved on this device now (profiles, careers, events in progress, settings) is replaced by the backup.`,
+      );
+      if (!ok) return;
+      await restoreBackup(backup);
+      window.location.reload();
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+      if (picker.current) picker.current.value = "";
+    }
+  };
+
+  return (
+    <section className="options-group">
+      <h3>Your saves</h3>
+      <div className="option-row option-row-choice">
+        <span className="option-text">
+          <span className="option-label">Backup</span>
+          <span className="option-about">
+            Saves stay on this device. A backup file holds all of them (profiles, careers, events in progress, settings), to keep safe or to move to another
+            device and restore there.
+          </span>
+          {note && <span className="option-about options-saves-note">{note}</span>}
+        </span>
+        <div className="option-choices">
+          <button disabled={busy} onClick={() => void backUp()}>
+            Back up
+          </button>
+          <button disabled={busy} onClick={() => picker.current?.click()}>
+            Restore
+          </button>
+          <input ref={picker} type="file" hidden onChange={(e) => void restore(e.target.files?.[0])} />
+        </div>
+      </div>
+    </section>
   );
 }

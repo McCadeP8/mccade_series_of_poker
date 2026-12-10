@@ -1042,6 +1042,8 @@ body {
   align-items: center;
   justify-content: center;
   padding: 24px 16px;
+  /* Full screen on a phone's home screen: clear of the status bar and notch. */
+  padding-top: max(24px, calc(env(safe-area-inset-top) + 8px));
   isolation: isolate;
 }
 /* A spotlit felt stage under everything. */
@@ -2064,3 +2066,4 @@ body {
 @media (pointer: coarse) {
   input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="color"]), textarea, select { font-size: max(16px, 1em); }
 }
+.options-saves-note { color: #ffe08a; margin-top: 4px; }
