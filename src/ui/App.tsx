@@ -23,7 +23,8 @@ import { isStud, isStudLow, isUpCard } from "../engine/stud";
 import { eventOptions as libraryEventOptions, isTagTeam, parseCsv, PLAYABLE_GAMES, readLibrary } from "../events/library";
 import { estimatedCashLevel } from "../events/cashing";
 import { quickGameOptions, type QuickGameDef, type QuickGameSetup } from "../events/quickGames";
-import { blindsFor, fieldGames, kindOf, mixGameName, mixShortName, rotationNext, rotationPosition, rotationView } from "../game/mixed";
+import { withChoicePrefs } from "../game/dealersChoice";
+import { blindsFor, fieldGames, kindOf, mixGameName, mixShortName, normalizeRotation, rotationNext, rotationPosition, rotationView } from "../game/mixed";
 import { drawTeams, memberOf } from "../players/teams";
 import { PartnerPicker } from "./PartnerPicker";
 import { playedBlinds, TAG_REASON_TEXT } from "../game/tagTeam";
@@ -118,6 +119,7 @@ import { flightClock, flightLateReg, flightLevels, dayEndsPlan,
   seatedPerson,
   requestTag,
   handGameAt,
+  nextChooser,
   rotationIndex,
 } from "../game/tournament";
 import { trackFromLog } from "../bots/skillStats";
@@ -588,7 +590,7 @@ function startTournament(seed: number, opponents: readonly Player[]): Tournament
   // Bots re-enter by their Rebuy skill (you choose on screen).
   const reEntry = options.reEntry ? { ...options.reEntry, skills: [null, ...opponents.map((p) => p.skills)] } : undefined;
   const tagTeam = options.tagTeam ? { tagTeam: { offset: totalEntries(options), members: [null, ...opponents.map(memberOf)] } } : {};
-  return newTournament({ ...options, reEntry, ...tagTeam, names: [HERO_PROFILE.name, ...opponents.map(nameOf)] });
+  return newTournament(withChoicePrefs({ ...options, reEntry, ...tagTeam, names: [HERO_PROFILE.name, ...opponents.map(nameOf)] }, [null, ...opponents]));
 }
 
 /** A seed from the page address (?seed=123) replays the same game. */
@@ -1152,6 +1154,12 @@ function Game({
   const [flightWait, setFlightWait] = useState<Progress | null>(null);
 
   const [tour, setTourState] = useState(start.tour);
+  // Dealer's Choice: the game you call on your turn. Kept apart and merged into the tournament, so a hand
+  // finished from an older copy of it can't drop your call.
+  const [heroPick, setHeroPick] = useState<number | undefined>(start.tour.heroPick);
+  useEffect(() => {
+    if (tour.options.dealersChoice && tour.heroPick !== heroPick) setTourState((t) => ({ ...t, heroPick }));
+  }, [tour, heroPick]);
   // The series time at your table: the background catcher brings the other events up to it.
   useEffect(() => {
     const w = worldKey ? currentWorld(worldKey) : null;
@@ -1461,8 +1469,15 @@ function Game({
   const upcoming = nextUp ? forHand(nextUp) : null;
   const viewedTable = tour.tables[tableId];
   const mixNow = mixedEvent && viewedTable ? handGameAt(tour.options, viewedTable) : null;
-  const mixNext = mixedEvent && viewedTable ? rotationNext(tour.options, rotationIndex(viewedTable) - 1) : null;
-  const mixPlace = mixNow && viewedTable ? rotationPosition(tour.options, rotationIndex(viewedTable) - 1) : null;
+  // Dealer's Choice: no order. Who called this orbit's game, how far into the orbit, and who calls the next.
+  const choiceEvent = !!tour.options.dealersChoice && mixedEvent;
+  const choice = choiceEvent ? viewedTable?.pick ?? null : null;
+  const nameForCall = (id: number | null) => (id === null ? null : isYou(id) ? "You" : tour.players[id]?.name ?? null);
+  const choiceBy = choice ? nameForCall(choice.chooser) : null;
+  const choiceNext = choice && viewedTable ? nameForCall(nextChooser(viewedTable)) : null;
+  const mixNext = mixedEvent && viewedTable && !choiceEvent ? rotationNext(tour.options, rotationIndex(viewedTable) - 1) : null;
+  const mixPlace = choice ? { hand: choice.hands - choice.left, per: choice.hands } : mixNow && viewedTable ? rotationPosition(tour.options, rotationIndex(viewedTable) - 1) : null;
+  const choiceGames = choiceEvent ? normalizeRotation(tour.options.rotation!, tour.options) : [];
   const limitNow = !!hand.config.limit;
   const handsLeft = handsLeftAtLevel(session);
   const playerCount = session.players.length;
@@ -2285,6 +2300,25 @@ function Game({
               : `Blinds ${plain(blinds.smallBlind)}/${plain(blinds.bigBlind)} · ${limitNow ? `Limits ${plain(blinds.bigBlind)}/${plain(blinds.bigBlind * 2)}` : `Ante ${plain(blinds.ante)}`}`}
             {blindsJustRose && <span className="blinds-up">{stud || limitNow ? "Limits up" : "Blinds up"}</span>}
             {mixNext && <span className="mix-next">{mixNext.left === 0 ? `${mixGameName(mixNext.next)} next hand` : `${mixGameName(mixNext.next)} in ${mixNext.left + 1} hands`}</span>}
+            {choice && (
+              <span className="mix-next">
+                {choiceBy === "You" ? "Your call" : `${choiceBy}'s call`}
+                {choiceNext ? ` · ${choiceNext === "You" ? "you call" : `${choiceNext} calls`} ${choice.left === 0 ? "next hand" : `in ${choice.left + 1} hands`}` : ""}
+              </span>
+            )}
+            {choiceEvent && tableOf(tour, HERO) !== null && (
+              <label className="mix-call" title="The game you call when it's your turn (for an orbit)">
+                Your call{" "}
+                <select value={heroPick ?? -1} onChange={(e) => setHeroPick(Number(e.target.value) < 0 ? undefined : Number(e.target.value))}>
+                  <option value={-1}>Auto (what suits your spot)</option>
+                  {choiceGames.map((g, i) => (
+                    <option key={g.code} value={i}>
+                      {mixGameName(g)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </span>
           <span hidden={!!QUICK_GAME}>
             {upcoming
@@ -3173,7 +3207,21 @@ function Game({
             return into === 0 ? { afterLevel: n, done } : { afterLevel: n + 1, intoMin: Math.round(into / 60_000), done };
           })()}
           limit={!!tour.options.limit}
-          rotation={mixedEvent ? rotationView(tour.options, viewedTable ? rotationIndex(viewedTable) - 1 : 0) : undefined}
+          rotation={
+            choiceEvent
+              ? {
+                  games: choiceGames.map(mixGameName),
+                  current: choice?.game ?? -1,
+                  hand: mixPlace?.hand ?? 0,
+                  per: mixPlace?.per ?? 0,
+                  kind: mixNow ? kindOf(mixNow) : "nl",
+                  potLimit: !!mixNow?.potLimit,
+                  choice: { by: choiceBy, next: choiceNext },
+                }
+              : mixedEvent
+                ? rotationView(tour.options, viewedTable ? rotationIndex(viewedTable) - 1 : 0)
+                : undefined
+          }
           stud={isStud(tour.options.game)}
           note={
             yourMatch

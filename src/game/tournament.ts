@@ -28,7 +28,8 @@ import { createRng } from "../engine/rng";
 import { bountyValue, drawEnvelope, knockedOutBy, mysteryEnvelopes, splitBounty, type BountyPaid, type BountyRules, type BountyState } from "./bounty";
 import { dealtTo, manualPlan, newTeamSeat, tagged, tagNow, teamPlan, AVERAGE_MEMBER, type TagMember, type TagPlan, type TagReason, type TeamSeat } from "./tagTeam";
 import { DEFAULT_LEVELS, gameSetup, levelIndexAt, levelNumberAt, levelStartMs, type BlindLevel, type Session, type SessionOptions, type TablePlayer } from "./session";
-import { blindsFor, kindOf, rotationGameAt, type RotationEntry, type RotationGame } from "./mixed";
+import { chooseGame, type ChoiceSpot } from "./dealersChoice";
+import { blindsFor, kindOf, normalizeRotation, rotationGameAt, type RotationEntry, type RotationGame } from "./mixed";
 import { isStud } from "../engine/stud";
 
 export interface TournamentOptions {
@@ -161,6 +162,13 @@ export interface TournamentOptions {
   readonly rotation?: readonly RotationEntry[];
   /** Mixed games: hands each game is dealt for at a table before the next (the sheet's "games change every 7 hands"); a round (a hand per seat) if missing. */
   readonly rotationHands?: number;
+  /**
+   * Dealer's Choice (and Pick Your PLO): no fixed order. `rotation` is the list
+   * of games; each orbit the player whose turn it is calls one (see
+   * `dealersChoice.ts`). `prefs`, by person: each bot's taste for each game in
+   * the list (`gameAffinities`); null for you (you call your own, `heroPick`).
+   */
+  readonly dealersChoice?: { readonly prefs?: readonly (readonly number[] | null)[] };
   /** Double Board Bomb Pot: every hand everyone antes, the flop comes with no betting before it, and two boards split each pot (see `HandSetup.bombPot`). */
   readonly bombPot?: boolean;
   /**
@@ -574,6 +582,13 @@ export interface TableState {
    * first. The table's next game is the rotation's at `rotationStart + tableHands`.
    */
   readonly rotationStart?: number;
+  /**
+   * Dealer's Choice: the game called for this orbit (an index into the
+   * rotation), the hands still to come in it after the one dealt, and who
+   * called it (player id and chair). The next call goes to the next player
+   * on from that chair.
+   */
+  readonly pick?: { readonly game: number; readonly left: number; readonly hands: number; readonly chooser: number; readonly chooserChair: number };
   /** Tournament clock when the current hand was dealt. */
   readonly handStartMs: number;
   readonly clockMs: number;
@@ -657,6 +672,8 @@ export interface Tournament {
   readonly bounties?: BountyState;
   /** A heads-up bracket: its draws and matches. Absent otherwise. */
   readonly bracket?: BracketState;
+  /** Dealer's Choice: the game you call when it's your turn (an index into the rotation). Unset: you call what a bot in your seat would. */
+  readonly heroPick?: number;
 }
 
 /** An entry still to come: who, which of their entries, and when. Its player id is given when it is seated. */
@@ -1086,7 +1103,7 @@ const nextOccupied = (chairs: readonly (number | null)[], from: number) => {
  * The dealer's part of the hand just played: the event's pace, or in a mixed
  * event that hand's game's (a stud hand pitches more cards than a Hold'em hand).
  */
-const handOverheadOf = (o: TournamentOptions, dealt: number, table?: Pick<TableState, "tableHands" | "rotationStart">) => {
+const handOverheadOf = (o: TournamentOptions, dealt: number, table?: Pick<TableState, "tableHands" | "rotationStart" | "pick">) => {
   const mix = table && o.rotation?.length ? handGameAt(o, table) : null;
   if (!mix) return o.handOverheadMs + o.overheadPerPlayerMs * dealt;
   const pace = paceOf(mix.game, mix.limit);
@@ -1228,7 +1245,9 @@ export function dealAt(t: Tournament, tableId: number): Tournament {
   const levelClock = levelClockOf(t, table);
   const levelIndex = levelIndexAt(levelClock, clockMs);
   // Mixed games: this hand's game, its betting and its row of the level's amounts.
-  const mix = rotationGameAt(o, rotationIndex(table));
+  // Dealer's Choice: the orbit's game, or a new call when the orbit is over.
+  const pick = o.dealersChoice && o.rotation?.length ? pickFor(t, table, button, order, levelClock.levels[levelIndex]!) : undefined;
+  const mix = pick ? normalizeRotation(o.rotation!, o)[pick.game]! : rotationGameAt(o, rotationIndex(table));
   const blinds = mix ? blindsFor(levelClock.levels[levelIndex]!, kindOf(mix), mix.potLimit) : levelClock.levels[levelIndex]!;
   // Tag Team: between hands each team at the table may tag; then the hand and its blinds go to whoever is in.
   if (o.tagTeam) t = tagAtTable(t, table, order, { button, small, big, previousBig: table.bigBlindChair }, clockMs, blinds.bigBlind);
@@ -1260,6 +1279,7 @@ export function dealAt(t: Tournament, tableId: number): Tournament {
     bigBlindChair: frozen ? table.bigBlindChair : big,
     handNumber,
     tableHands: table.tableHands + 1,
+    ...(pick ? { pick } : {}),
     handStartMs: clockMs,
     clockMs,
     levelIndex,
@@ -1278,13 +1298,60 @@ export function dealAt(t: Tournament, tableId: number): Tournament {
 export const rotationIndex = (table: Pick<TableState, "tableHands" | "rotationStart">) => (table.rotationStart ?? 0) + table.tableHands;
 
 /** The game the next hand at this table deals (a mixed event's rotation moves on every `rotationHands` hands). */
-export function gameAt(o: Pick<TournamentOptions, "game" | "rotation" | "rotationHands" | "seatsPerTable" | "limit" | "potLimit">, table: Pick<TableState, "tableHands" | "rotationStart">): GameKind | undefined {
+export function gameAt(o: Pick<TournamentOptions, "game" | "rotation" | "rotationHands" | "seatsPerTable" | "limit" | "potLimit" | "dealersChoice">, table: Pick<TableState, "tableHands" | "rotationStart" | "pick">): GameKind | undefined {
+  if (o.dealersChoice) return table.pick && table.pick.left > 0 ? normalizeRotation(o.rotation ?? [], o)[table.pick.game]?.game ?? o.game : o.game;
   return rotationGameAt(o, rotationIndex(table))?.game ?? o.game;
 }
 
 /** The game of the hand in progress (or just finished) at this table, with its betting: a mixed event's, else the event's own. */
-export function handGameAt(o: TournamentOptions, table: Pick<TableState, "tableHands" | "rotationStart">): RotationGame | null {
+export function handGameAt(o: TournamentOptions, table: Pick<TableState, "tableHands" | "rotationStart" | "pick">): RotationGame | null {
+  if (o.dealersChoice) return table.pick ? normalizeRotation(o.rotation ?? [], o)[table.pick.game] ?? null : null;
   return rotationGameAt(o, rotationIndex(table) - 1);
+}
+
+/**
+ * Dealer's Choice, as a hand is dealt: the orbit goes on, or (at a table's
+ * first hand, or once the orbit is over) the next player calls a game for
+ * the next orbit, a hand for each player dealt in. The call passes a seat to
+ * the left each orbit, whatever the button does (Stud doesn't move it). The
+ * first call at a table is the button's.
+ */
+function pickFor(t: Tournament, table: TableState, button: number, order: readonly number[], level: BlindLevel): NonNullable<TableState["pick"]> {
+  const now = table.pick;
+  if (now && now.left > 0) return { ...now, left: now.left - 1 };
+  // A dead button (an empty chair) passes the first call to the next player on.
+  const chooserChair = now || table.chairs[button] === null ? nextOccupied(table.chairs, now ? now.chooserChair : button) : button;
+  const chooser = table.chairs[chooserChair]!;
+  const o = t.options;
+  const games = normalizeRotation(o.rotation!, o);
+  const bigBlind = Math.max(1, blindsFor(level, "nl").bigBlind);
+  const others = order.map((c) => table.chairs[c]!).filter((id) => id !== chooser);
+  const bb = (id: number) => t.players[id]!.stack / bigBlind;
+  const spot: ChoiceSpot = {
+    stackBb: bb(chooser),
+    othersAvgBb: others.length ? others.reduce((s, id) => s + bb(id), 0) / others.length : 0,
+    othersMaxBb: others.length ? Math.max(...others.map(bb)) : 0,
+    players: order.length,
+    bubble: t.handForHand || nearBubble(t),
+  };
+  const prefsOf = (id: number) => o.dealersChoice?.prefs?.[t.players[id]!.person] ?? null;
+  const hero = t.players[chooser]!.isHero;
+  const game = hero && t.heroPick !== undefined && t.heroPick < games.length ? t.heroPick : chooseGame(games, prefsOf(chooser), others.map(prefsOf), spot);
+  return { game, left: Math.max(0, order.length - 1), hands: Math.max(1, order.length), chooser, chooserChair };
+}
+
+/** Near the money: the players left are within a fifth of the places paid (and not yet in them). */
+function nearBubble(t: Tournament): boolean {
+  const left = playersLeft(t);
+  const paid = t.payouts.length;
+  return paid > 0 && left > paid && left <= Math.ceil(paid * 1.2) && !t.registrationOpen;
+}
+
+/** Who calls the game after the orbit at this table: the next player on from this orbit's caller (null before the first call). */
+export function nextChooser(table: Pick<TableState, "pick" | "chairs">): number | null {
+  if (!table.pick) return null;
+  const c = nextOccupied(table.chairs, table.pick.chooserChair);
+  return c < 0 ? null : table.chairs[c]!;
 }
 
 /** A table opened once play is under way joins the rotation where the room is (the first open table's next game). */

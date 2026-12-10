@@ -136,7 +136,7 @@ export interface Library {
 }
 
 /** Games the engine can play today. */
-export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU", "NLH TAG TEAM", "LHE", "PLO", "PLO BOMB POT", "PLO8", "O8", "BIG O", "PLO5", "STUD", "STUD8", "RAZZ", "BADUGI", "27NL", "27TD", "A5TD", "TRIPLE DRAW MIX", "PLH", "LO", "PL27TD", "STUDHL", "RAZZ27", "5CD", "BADEUCY", "BADACEY", "HORSE", "TORSE", "O8/STUD8", "MIXED OMAHA", "NLH/PLO", "PLO/NLH", "8-GAME", "9-GAME", "PPC", "BIG BET MIX"]);
+export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU", "NLH TAG TEAM", "LHE", "PLO", "PLO BOMB POT", "PLO8", "O8", "BIG O", "PLO5", "STUD", "STUD8", "RAZZ", "BADUGI", "27NL", "27TD", "A5TD", "TRIPLE DRAW MIX", "PLH", "LO", "PL27TD", "STUDHL", "RAZZ27", "5CD", "BADEUCY", "BADACEY", "HORSE", "TORSE", "O8/STUD8", "MIXED OMAHA", "NLH/PLO", "PLO/NLH", "8-GAME", "9-GAME", "PPC", "BIG BET MIX", "DEALERS CHOICE", "PICK YOUR PLO"]);
 
 /** Tag Team events: two players to an entry, one stack, one seat (`src/game/tagTeam.ts`). */
 export const isTagTeam = (e: Pick<EventDef, "game">) => e.game === "NLH TAG TEAM";
@@ -146,7 +146,7 @@ export const isTagTeam = (e: Pick<EventDef, "game">) => e.game === "NLH TAG TEAM
  * list them (the order they're dealt in), and how many hands each is dealt for
  * where the sheet says ("games change every 7 hands"; else a round, one hand a seat).
  */
-export const MIXED_EVENTS: Record<string, { readonly name: string; readonly games: readonly string[]; readonly hands?: number }> = {
+export const MIXED_EVENTS: Record<string, { readonly name: string; readonly games: readonly string[]; readonly hands?: number; readonly choice?: true }> = {
   // Mixed Triple Draw (#77): Limit 2-7, A-5 and Badugi.
   "TRIPLE DRAW MIX": { name: "Mixed Triple Draw", games: ["27TD", "A5TD", "BADUGI"] },
   // H.O.R.S.E. (#37, #54, #97): Limit Hold'em, Omaha Hi-Lo, Razz, Stud, Stud Hi-Lo.
@@ -168,16 +168,25 @@ export const MIXED_EVENTS: Record<string, { readonly name: string; readonly game
   PPC: { name: "Poker Players Championship", games: ["NLH", "STUD", "O8", "RAZZ", "PLO", "LHE", "27NL", "STUD8", "27TD"], hands: 7 },
   // Mixed Big Bet (#71): seven no-limit and pot-limit games; 6 hands each.
   "BIG BET MIX": { name: "Mixed Big Bet", games: ["BIG O", "NLH", "27NL", "PLO8", "5CD", "PLO", "PL27TD"], hands: 6 },
+  // Dealer's Choice (#20, #27): the WSOP's list of 20 games, one called each orbit by the player whose turn it is (`src/game/dealersChoice.ts`).
+  "DEALERS CHOICE": {
+    name: "Dealer's Choice",
+    games: ["NLH", "PLH", "LHE", "PLO", "PLO8", "LO", "O8", "BIG O", "STUD", "STUD8", "STUDHL", "RAZZ", "27NL", "27TD", "PL27TD", "A5TD", "BADUGI", "BADEUCY", "BADACEY", "5CD"],
+    choice: true,
+  },
+  // Pick Your PLO (#91): Dealer's Choice among the Omaha games. The WSOP's list also has double-board PLO, which needs
+  // a double board without the bomb pot (not built), so it's the four single-board games.
+  "PICK YOUR PLO": { name: "Pick Your PLO", games: ["PLO", "PLO5", "PLO8", "BIG O"], choice: true },
 };
 
 /** A mixed event's rules: its first game, and the rotation with each game's betting. */
-function mixedRules(m: (typeof MIXED_EVENTS)[string]): Pick<TournamentOptions, "game" | "limit" | "potLimit" | "rotation" | "rotationHands"> {
+function mixedRules(m: (typeof MIXED_EVENTS)[string]): Pick<TournamentOptions, "game" | "limit" | "potLimit" | "rotation" | "rotationHands" | "dealersChoice"> {
   const rotation: RotationGame[] = m.games.map((code) => {
     const r = SINGLE_GAME_RULES[code] ?? {};
     return { code, game: r.game ?? "holdem", ...(r.limit ? { limit: true } : {}), ...(r.potLimit ? { potLimit: true } : {}) };
   });
   const first = rotation[0]!;
-  return { game: first.game, ...(first.limit ? { limit: true } : {}), ...(first.potLimit ? { potLimit: true } : {}), rotation, ...(m.hands ? { rotationHands: m.hands } : {}) };
+  return { game: first.game, ...(first.limit ? { limit: true } : {}), ...(first.potLimit ? { potLimit: true } : {}), rotation, ...(m.hands ? { rotationHands: m.hands } : {}), ...(m.choice ? { dealersChoice: {} } : {}) };
 }
 
 /** How each playable game in the sheet's `game` column is dealt and bet. */
@@ -210,7 +219,7 @@ const SINGLE_GAME_RULES: Record<string, Pick<TournamentOptions, "limit" | "potLi
 };
 
 /** Every game code's rules: the single games, then the mixed events'. */
-const GAME_RULES: Record<string, Pick<TournamentOptions, "limit" | "potLimit" | "game" | "bombPot" | "rotation" | "rotationHands">> = {
+const GAME_RULES: Record<string, Pick<TournamentOptions, "limit" | "potLimit" | "game" | "bombPot" | "rotation" | "rotationHands" | "dealersChoice">> = {
   ...SINGLE_GAME_RULES,
   ...Object.fromEntries(Object.entries(MIXED_EVENTS).map(([code, m]) => [code, mixedRules(m)])),
 };

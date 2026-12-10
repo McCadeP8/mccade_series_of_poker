@@ -27,6 +27,7 @@ import { offscreenDecider, type FieldInit } from "../game/offscreen";
 import { TIME_BANK_MS } from "../game/clock";
 import { activeTables, advanceTables, bracketStages, dayEndFor, flightClock, isTournamentOver, laneLevels, laneName, laneOf, newTournament, organise, partnerOf, placeIn, playersLeft, splitDay2, splitFlights, totalEntries, tournamentClock, type Tournament } from "../game/tournament";
 import { levelNumberAt } from "../game/session";
+import { withChoicePrefs } from "../game/dealersChoice";
 import { fieldGames } from "../game/mixed";
 import { eventTimes, overlap, type EventTimes } from "./timetable";
 
@@ -114,7 +115,7 @@ export function startEvent(e: EventDef, seed: number, heroName: string, opponent
   const options = worldOptions(e, seed);
   const reEntry = options.reEntry ? { ...options.reEntry, skills: [null, ...opponents.map((p) => p.skills)] } : undefined;
   const tagTeam = options.tagTeam ? { tagTeam: { offset: totalEntries(options), members: [null, ...opponents.map(memberOf)] } } : {};
-  return newTournament({ ...options, reEntry, ...tagTeam, names: [heroName, ...opponents.map((p) => `${p.firstName} ${p.lastName}`)] });
+  return newTournament(withChoicePrefs({ ...options, reEntry, ...tagTeam, names: [heroName, ...opponents.map((p) => `${p.firstName} ${p.lastName}`)] }, [null, ...opponents]));
 }
 
 /**

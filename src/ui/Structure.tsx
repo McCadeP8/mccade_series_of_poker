@@ -17,11 +17,37 @@ export interface RotationView {
   /** Which of each level's amounts the game being dealt uses. */
   readonly kind: MixKind;
   readonly potLimit: boolean;
+  /** Dealer's Choice: no order; who called the game being dealt, and who calls the next one. */
+  readonly choice?: { readonly by: string | null; readonly next: string | null };
 }
 
 /** The games in order, the one being dealt highlighted, and how long until the change. */
 function RotationOrder({ rotation }: { rotation: RotationView }) {
   const { games, current, hand, per } = rotation;
+  if (rotation.choice) {
+    const { by, next } = rotation.choice;
+    const left = per - hand;
+    return (
+      <div className="struct-rotation">
+        <div className="struct-rotation-head">
+          <span>Dealer's Choice · {games.length} games · each called for an orbit</span>
+          <span className="struct-rotation-left">
+            {current < 0 ? "The first call is the button's" : `${by ?? "The table"} called it · hand ${hand} of ${per}`}
+            {next ? ` · ${next} ${next === "You" ? "call" : "calls"} ${left === 0 ? "next hand" : `in ${left + 1}`}` : ""}
+          </span>
+        </div>
+        <ol className="struct-rotation-list">
+          {games.map((g, i) => (
+            <li key={i} className={i === current ? "on" : ""} aria-current={i === current ? "step" : undefined}>
+              <span className="struct-rotation-n">{i + 1}</span>
+              <span className="struct-rotation-name">{g}</span>
+              {i === current && <span className="struct-rotation-tag">Now · {hand}/{per}</span>}
+            </li>
+          ))}
+        </ol>
+      </div>
+    );
+  }
   const left = per - hand;
   const next = games[(current + 1) % games.length]!;
   return (

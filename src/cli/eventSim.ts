@@ -15,6 +15,7 @@ import { bankAfter, TIME_BANK_MS, TURN_DELAY_MS } from "../game/clock";
 import { clockText, handLogSink, newTournament, playerToAct, seatedPerson, playOut, startingPlayers, totalEntries, tourInfo, type Decider } from "../game/tournament";
 import { eventOptions, readLibrary } from "../events/library";
 import { levelNumberAt } from "../game/session";
+import { withChoicePrefs } from "../game/dealersChoice";
 import { fieldGames } from "../game/mixed";
 import { drawField } from "../players/field";
 import { drawTeams, memberOf } from "../players/teams";
@@ -143,14 +144,14 @@ for (let run = 0; run < RUNS; run++) {
   };
   let day1Stacks: number[] | null = null;
   const t = playOut(
-    newTournament({
+    newTournament(withChoicePrefs({
       ...base,
       seed,
       heroId: null,
       names: people.map((p) => `${p.firstName} ${p.lastName}`),
       reEntry: base.reEntry ? { ...base.reEntry, skills: people.map((p) => p.skills) } : undefined,
       ...(base.tagTeam ? { tagTeam: { offset: entries, members: people.map(memberOf) } } : {}),
-    }),
+    }, people)),
     decide,
     (now) => {
       // The end of Day 1: the bagged stacks, in big blinds of the last level played.
