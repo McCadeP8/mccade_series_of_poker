@@ -443,9 +443,10 @@ function FutureStructure({ e, times, onClose }: { e: EventDef; times: EventTimes
   const o = eventOptions(e);
   const payouts = payoutsFor(e.expectedEntries, e.buyIn, o);
   // Each day's end, from the sheet's levels per day (a day that ends at a player count says so).
+  // `e.days` lists only the days that end (parseDays drops the closing "Winner"), so every one gets an end.
   const dayEnds: { day: number; afterLevel?: number; players?: number; done: boolean }[] = [];
   let at: number | null = 0;
-  e.days.slice(0, -1).forEach((d, i) => {
+  e.days.forEach((d, i) => {
     const afterLevel: number | undefined = at !== null && d.levels !== undefined ? at + d.levels : undefined;
     dayEnds.push({ day: i + 1, ...(afterLevel !== undefined ? { afterLevel } : {}), ...(d.playersLeft !== undefined ? { players: d.playersLeft } : {}), done: false });
     at = afterLevel ?? null;
