@@ -1447,7 +1447,8 @@ function Game({
   const heroOut = !QUICK_GAME && session.players[HERO]!.stack === 0 && result !== null;
   const [declinedReEntry, setDeclinedReEntry] = useState(restore?.declinedReEntry ?? false);
   /** Your bank ran out: you sit out and are blinded down. */
-  const heroTimedOut = (banks[HERO] ?? TIME_BANK_MS) <= 0 && !heroOut;
+  // Quick Game never ends, so running out of time doesn't sit you out (there's nothing to play out): you just check or fold that hand.
+  const heroTimedOut = !QUICK_GAME && (banks[HERO] ?? TIME_BANK_MS) <= 0 && !heroOut;
   /** Out while re-entry is open: you're offered another entry before the event plays on without you. */
   const reEntryOffer = !inWorld && heroOut && !declinedReEntry && canReEnter(tour, HERO_PERSON);
   /** A re-entry you booked for later: when it's due. */
