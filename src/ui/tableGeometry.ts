@@ -22,6 +22,8 @@ export interface TableGeometry {
   readonly ring: number;
   /** Thickness of the betting line. */
   readonly line: number;
+  /** Laid out for a phone held sideways. */
+  readonly phone?: boolean;
 }
 
 export interface Point {
@@ -37,14 +39,23 @@ const RING_SHARE = 0.15;
 /** Share of the area's width each table takes: fewer seats, a shorter table. */
 const WIDTH_SHARE: Record<number, number> = { 10: 0.78, 9: 0.76, 8: 0.74, 7: 0.72, 6: 0.7, 5: 0.66, 4: 0.62, 3: 0.57, 2: 0.52 };
 
-/** Lays the table out inside an area of the given size, for a table of 2 to 10 seats (fewer seats: a shorter table). */
-export function tableGeometry(areaWidth: number, areaHeight: number, seats = 9): TableGeometry {
+/** Phone mode: a thinner rail and line, and the table takes more of the area. */
+const PHONE_RAIL = 8;
+const PHONE_LINE = 3;
+
+/**
+ * Lays the table out inside an area of the given size, for a table of 2 to 10 seats (fewer seats: a shorter table).
+ * `phone`: a phone held sideways, where seats are small and sit over the rail.
+ */
+export function tableGeometry(areaWidth: number, areaHeight: number, seats = 9, phone = false): TableGeometry {
   // Room is left above for the top player's cards and below for the human's.
-  const share = WIDTH_SHARE[seats] ?? 0.76;
+  // On a phone the end seats need room beside the table, so it is a little shorter.
+  const share = (WIDTH_SHARE[seats] ?? 0.76) - (phone ? 0.06 : 0);
   const left = areaWidth * (1 - share) / 2;
-  const top = areaHeight * 0.16;
+  const top = areaHeight * (phone ? 0.19 : 0.16);
   const width = areaWidth * share;
-  const height = areaHeight * 0.64;
+  const height = areaHeight * (phone ? 0.56 : 0.64);
+  const rail = phone ? PHONE_RAIL : RAIL;
   return {
     left,
     top,
@@ -52,9 +63,10 @@ export function tableGeometry(areaWidth: number, areaHeight: number, seats = 9):
     height,
     cx: left + width / 2,
     cy: top + height / 2,
-    rail: RAIL,
-    ring: Math.max(0, Math.round(RING_SHARE * (height - 2 * RAIL))),
-    line: LINE,
+    rail,
+    ring: Math.max(0, Math.round(RING_SHARE * (height - 2 * rail))),
+    line: phone ? PHONE_LINE : LINE,
+    phone,
   };
 }
 
@@ -96,13 +108,13 @@ export function pointOnTable(table: TableGeometry, angle: number, inset: number)
 /** Distances in from the outer edge for the things placed on the table. */
 export function tableInsets(table: TableGeometry) {
   return {
-    /** Name plates and hole cards sit outside the rail. */
-    seat: -52,
+    /** Name plates and hole cards sit outside the rail (on a phone, over it). */
+    seat: table.phone ? -22 : -52,
     /** A player's chips sit in the middle of the player area. */
     stack: table.rail + table.ring / 2,
     /** The inner edge of the betting line. */
     insideLine: table.rail + table.ring + table.line,
     /** A bet sits just over the line. */
-    bet: table.rail + table.ring + table.line + 20,
+    bet: table.rail + table.ring + table.line + (table.phone ? 12 : 20),
   };
 }

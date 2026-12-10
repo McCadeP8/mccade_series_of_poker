@@ -128,6 +128,7 @@ import { tourRunner } from "../game/tourRunner";
 import { clearSave, readSave, writeSave } from "../game/save";
 import type { BotStats } from "../bots/skillStats";
 import type { HandLog } from "../engine/handLog";
+import { usePhone } from "./phone";
 
 /** You, as a person: every entry of yours has this `person` (your first entry is player 0). */
 const HERO_PERSON = 0;
@@ -1986,7 +1987,8 @@ function Game({
   }, [tour, session, betting, shownResult, options.payouts, showLeaderboard]);
 
   const [tableArea, areaSize] = useElementSize<HTMLElement>();
-  const table = tableGeometry(areaSize.width, areaSize.height, session.tableSize);
+  const phone = usePhone();
+  const table = tableGeometry(areaSize.width, areaSize.height, session.tableSize, phone);
   // Players are spaced evenly round the table in chair order, turned so the
   // human always sits at the bottom. There are no empty seats.
   const seatedOrder = session.players
@@ -2003,12 +2005,13 @@ function Game({
     Math.abs(pointOnTable(table, angle, 0).x - table.cx) <= (table.width - table.height) / 2;
   // How wide a bet is: chips at 24px each plus the dollar label.
   const betHalfWidth = (amount: number) =>
-    (display.chipMode ? (display.bbMode ? chipsInBb(amount / currentBb) : chipsFor(amount)).length * 24 : chips(amount).length * 8 + 18) / 2;
+    (display.chipMode ? (display.bbMode ? chipsInBb(amount / currentBb) : chipsFor(amount)).length * (phone ? 18 : 24) : chips(amount).length * (phone ? 6 : 8) + (phone ? 12 : 18)) / 2;
   // A bet sits just over the line. Round the ends, where the line runs up and down,
   // a wide bet reaches back sideways toward the player's chips, so it is pushed in
   // just far enough to stay clear of them (stacks there are at most 58px wide).
   const betInset = (angle: number, halfWidth: number) => {
-    if (onStraight(angle)) return insets.bet;
+    // (On a phone the chips are on the plate, not the table: nothing to keep clear of.)
+    if (phone || onStraight(angle)) return insets.bet;
     const radians = (angle * Math.PI) / 180;
     const reach = halfWidth * Math.abs(Math.cos(radians)) + 13 * Math.abs(Math.sin(radians));
     return Math.max(insets.bet, insets.stack + 29 + 6 + reach);
@@ -2016,7 +2019,13 @@ function Game({
 
   // The logo, board and pot in the middle, by their fixed sizes round the centre
   // (the pot is widest with its "with bets" note).
-  const centreBoxes = [
+  // (On a phone the logo is hidden and the board and pot are smaller.)
+  const centreBoxes = phone
+    ? [
+        { x: table.cx, y: table.cy - 2, halfWidth: 92, halfHeight: 21 },
+        { x: table.cx, y: table.cy + 30, halfWidth: 64, halfHeight: 11 },
+      ]
+    : [
     { x: table.cx, y: table.cy - 66, halfWidth: 86, halfHeight: 26 },
     { x: table.cx, y: table.cy + 10, halfWidth: 176, halfHeight: 45 },
     { x: table.cx, y: table.cy + 77, halfWidth: 102, halfHeight: 15 },
@@ -2283,6 +2292,11 @@ function Game({
           </div>
         </div>
       )}
+      <div className="rotate-hint" role="alert">
+        <div className="rotate-hint-icon" aria-hidden="true">📱</div>
+        <div className="rotate-hint-text">Turn your phone sideways</div>
+        <div className="rotate-hint-sub">The table is laid out for a phone held in landscape.</div>
+      </div>
       <header className="top-bar">
         <div className="top-title">
           <h1>McCade's Series of Poker</h1>
@@ -2290,6 +2304,12 @@ function Game({
           {QUICK_GAME && <span className="event-name">Quick Game · {QUICK_GAME.game.name}</span>}
         </div>
         <div className="tournament-info">
+          {/* Phone mode: the level clock lives here, not in the corner of the table. */}
+          {!QUICK_GAME && (
+            <span className={`phone-clock${levelLeft !== null && levelLeft < 60_000 ? " soon" : ""}`}>
+              {levelLeft === null ? "Final" : levelLeft > 0 ? formatBank(levelLeft) : "0:00"}
+            </span>
+          )}
           <span className="info-main">
             {QUICK_GAME ? "" : `${dayLabel}Level ${session.levelIndex + 1} · `}
             {/* A mixed event says which game is being played; so do draw games. */}
@@ -2603,7 +2623,7 @@ function Game({
             const myBetInset = betInset(angle, ownBet?.halfWidth ?? 30);
             const betPoint = pointOnTable(table, angle, myBetInset);
             const fromCentre = Math.max(1, Math.hypot(betPoint.x - table.cx, betPoint.y - table.cy));
-            const discsHalf = (markers.length * 34 - 4) / 2;
+            const discsHalf = (markers.length * (phone ? 24 : 34) - 4) / 2;
             const shiftFor = (gap: number) => ((gap / fromCentre) * 180) / Math.PI;
             const clearOfBets = (point: { x: number; y: number }) =>
               centreBoxes.every(
@@ -2834,7 +2854,15 @@ function Game({
                       )}
                       <span className={`fi fi-${countryCode(profile?.country ?? HERO_PROFILE.country)} flag`} title={profile?.country ?? HERO_PROFILE.country} />
                     </div>
-                    <div className="plate-action">{plateLine}</div>
+                    {phone ? (
+                      // On a phone the chips aren't on the table: the stack is on the plate, by the last action.
+                      <div className="plate-action plate-phone-line">
+                        {stack > 0 && !out && <span className="plate-chips">{chips(stack)}</span>}
+                        <span className="plate-phone-action">{plateLine}</span>
+                      </div>
+                    ) : (
+                      <div className="plate-action">{plateLine}</div>
+                    )}
                     {!out && (() => {
                       const onClock = toAct === tableSeat && clockNow && !result;
                       const bank = onClock ? clockNow.bankLeft : banks[tableSeat]!;
@@ -2855,7 +2883,7 @@ function Game({
                   </div>
                 </div>
                 {/* The player's chips, on the table in the player area in front of them. */}
-                {stack > 0 && (
+                {stack > 0 && !phone && (
                   <div
                     className={`stack${onStraightSide ? " stack-row" : ""}`}
                     style={at(pointOnTable(table, angle, insets.stack))}

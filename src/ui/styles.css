@@ -1868,3 +1868,199 @@ body {
 .dash-key { display: grid; gap: 4px; align-content: start; }
 .dash-key-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #8fbdf7; }
 .dash-key-title small { text-transform: none; letter-spacing: 0; color: var(--muted); font-weight: 600; }
+
+/* ======================================================================
+   Phone mode: a phone held sideways (the same query as src/ui/phone.ts).
+   A slim strip on top, the table on the left, and a thumb column on the
+   right with the action buttons and bet sizing.
+   ====================================================================== */
+@media (orientation: landscape) and (max-height: 500px) {
+  :root { --card-w: 36px; }
+  html, body { overscroll-behavior: none; }
+
+  .app {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(160px, 24vw, 210px);
+    grid-template-rows: auto minmax(0, 1fr);
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    overflow: hidden;
+  }
+
+  /* --- The top strip: event, blinds, hand, and the buttons, one line. --- */
+  .top-bar {
+    grid-column: 1 / -1;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 8px;
+    font-size: 11px;
+    min-width: 0;
+  }
+  .top-bar h1 { display: none; }
+  .top-title { max-width: 30%; flex: none; }
+  .event-name { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+  .tournament-info { flex-wrap: nowrap; align-items: center; gap: 10px; min-width: 0; flex: 1; overflow: hidden; white-space: nowrap; }
+  .tournament-info > span:not(.info-main) { display: none; }
+  .info-main { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .mix-next, .blinds-up, .mix-call { font-size: 10px; margin-left: 4px; }
+  .top-buttons { flex-basis: auto; flex: none; margin-left: auto; gap: 4px; }
+  .top-buttons .test-toggle { font-size: 11px; padding: 4px 9px; }
+
+  /* --- The table. --- */
+  .layout { grid-column: 1; grid-row: 2; min-height: 0; }
+  .table-area { margin: 2px 4px 4px; }
+  .felt { box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6), inset 0 0 0 1px rgba(255, 255, 255, 0.18); }
+  .felt-inner { box-shadow: inset 0 0 20px rgba(0, 0, 0, 0.45); }
+  .logo, .felt-table, .mix-tiles { display: none; }
+  .centre { gap: 3px; }
+  .board { --board-gap: 3px; }
+  .board .card { --card-w: 28px; }
+  .board .burn-pile .card { --card-w: 16px; }
+  .card-small { --card-w: 20px; }
+  .pot { min-height: 18px; gap: 4px; }
+  .pot-total { font-size: 10px; }
+  .side-pot { gap: 4px; }
+
+  /* The level clock moves to the top strip. */
+  .level-clock { display: none; }
+  .tournament-info > span.phone-clock {
+    display: inline-block; flex: none; padding: 1px 7px; border-radius: 6px;
+    background: rgba(10, 22, 48, 0.9); border: 1px solid rgba(111, 166, 238, 0.4);
+    color: #fff; font-size: 12px; font-weight: 800; font-variant-numeric: tabular-nums;
+  }
+  .phone-clock.soon { color: #ef6b6b; }
+
+  /* Seats: small plates, small cards. */
+  .seat { width: 82px; gap: 2px; }
+  .seat-cards { gap: 2px; min-height: calc(20px * 1.4); }
+  .plate { padding: 2px 4px; border-radius: 7px; border-width: 1.5px; max-width: 96px; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5); }
+  .plate-name { font-size: 10px; gap: 3px; }
+  .plate-action { font-size: 9px; min-height: 11px; line-height: 11px; }
+  .plate-expert { font-size: 9px; }
+  .flag { width: 12px; height: 9px; }
+  /* Stack and last action on one line; the time bank shows only while the player is on the clock. */
+  .plate-phone-line { display: flex; justify-content: center; align-items: baseline; gap: 4px; white-space: nowrap; overflow: hidden; }
+  .plate-chips { font-size: 10px; font-weight: 800; color: #ffe08a; font-variant-numeric: tabular-nums; }
+  .plate-phone-action { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .plate-phone-action:empty, .plate-phone-action:has(> :empty) { display: none; }
+  .plate-clock { height: 10px; line-height: 10px; font-size: 8px; margin-top: 1px; border-radius: 5px; }
+  .plate-clock:not(.ticking) { display: none; }
+  .plate.plate-hero { max-width: 130px; }
+  .seat-active .plate { box-shadow: 0 0 0 2px rgba(242, 193, 78, 0.35), 0 2px 6px rgba(0, 0, 0, 0.5); }
+
+  /* Chips, bets and the dealer and blind buttons. */
+  .chip { width: 16px; height: 16px; font-size: 8px; border-width: 2px; box-shadow: 0 0 0 1px #fff, 0 1px 3px rgba(0, 0, 0, 0.7); }
+  .chip-many { font-size: 7px; }
+  .chip-stack { gap: 2px; max-width: 56px; }
+  .stack:not(.stack-row) .chip-stack { max-width: 38px; }
+  .stack { gap: 3px; }
+  .bet { gap: 3px; }
+  .bet-label, .amount-tag { font-size: 10px; padding: 1px 6px; }
+  .pot .amount-tag { font-size: 11px; padding: 1px 8px; }
+  .button-disc { width: 18px; height: 18px; font-size: 8px; border-width: 1.5px; }
+  .buttons { gap: 3px; }
+
+  /* --- The thumb column: status, then the buttons stacked, then sizing. --- */
+  .bottom-bar {
+    grid-column: 2;
+    grid-row: 2;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    justify-content: flex-end;
+    gap: 6px;
+    min-height: 0;
+    padding: 6px 8px 8px;
+    border-top: none;
+    border-left: 1px solid var(--panel-edge);
+    overflow-y: auto;
+  }
+  .status-block { min-width: 0; gap: 1px; order: -2; margin-bottom: auto; }
+  .status { min-width: 0; font-size: 12px; }
+  .pot-info { font-size: 11px; gap: 8px; flex-wrap: wrap; }
+  .seed { display: none; }
+
+  .action-bar { flex-direction: column; align-items: stretch; gap: 6px; flex-wrap: nowrap; }
+  .action-buttons { flex-direction: column-reverse; gap: 6px; }
+  .btn { min-width: 0; width: 100%; padding: 0 8px; min-height: 40px; font-size: 14px; border-radius: 9px; }
+  .bottom-bar > .btn { flex: none; }
+
+  /* Sizing above the buttons: presets in a grid, then the slider with the amount. */
+  .action-bar { flex-direction: column-reverse; }
+  .sizing { display: grid; grid-template-columns: 1fr auto; gap: 5px; align-items: center; }
+  .presets { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; }
+  .presets button { padding: 0; min-height: 28px; font-size: 11px; border-radius: 6px; }
+  .sizing input[type="range"] { width: 100%; min-width: 0; grid-column: 1 / -1; height: 26px; }
+  .dollar { display: none; }
+  .sizing input[type="number"] { grid-column: 1 / -1; width: 100%; padding: 4px 6px; font-size: 16px; text-align: center; }
+
+  /* Draw games: the draw buttons and the hint. */
+  .draw-hint { font-size: 11px; }
+}
+
+.phone-clock { display: none; }
+
+/* Phone mode: the menus. Smaller logo and padding, and the main menu in two columns. */
+@media (orientation: landscape) and (max-height: 500px) {
+  /* Tall screens scroll from the top instead of being centred off the top edge. */
+  .menu { align-items: flex-start; padding: 8px max(8px, env(safe-area-inset-right)) 8px max(8px, env(safe-area-inset-left)); }
+  .menu > :not(.menu-stage):not(.menu-drift) { margin-block: auto; }
+  .menu-title { gap: 12px; }
+  .menu-logo-name { font-size: 48px; }
+  .menu-logo-line { font-size: 12px; margin-top: 2px; }
+  .menu-logo-suits { font-size: 13px; margin-bottom: 2px; }
+  .menu-logo.small .menu-logo-name { font-size: 30px; }
+  .menu-logo.small .menu-logo-line { font-size: 9px; }
+  .menu-tagline { font-size: 13px; }
+  .menu-hint { display: none; }
+  .menu-panel { gap: 10px; padding: 12px 14px; border-radius: 16px; }
+  .menu-panel-wide { max-height: none; overflow: visible; }
+  .menu-heading { font-size: 12px; }
+  .menu-big-button { font-size: 16px; padding: 10px 32px 10px calc(32px + 0.25em); }
+
+  .main-menu { grid-template-columns: 1fr 1fr; gap: 8px; width: min(660px, 96vw); }
+  .main-menu-item { grid-template-columns: 26px 1fr; column-gap: 8px; padding: 8px 12px; border-radius: 12px; }
+  .main-menu-item:hover:not(:disabled), .main-menu-item:focus-visible, .main-menu-item:focus { transform: scale(1.02); }
+  .main-menu-continue { grid-column: 1 / -1; grid-template-columns: 1fr; }
+  .main-menu-icon { font-size: 20px; }
+  .main-menu-label { font-size: 14px; letter-spacing: 0.08em; }
+  .main-menu-detail { font-size: 11px; line-height: 1.25; }
+  .main-menu-who { margin: 0 0 6px; }
+}
+
+/* The smallest phones (568 x 320 and the like): a tighter thumb column. */
+@media (orientation: landscape) and (max-height: 350px) {
+  :root { --card-w: 32px; }
+  .btn { min-height: 34px; font-size: 13px; }
+  .bottom-bar { gap: 4px; padding: 4px 6px 6px; }
+  .action-bar, .action-buttons { gap: 4px; }
+  .presets button { min-height: 24px; }
+  .sizing input[type="range"] { height: 22px; }
+  .sizing input[type="number"] { display: none; }
+  .top-bar { padding: 2px 8px; }
+}
+
+/* A phone held upright at the table: ask for it to be turned sideways. */
+.rotate-hint { display: none; }
+@media (orientation: portrait) and (max-width: 500px) {
+  .rotate-hint {
+    position: fixed; inset: 0; z-index: 1000;
+    display: grid; place-items: center; align-content: center; gap: 14px;
+    padding: 24px; text-align: center;
+    background: var(--bg); color: var(--text);
+  }
+  /* Nothing else at the table shows (or widens the page) while upright. */
+  .app:has(> .rotate-hint) > :not(.rotate-hint) { display: none !important; }
+  .app:has(> .rotate-hint) { min-height: 0; height: auto; }
+  .rotate-hint-icon { font-size: 54px; animation: rotate-hint 2.4s ease-in-out infinite; }
+  .rotate-hint-text { font-size: 18px; font-weight: 700; }
+  .rotate-hint-sub { font-size: 13px; color: var(--muted); max-width: 260px; }
+}
+@keyframes rotate-hint { 0%, 30% { transform: rotate(0deg); } 60%, 100% { transform: rotate(-90deg); } }
+
+/* Touch screens: iPhones zoom the page into any text box under 16px, so none are. */
+@media (pointer: coarse) {
+  input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="color"]), textarea, select { font-size: max(16px, 1em); }
+}
