@@ -41,7 +41,8 @@ describe("the three events", () => {
     expect(gamesOf(27).map((g) => g.code)).toEqual(dc.map((g) => g.code));
     expect(dc.find((g) => g.code === "LO")).toMatchObject({ game: "omaha", limit: true });
     expect(dc.find((g) => g.code === "PL27TD")).toMatchObject({ game: "triple27", potLimit: true });
-    expect(gamesOf(91).map((g) => [g.code, kindOf(g)])).toEqual([["PLO", "pl"], ["PLO5", "pl"], ["PLO8", "pl"], ["BIG O", "pl"]]);
+    expect(gamesOf(91).map((g) => [g.code, kindOf(g)])).toEqual([["PLO", "pl"], ["PLO5", "pl"], ["PLO DB", "pl"], ["PLO5 DB", "pl"], ["PLO8", "pl"], ["BIG O", "pl"]]);
+    expect(gamesOf(91).filter((g) => g.doubleBoard).map((g) => g.game)).toEqual(["omaha", "omaha5"]);
     for (const n of [20, 27, 91]) expect(eventOptions(event(n)).dealersChoice).toBeDefined();
   });
 
@@ -145,12 +146,17 @@ describe("playing Dealer's Choice", () => {
       const r = createRng(n);
       const orbits: { chooser: number; chair: number; game: number; hands: number }[] = [];
       let lastHand = 0;
+      let seenTwoBoards = 0;
       const decide: Decider = (t, tableId, legal) => {
         const table = t.tables[tableId]!;
         const pick = table.pick!;
         const hand = table.hand!;
         const g = games[pick.game]!;
         expect(hand.config.game ?? "holdem").toBe(g.game);
+        // Double-board games: two boards, the usual blinds (no bomb pot).
+        expect(hand.config.boards === 2).toBe(!!g.doubleBoard);
+        expect(hand.config.bombPot).toBeFalsy();
+        if (g.doubleBoard) seenTwoBoards++;
         expect(!!hand.config.limit).toBe(!!g.limit);
         expect(hand.config.bigBlind).toBe(blindsFor(t.options.levels[table.levelIndex]!, kindOf(g), g.potLimit).bigBlind);
         if (table.handNumber !== lastHand) {
@@ -188,6 +194,31 @@ describe("playing Dealer's Choice", () => {
     expect(repeat.length).toBeGreaterThan(2);
     // Most second calls repeat the first.
     expect(repeat.filter((c) => c[1] === c[0]).length / repeat.length).toBeGreaterThan(0.6);
+  });
+
+  it("Pick Your PLO deals double-board hands (the usual blinds, two boards run card for card to the river), with no chips lost", () => {
+    const games = normalizeRotation(short(91, 6).options.rotation!, short(91, 6).options);
+    for (const code of ["PLO DB", "PLO5 DB"]) {
+      const pick = games.findIndex((g) => g.code === code);
+      const { options } = short(91, 6, pick);
+      const r = createRng(pick);
+      let twoBoardShowdowns = 0;
+      let t: Tournament = { ...newTournament(options), heroPick: pick };
+      t = playOut(t, (tt, id, legal) => {
+        const table = tt.tables[id]!;
+        const hand = table.hand!;
+        if (hand.config.boards === 2) {
+          expect(hand.board2).toBeDefined();
+          expect(hand.board2!.length).toBe(hand.board.length);
+          expect(hand.config.bombPot).toBeFalsy();
+          if (hand.board2!.length === 5) twoBoardShowdowns++;
+        }
+        // Mostly calls, so hands reach the river on both boards.
+        return { action: legal.canCheck ? { type: "check" } : r() < 0.7 ? { type: "call" } : chooseRandomAction(legal, r), ms: 1000 };
+      });
+      expect(twoBoardShowdowns).toBeGreaterThan(0);
+      expect(t.players.reduce((sum, p) => sum + p.stack, 0)).toBe(6 * event(91).startingStack);
+    }
   });
 
   it("deals your call when it's your turn", () => {

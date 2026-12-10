@@ -2298,6 +2298,8 @@ function Game({
               : stud
               ? `Ante ${plain(blinds.ante)} · Bring-in ${plain(blinds.smallBlind)} · Limits ${plain(blinds.bigBlind)}/${plain(blinds.bigBlind * 2)}`
               : `Blinds ${plain(blinds.smallBlind)}/${plain(blinds.bigBlind)} · ${limitNow ? `Limits ${plain(blinds.bigBlind)}/${plain(blinds.bigBlind * 2)}` : `Ante ${plain(blinds.ante)}`}`}
+            {/* Double-board PLO: the usual blinds, two boards. */}
+            {!options.bombPot && hand.config.boards === 2 && " · Two boards"}
             {blindsJustRose && <span className="blinds-up">{stud || limitNow ? "Limits up" : "Blinds up"}</span>}
             {mixNext && <span className="mix-next">{mixNext.left === 0 ? `${mixGameName(mixNext.next)} next hand` : `${mixGameName(mixNext.next)} in ${mixNext.left + 1} hands`}</span>}
             {choice && (

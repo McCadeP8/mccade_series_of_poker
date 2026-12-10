@@ -37,6 +37,8 @@ export interface RotationGame {
   readonly game: GameKind;
   readonly limit?: boolean;
   readonly potLimit?: boolean;
+  /** Two boards, each pot split between them (double-board PLO). */
+  readonly doubleBoard?: boolean;
 }
 
 /** The kind of amounts a game uses: stud, limit, a big-bet draw game, pot-limit or no-limit. */
@@ -110,6 +112,8 @@ export const MIX_GAME_NAMES: Record<string, string> = {
   LO: "Limit Omaha",
   "BIG O": "Big O",
   PLO5: "5-Card PLO",
+  "PLO DB": "Double-Board PLO",
+  "PLO5 DB": "Double-Board 5-Card PLO",
   STUD: "Seven Card Stud",
   STUD8: "Stud Hi-Lo",
   STUDHL: "Stud Hi-Lo Regular",
@@ -138,6 +142,8 @@ export const MIX_SHORT_NAMES: Record<string, string> = {
   LO: "Limit Omaha",
   "BIG O": "Big O",
   PLO5: "PLO5",
+  "PLO DB": "PLO 2 boards",
+  "PLO5 DB": "PLO5 2 boards",
   STUD: "Stud",
   STUD8: "Stud 8",
   STUDHL: "Stud Hi-Lo",

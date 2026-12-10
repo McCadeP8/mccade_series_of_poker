@@ -171,6 +171,8 @@ export interface TournamentOptions {
   readonly dealersChoice?: { readonly prefs?: readonly (readonly number[] | null)[] };
   /** Double Board Bomb Pot: every hand everyone antes, the flop comes with no betting before it, and two boards split each pot (see `HandSetup.bombPot`). */
   readonly bombPot?: boolean;
+  /** Double-board PLO: blinds and betting as usual, but two boards, each pot split half to the best hand on each. */
+  readonly doubleBoard?: boolean;
   /**
    * Each flight's Day 1 level length (ms), where it differs from the structure's
    * (the WSOP's late-night flight F of the Mini Mystery Millions plays 20-minute
@@ -1106,7 +1108,7 @@ const nextOccupied = (chairs: readonly (number | null)[], from: number) => {
 const handOverheadOf = (o: TournamentOptions, dealt: number, table?: Pick<TableState, "tableHands" | "rotationStart" | "pick">) => {
   const mix = table && o.rotation?.length ? handGameAt(o, table) : null;
   if (!mix) return o.handOverheadMs + o.overheadPerPlayerMs * dealt;
-  const pace = paceOf(mix.game, mix.limit);
+  const pace = paceOf(mix.game, mix.limit, mix.doubleBoard);
   return pace.handOverheadMs + pace.overheadPerPlayerMs * dealt;
 };
 
@@ -1266,7 +1268,7 @@ export function dealAt(t: Tournament, tableId: number): Tournament {
     ante: blinds.ante,
     anteType: "bigBlind",
     deadSmallBlind: deadSmall,
-    ...gameSetup(mix ? { game: mix.game, limit: mix.limit, potLimit: mix.potLimit } : o),
+    ...gameSetup(mix ? { game: mix.game, limit: mix.limit, potLimit: mix.potLimit, doubleBoard: mix.doubleBoard } : o),
     seed: (o.seed + handNumber * 7919) >>> 0,
   });
   // Stud has no button: through a stud game the button stays where the next flop game will use it (TDA), so

@@ -31,10 +31,11 @@ type Screen = "title" | "profiles" | "create" | "events" | "entry" | "career" | 
 /** Quick Tournament's game families, by the sheet's game code. */
 const FAMILY: Record<string, string> = {
   NLH: "Hold'em", "NLH HU": "Hold'em", "NLH TAG TEAM": "Hold'em", LHE: "Hold'em",
-  PLO: "Omaha", "PLO BOMB POT": "Omaha", PLO8: "Omaha", O8: "Omaha", "BIG O": "Omaha", PLO5: "Omaha",
+  PLO: "Omaha", "PLO BOMB POT": "Omaha", "PLO DB": "Omaha", "PLO5 DB": "Omaha", PLO8: "Omaha", O8: "Omaha", "BIG O": "Omaha", PLO5: "Omaha",
   STUD: "Stud", STUD8: "Stud", RAZZ: "Stud",
   BADUGI: "Draw", "27NL": "Draw", "27TD": "Draw", A5TD: "Draw", "TRIPLE DRAW MIX": "Draw",
   HORSE: "Mixed", TORSE: "Mixed", "O8/STUD8": "Mixed", "MIXED OMAHA": "Mixed", "NLH/PLO": "Mixed", "PLO/NLH": "Mixed", "8-GAME": "Mixed", "9-GAME": "Mixed", PPC: "Mixed", "BIG BET MIX": "Mixed",
+  "DEALERS CHOICE": "Mixed", "PICK YOUR PLO": "Mixed",
 };
 const FAMILIES = ["All", "Hold'em", "Omaha", "Stud", "Draw", "Mixed"] as const;
 const PRICES = [
@@ -586,7 +587,7 @@ function QuickGameScreen({
       ? `Ante ${game.level.ante} · bring-in ${game.level.smallBlind} · limits ${game.level.bigBlind}/${game.level.bigBlind * 2}`
       : game.code === "PLO BOMB POT"
         ? `Everyone antes ${game.level.ante} · flop with no betting · two boards`
-        : `Blinds ${game.level.smallBlind}/${game.level.bigBlind}${rulesOf(game.code).limit ? ` · limits ${game.level.bigBlind}/${game.level.bigBlind * 2}` : ""}${hasOptionalAnte(game) && choice.antes ? ` · big blind ante ${game.level.ante}` : ""}`;
+        : `Blinds ${game.level.smallBlind}/${game.level.bigBlind}${rulesOf(game.code).doubleBoard ? " · two boards" : ""}${rulesOf(game.code).limit ? ` · limits ${game.level.bigBlind}/${game.level.bigBlind * 2}` : ""}${hasOptionalAnte(game) && choice.antes ? ` · big blind ante ${game.level.ante}` : ""}`;
   const start = () => {
     try {
       localStorage.setItem(QUICK_GAME_KEY, JSON.stringify(choice));

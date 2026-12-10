@@ -52,14 +52,14 @@ import { kindOf, normalizeRotation, type RotationEntry, type RotationGame } from
  */
 const POPULARITY: Record<string, number> = {
   NLH: -0.3, LHE: -0.1, PLH: -0.1,
-  PLO: 0.1, PLO8: 0.15, O8: -0.2, LO: -0.35, "BIG O": 0.2, PLO5: 0.1,
+  PLO: 0.1, PLO8: 0.15, O8: -0.2, LO: -0.35, "BIG O": 0.2, PLO5: 0.1, "PLO DB": 0.1, "PLO5 DB": 0.05,
   STUD: 0, STUD8: 0.1, STUDHL: -0.2, RAZZ: 0, RAZZ27: -0.3,
   "27NL": 0.1, "27TD": 0.4, PL27TD: 0.25, A5TD: 0.05, BADUGI: 0.35, BADEUCY: -0.3, BADACEY: -0.4, "5CD": -0.1,
 };
 
 /** How well the everyday player knows each game: they fall back on these when nothing else decides. */
 const FAMILIARITY: Record<string, number> = {
-  NLH: 1, PLO: 0.6, PLO5: 0.5, LHE: 0.6, PLH: 0.5, PLO8: 0.5, O8: 0.4, "BIG O": 0.4,
+  NLH: 1, PLO: 0.6, PLO5: 0.5, "PLO DB": 0.45, "PLO5 DB": 0.35, LHE: 0.6, PLH: 0.5, PLO8: 0.5, O8: 0.4, "BIG O": 0.4,
   STUD: 0.4, "27TD": 0.4, RAZZ: 0.35, STUD8: 0.35, LO: 0.3, BADUGI: 0.3, "27NL": 0.3,
   A5TD: 0.25, PL27TD: 0.25, "5CD": 0.2, STUDHL: 0.15, RAZZ27: 0.15, BADEUCY: 0.1, BADACEY: 0.1,
 };
@@ -68,7 +68,11 @@ const FAMILIARITY: Record<string, number> = {
  * How long a hand of each game takes, against a Hold'em hand: streets, draws,
  * cards pitched and split pots read (estimates from the pace of each game).
  */
-export function handLength(g: Pick<RotationGame, "game" | "code">): number {
+export function handLength(g: Pick<RotationGame, "game" | "code" | "doubleBoard">): number {
+  return baseLength(g) + (g.doubleBoard ? 0.1 : 0);
+}
+
+function baseLength(g: Pick<RotationGame, "game" | "code">): number {
   switch (g.game) {
     case "holdem": return 1;
     case "omaha": case "omaha5": return 1.05;
@@ -153,7 +157,8 @@ function situational(g: RotationGame, steps: ReturnType<typeof stepsOf>, edge: n
   const noLimit = kind === "nl" || (kind === "draw" && !g.potLimit);
   const bigBet = kind === "nl" || kind === "pl" || kind === "draw";
   const fixed = kind === "limit" || kind === "stud";
-  const split = isHiLo(g.game);
+  // Split pots (hi-lo, or two boards) take the edge off the swings.
+  const split = isHiLo(g.game) || !!g.doubleBoard;
   const tripleDraw = isDrawGame(g.game) && g.game !== "draw27" && g.game !== "draw5";
   const slow = handLength(g) - 1;
   let s = 0;

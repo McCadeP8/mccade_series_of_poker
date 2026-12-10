@@ -202,7 +202,7 @@ export interface GamePace {
   readonly think: { readonly preflop: number; readonly postflop: number };
 }
 
-export function paceOf(game: GameKind = "holdem", limit = false): GamePace {
+export function paceOf(game: GameKind = "holdem", limit = false, doubleBoard = false): GamePace {
   // Stud: up to five rounds of cards pitched one at a time, the bring-in and the
   // opener to find each street, but fixed-limit bets: about 30 to 35 hands an hour.
   if (isStudGame(game)) {
@@ -230,7 +230,8 @@ export function paceOf(game: GameKind = "holdem", limit = false): GamePace {
   return {
     // Counting the pot for pot-limit bets; reading lows, chopping and quartering in hi-lo.
     // Limit is quicker for the dealer (no bets to count or verify).
-    handOverheadMs: 55_000 + (limit ? -4_000 : 0) + (game !== "holdem" && !limit ? 2_000 : 0) + (hiLo ? 4_000 : 0),
+    // A second board: five more cards dealt, and each pot read and split twice.
+    handOverheadMs: 55_000 + (limit ? -4_000 : 0) + (game !== "holdem" && !limit ? 2_000 : 0) + (hiLo ? 4_000 : 0) + (doubleBoard ? 5_000 : 0),
     // Each extra hole card is another card pitched to every player.
     overheadPerPlayerMs: 500 + extraCards * 250,
     think:

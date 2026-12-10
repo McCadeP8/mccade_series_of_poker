@@ -38,6 +38,8 @@ const GAMES: readonly { code: string; name: string; family: QuickGameDef["family
   { code: "LO", name: "Limit Omaha", family: "Omaha", max: 9, levelFrom: "O8" },
   { code: "PLO5", name: "5-Card Pot-Limit Omaha", family: "Omaha", max: 8 },
   { code: "BIG O", name: "Big O", family: "Omaha", max: 8 },
+  { code: "PLO DB", name: "Double-Board PLO", family: "Omaha", max: 9, levelFrom: "PLO" },
+  { code: "PLO5 DB", name: "Double-Board 5-Card PLO", family: "Omaha", max: 8, levelFrom: "PLO5" },
   { code: "PLO BOMB POT", name: "PLO Double Board Bomb Pot", family: "Omaha", max: 8 },
   { code: "STUD", name: "Seven Card Stud", family: "Stud", max: 8 },
   { code: "STUD8", name: "Seven Card Stud Hi-Lo", family: "Stud", max: 8 },
@@ -86,7 +88,7 @@ export const hasOptionalAnte = (g: QuickGameDef) => g.level.ante > 0 && g.code !
 /** The table for a Quick Game: one table of `seats`, one level for ever, everyone reset every hand. */
 export function quickGameOptions(g: QuickGameDef, s: QuickGameSetup): Omit<TournamentOptions, "seed" | "names" | "heroId"> {
   const rules = rulesOf(g.code);
-  const pace = paceOf(rules.game as GameKind | undefined, rules.limit);
+  const pace = paceOf(rules.game as GameKind | undefined, rules.limit, rules.doubleBoard);
   const level: BlindLevel = { ...g.level, ante: s.antes || !hasOptionalAnte(g) ? g.level.ante : 0 };
   return {
     playerCount: s.seats,

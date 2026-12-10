@@ -19,7 +19,7 @@ import type { HandResult } from "../engine/pots";
 import { createRng } from "../engine/rng";
 
 /** The game and betting a hand is dealt with, from the event's options (only what's set, so Hold'em hands stay as they were). */
-export function gameSetup(o: { readonly limit?: boolean; readonly potLimit?: boolean; readonly game?: GameKind; readonly bombPot?: boolean }): {
+export function gameSetup(o: { readonly limit?: boolean; readonly potLimit?: boolean; readonly game?: GameKind; readonly bombPot?: boolean; readonly doubleBoard?: boolean }): {
   limit?: true;
   potLimit?: true;
   game?: GameKind;
@@ -33,6 +33,8 @@ export function gameSetup(o: { readonly limit?: boolean; readonly potLimit?: boo
     ...(o.game && o.game !== "holdem" ? { game: o.game } : {}),
     // A bomb pot: the level's ante from everyone, two boards.
     ...(o.bombPot ? { bombPot: true, boards: 2, anteType: "each" } : {}),
+    // Double board: the usual blinds and betting, two boards dealt card for card, each pot split between them.
+    ...(o.doubleBoard && !o.bombPot ? { boards: 2 } : {}),
   };
 }
 
@@ -127,6 +129,8 @@ export interface SessionOptions {
   readonly game?: GameKind;
   /** Double Board Bomb Pot: every hand everyone antes, the flop comes with no betting before it, and two boards split each pot (see `HandSetup.bombPot`). */
   readonly bombPot?: boolean;
+  /** Double-board PLO: blinds and betting as usual, but two boards, each pot split half to the best hand on each. */
+  readonly doubleBoard?: boolean;
 }
 
 export interface Session {

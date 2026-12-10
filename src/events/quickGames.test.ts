@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { readLibrary } from "./library";
-import { quickGames } from "./quickGames";
+import { quickGameOptions, quickGames } from "./quickGames";
 
 const library = readLibrary(readFileSync("data/events/events.csv", "utf8"), readFileSync("data/events/structures.csv", "utf8"));
 
@@ -16,7 +16,17 @@ describe("Quick Game's games", () => {
     expect(a5.maxSeats).toBe(6);
     expect(a5.level.bigBlind).toBe(library.events.find((e) => e.game === "TRIPLE DRAW MIX")!.levels[0]!.bigBlind);
   });
-  it("has 23 games", () => {
-    expect(games).toHaveLength(23);
+  it("has 25 games", () => {
+    expect(games).toHaveLength(25);
+  });
+  it("deals double-board PLO, 4- and 5-card: PLO's blinds and betting, two boards, no bomb pot", () => {
+    for (const [code, from, game] of [["PLO DB", "PLO", "omaha"], ["PLO5 DB", "PLO5", "omaha5"]] as const) {
+      const g = games.find((x) => x.code === code)!;
+      expect(g.family).toBe("Omaha");
+      expect(g.level).toEqual(games.find((x) => x.code === from)!.level);
+      const o = quickGameOptions(g, { code, seats: g.seats, tableColor: null, antes: true, bigBlinds: 100 });
+      expect(o).toMatchObject({ game, potLimit: true, doubleBoard: true });
+      expect(o.bombPot).toBeUndefined();
+    }
   });
 });
