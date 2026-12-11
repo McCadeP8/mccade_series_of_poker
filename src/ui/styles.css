@@ -424,6 +424,9 @@ body {
 .button-d { background: #fbfbf8; }
 .button-sb { background: #ffd9e6; }
 .button-bb { background: var(--gold); }
+/* Dealer's Choice: the player who called the game being dealt, a disc on the corner of their plate. */
+.button-dc { background: #c9b6ff; }
+.plate-dc { position: absolute; top: -12px; left: -12px; z-index: 2; }
 
 /* A bet pushed over the line: chips with the amount beside them. */
 .bet {
@@ -1882,7 +1885,9 @@ body {
 
   .app {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) clamp(160px, 24vw, 210px);
+    --thumb: clamp(160px, 24vw, 210px);
+    position: relative;
+    grid-template-columns: minmax(0, 1fr) var(--thumb);
     grid-template-rows: auto minmax(0, 1fr);
     height: 100vh;
     height: 100dvh;
@@ -1891,31 +1896,61 @@ body {
     overflow: hidden;
   }
 
-  /* --- The top strip: event, blinds, hand, and the buttons, one line. --- */
+  /* --- The top strip: the event on one line, the clock and level on the next; the
+     buttons sit above the thumb column, big enough to hit. --- */
   .top-bar {
     grid-column: 1 / -1;
-    align-items: center;
-    gap: 8px;
-    padding: 3px 8px;
-    font-size: 11px;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
+    gap: 2px;
+    padding: 4px calc(var(--thumb) + 8px + env(safe-area-inset-right)) 4px 10px;
+    min-height: 46px;
+    font-size: 12px;
     min-width: 0;
   }
   .top-bar h1 { display: none; }
-  .top-title { max-width: 30%; flex: none; }
-  .event-name { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
-  .tournament-info { flex-wrap: nowrap; align-items: center; gap: 10px; min-width: 0; flex: 1; overflow: hidden; white-space: nowrap; }
+  .top-title { max-width: none; flex: none; }
+  .event-name { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+  .tournament-info { flex-wrap: nowrap; align-items: center; gap: 8px; min-width: 0; flex: none; overflow: hidden; white-space: nowrap; }
   .tournament-info > span:not(.info-main) { display: none; }
   .info-main { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .mix-next, .blinds-up, .mix-call { font-size: 10px; margin-left: 4px; }
-  .top-buttons { flex-basis: auto; flex: none; margin-left: auto; gap: 4px; }
-  .top-buttons .test-toggle { font-size: 11px; padding: 4px 9px; }
+  .top-buttons {
+    position: absolute; top: 0; right: env(safe-area-inset-right); width: var(--thumb); height: 46px;
+    display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px; padding: 4px 6px;
+  }
+  .top-buttons .test-toggle {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+    min-width: 0; padding: 0; border-radius: 8px; font-size: 9px; font-weight: 700; line-height: 1.1;
+  }
+  /* Dealer's Choice: your call comes first on the line (the DC disc and the tiles show whose call it is). */
+  .info-main:has(> .mix-call) { display: flex; align-items: center; gap: 6px; }
+  .info-main > .mix-call { order: -1; flex: none; margin-left: 0; }
+  .info-main > .mix-call select { max-width: 118px; padding: 0 2px; }
+  .info-main:has(> .mix-call) > .mix-next { display: none; }
+  .top-buttons .top-icon { display: block; font-size: 16px; line-height: 1; }
+  .top-buttons .top-text { display: none; }
+  .top-buttons .top-short { display: block; }
 
   /* --- The table. --- */
   .layout { grid-column: 1; grid-row: 2; min-height: 0; }
   .table-area { margin: 2px 4px 4px; }
   .felt { box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6), inset 0 0 0 1px rgba(255, 255, 255, 0.18); }
   .felt-inner { box-shadow: inset 0 0 20px rgba(0, 0, 0, 0.45); }
-  .logo, .felt-table, .mix-tiles { display: none; }
+  .logo, .felt-table, .mix-tiles:not(.mix-tiles-corner) { display: none; }
+  /* Mixed games and Dealer's Choice: the game and hand tiles in the corner of the table area. */
+  .mix-tiles-corner { position: absolute; z-index: 0; margin: 0; gap: 3px; pointer-events: none; }
+  .mix-tiles-corner.col { flex-direction: column; }
+  .mix-tiles-corner.line .mix-tile { min-width: 0; padding: 1px 5px; }
+  .mix-tiles-corner.line .mix-tile-label { display: none; }
+  .mix-tiles-corner.bl { left: 4px; bottom: 4px; }
+  .mix-tiles-corner.br { right: 4px; bottom: 4px; }
+  .mix-tiles-corner.tl { left: 4px; top: 4px; }
+  .mix-tiles-corner.tr { right: 4px; top: 4px; }
+  .mix-tiles-corner .mix-tile { min-width: 64px; padding: 2px 6px 3px; border-radius: 6px; }
+  .mix-tiles-corner .mix-tile-label { font-size: 7px; }
+  .mix-tiles-corner .mix-tile-value { font-size: 12px; }
   .centre { gap: 3px; }
   .board { --board-gap: 3px; }
   .board .card { --card-w: 28px; }
@@ -1962,6 +1997,7 @@ body {
   .bet-label, .amount-tag { font-size: 10px; padding: 1px 6px; }
   .pot .amount-tag { font-size: 11px; padding: 1px 8px; }
   .button-disc { width: 18px; height: 18px; font-size: 8px; border-width: 1.5px; }
+  .plate-dc { top: -8px; left: -8px; }
   .buttons { gap: 3px; }
 
   /* --- The thumb column: status, then the buttons stacked, then sizing. --- */
@@ -2029,6 +2065,8 @@ body {
 }
 
 .phone-clock { display: none; }
+/* The top buttons' icon and short label are for a phone (below). */
+.top-icon, .top-short { display: none; }
 
 /* Phone mode: the menus. Smaller logo and padding, and the main menu in two columns. */
 @media (orientation: landscape) and (max-height: 500px) {
@@ -2067,7 +2105,13 @@ body {
   .presets button { min-height: 24px; }
   .sizing input[type="range"] { height: 22px; }
   .sizing input[type="number"] { display: none; }
-  .top-bar { padding: 2px 8px; }
+  .top-bar { min-height: 40px; padding-top: 2px; padding-bottom: 2px; font-size: 11px; }
+  .event-name { font-size: 11px; }
+  .top-buttons { height: 40px; padding: 3px 6px; }
+  .top-buttons .top-icon { font-size: 14px; }
+  .mix-tiles-corner .mix-tile { min-width: 50px; padding: 1px 4px 2px; }
+  .mix-tiles-corner .mix-tile-label { font-size: 6px; }
+  .mix-tiles-corner .mix-tile-value { font-size: 10px; }
   .seat { width: 76px; }
   .board .card { --card-w: 25px; }
   .plate { max-width: 74px; }

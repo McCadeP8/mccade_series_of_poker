@@ -1988,6 +1988,46 @@ function Game({
 
   const [tableArea, areaSize] = useElementSize<HTMLElement>();
   const phone = usePhone();
+  // Phone: the corner of the table area the game tiles sit in, and whether they stack or sit side
+  // by side. Picked after each deal as the first corner clear of the seats (see mixTiles).
+  const mixTilesRef = useRef<HTMLDivElement>(null);
+  const [tileSpot, setTileSpot] = useState("bl col");
+  // The two tiles' full size (with labels), kept from when they last showed whole.
+  const tileSizes = useRef<{ width: number; height: number }[]>([]);
+  useEffect(() => {
+    if (!phone || !mixNow) return;
+    // After the deal has landed: cards fly in from the middle.
+    const timer = window.setTimeout(() => {
+      const tiles = mixTilesRef.current;
+      const area = tiles?.closest(".table-area")?.getBoundingClientRect();
+      if (tiles && !tiles.classList.contains("line")) tileSizes.current = [...tiles.children].map((t) => t.getBoundingClientRect());
+      const [one, two] = tileSizes.current;
+      if (!tiles || !area || !one || !two) return;
+      const seats = [...tiles.closest(".table-area")!.querySelectorAll(".plate, .seat-cards, .buttons")]
+        .map((e) => e.getBoundingClientRect())
+        .filter((r) => r.width > 2);
+      const shapes = {
+        col: { w: Math.max(one.width, two.width), h: one.height + two.height + 3 },
+        row: { w: one.width + two.width + 3, h: Math.max(one.height, two.height) },
+        // The last resort: one slim line, no labels.
+        line: { w: one.width + two.width - 6, h: 17 },
+      };
+      const covered = (spot: string) => {
+        const [corner, shape] = spot.split(" ") as [string, "col" | "row" | "line"];
+        const { w, h } = shapes[shape];
+        const x0 = corner[1] === "r" ? area.right - 4 - w : area.left + 4;
+        const y0 = corner[0] === "b" ? area.bottom - 4 - h : area.top + 4;
+        return seats.reduce(
+          (sum, r) => sum + Math.max(0, Math.min(r.right, x0 + w) - Math.max(r.left, x0)) * Math.max(0, Math.min(r.bottom, y0 + h) - Math.max(r.top, y0)),
+          0,
+        );
+      };
+      const spots = ["bl col", "br col", "tl col", "tr col", "bl row", "br row", "tl row", "tr row", "bl line", "br line", "tl line", "tr line"];
+      const best = spots.find((spot) => covered(spot) === 0) ?? spots.reduce((a, b) => (covered(b) < covered(a) ? b : a));
+      setTileSpot(best);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [phone, mixNow ? mixShortName(mixNow) : "", session.handNumber, session.tableSize, areaSize.width, areaSize.height]);
   const table = tableGeometry(areaSize.width, areaSize.height, session.tableSize, phone);
   // Players are spaced evenly round the table in chair order, turned so the
   // human always sits at the bottom. There are no empty seats.
@@ -2125,6 +2165,24 @@ function Game({
   };
 
   // ---- Animation bookkeeping ----
+  // Mixed games: the game being dealt and how far into it the table is (on a phone, in the
+  // corner of the table area, where the level clock is on a big screen).
+  const mixTiles =
+    mixNow && mixPlace ? (
+      <div className={`mix-tiles${phone ? ` mix-tiles-corner ${tileSpot}` : ""}`} ref={mixTilesRef}>
+        <div className="mix-tile" title={mixGameName(mixNow)}>
+          <span className="mix-tile-label">Game</span>
+          <span className="mix-tile-value">{mixShortName(mixNow)}</span>
+        </div>
+        <div className={`mix-tile${mixPlace.hand === mixPlace.per ? " mix-tile-last" : ""}`} title={mixNext ? `${mixGameName(mixNext.next)} next` : undefined}>
+          <span className="mix-tile-label">Hand</span>
+          <span className="mix-tile-value">
+            {mixPlace.hand} of {mixPlace.per}
+          </span>
+        </div>
+      </div>
+    ) : null;
+
   // Where the pot sits, for chips swept into it and pushed out of it. On a phone the
   // pot is just under the board, beside a double board (see styles.css), or alone in the middle.
   const potPoint = phone
@@ -2419,7 +2477,9 @@ function Game({
           <div className="top-buttons">
           {!QUICK_GAME && (
             <button className="test-toggle leaderboard-button" onClick={() => setShowLeaderboard(true)}>
-              Leaderboard
+              <span className="top-icon" aria-hidden="true">🏆</span>
+              <span className="top-text">Leaderboard</span>
+              <span className="top-short" aria-hidden="true">Leaders</span>
             </button>
           )}
           <button
@@ -2434,15 +2494,21 @@ function Game({
             }}
             title={QUICK_GAME ? "Leave the table and go back to the menu" : SKIP_MENU ? "Back to the menu" : "Back to the menu: your seat is saved, press Continue to come back"}
           >
-            Menu
+            <span className="top-icon" aria-hidden="true">☰</span>
+            <span className="top-text">Menu</span>
+            <span className="top-short" aria-hidden="true">Menu</span>
           </button>
           {!QUICK_GAME && (
             <button className="test-toggle leaderboard-button" onClick={() => setShowStructure(true)}>
-              Structure
+              <span className="top-icon" aria-hidden="true">📋</span>
+              <span className="top-text">Structure</span>
+              <span className="top-short" aria-hidden="true">Levels</span>
             </button>
           )}
           <button className="test-toggle leaderboard-button" onClick={() => setShowOptions(true)}>
-            Options
+            <span className="top-icon" aria-hidden="true">⚙️</span>
+            <span className="top-text">Options</span>
+            <span className="top-short" aria-hidden="true">Options</span>
           </button>
           </div>
         </div>
@@ -2454,6 +2520,7 @@ function Game({
           aria-label="Poker table"
           ref={tableArea}
         >
+          {phone && mixTiles}
           {/* The level clock, big, in the corner behind the table. */}
           <div className={`level-clock${levelLeft !== null && levelLeft < 60_000 ? " soon" : ""}`} aria-label="Level clock">
             <div className="level-clock-level">{QUICK_GAME ? QUICK_GAME.game.name : `${dayLabel}Level ${session.levelIndex + 1}`}</div>
@@ -2503,21 +2570,7 @@ function Game({
                 ) : (
                   <div className="felt-table">Table {tableId + 1}</div>
                 )}
-                {mixNow && mixPlace && (
-                  // Mixed games: the game being dealt and how far into it the table is.
-                  <div className="mix-tiles">
-                    <div className="mix-tile" title={mixGameName(mixNow)}>
-                      <span className="mix-tile-label">Game</span>
-                      <span className="mix-tile-value">{mixShortName(mixNow)}</span>
-                    </div>
-                    <div className={`mix-tile${mixPlace.hand === mixPlace.per ? " mix-tile-last" : ""}`} title={mixNext ? `${mixGameName(mixNext.next)} next` : undefined}>
-                      <span className="mix-tile-label">Hand</span>
-                      <span className="mix-tile-value">
-                        {mixPlace.hand} of {mixPlace.per}
-                      </span>
-                    </div>
-                  </div>
-                )}
+                {!phone && mixTiles}
                 <div className="logo" aria-hidden="true">
                   <span className="logo-name">McCade's</span>
                   <span className="logo-line">Series of Poker</span>
@@ -2619,6 +2672,8 @@ function Game({
               winners.has(tableSeat) ? "seat-winner" : "",
               allInNow ? "seat-allin" : "",
             ].join(" ");
+            // Dealer's Choice: this player called the game being dealt.
+            const calledGame = !!choice && session.chairs[tableSeat] === choice.chooserChair;
             const markers = [
               tableSeat === session.button ? "D" : "",
               !stud && handSeat >= 0 && handSeat === betting.smallBlindSeat ? "SB" : "",
@@ -2630,8 +2685,8 @@ function Game({
             const seatPoint = phone
               ? {
                   x: Math.min(areaSize.width - 49, Math.max(49, seatOnTable.x)),
-                  // A Stud seat (up cards over the plate) is taller: keep the top seats clear of the top strip.
-                  y: Math.max(stud ? 37 : 0, seatOnTable.y),
+                  // Keep the top seats' cards clear of the top strip (a Stud seat, up cards over the plate, is taller).
+                  y: Math.max(stud ? 37 : 31, seatOnTable.y),
                 }
               : seatOnTable;
             const stackPoint = pointOnTable(table, angle, insets.stack);
@@ -2910,6 +2965,12 @@ function Game({
                       );
                     })()}
                     {allInNow && <span className="allin-badge">ALL-IN</span>}
+                    {/* Dealer's Choice: the disc of whoever called the game being dealt, on their plate. */}
+                    {calledGame && (
+                      <span className="button-disc button-dc plate-dc" title={`Dealer's Choice: called ${mixNow ? mixGameName(mixNow) : "this game"}`}>
+                        DC
+                      </span>
+                    )}
                     {draw && dealtIn && !state!.folded && (() => {
                       // How many cards they drew each time ("2 · 1 · pat"), what everyone at the table can see.
                       const drew = betting.log.filter((r) => r.type === "draw" && r.seat === handSeat).map((r) => (r.drew ? String(r.drew) : "pat"));

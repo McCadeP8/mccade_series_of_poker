@@ -55,7 +55,9 @@ export function tableGeometry(areaWidth: number, areaHeight: number, seats = 9, 
   const left = areaWidth * (1 - share) / 2;
   const top = areaHeight * (phone ? 0.19 : 0.16);
   const width = areaWidth * share;
-  const height = areaHeight * (phone ? 0.56 : 0.64);
+  // (On a short phone screen the table gives up a little height so your own cards and plate,
+  // under it, still fit above the bottom edge.)
+  const height = phone ? Math.min(areaHeight * 0.56, areaHeight - 76 - top) : areaHeight * 0.64;
   const rail = phone ? PHONE_RAIL : RAIL;
   return {
     left,
