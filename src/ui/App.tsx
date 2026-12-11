@@ -2021,10 +2021,14 @@ function Game({
   // (the pot is widest with its "with bets" note).
   // (On a phone the logo is hidden and the board and pot are smaller.)
   const centreBoxes = phone
-    ? [
+    ? hand.board2
+      ? [{ x: table.cx, y: table.cy, halfWidth: 86, halfHeight: 31 }]
+      : stud || draw
+        ? [{ x: table.cx, y: table.cy, halfWidth: 40, halfHeight: 11 }]
+        : [
         { x: table.cx, y: table.cy - 2, halfWidth: 92, halfHeight: 21 },
         { x: table.cx, y: table.cy + 30, halfWidth: 64, halfHeight: 11 },
-      ]
+        ]
     : [
     { x: table.cx, y: table.cy - 66, halfWidth: 86, halfHeight: 26 },
     { x: table.cx, y: table.cy + 10, halfWidth: 176, halfHeight: 45 },
@@ -2032,6 +2036,8 @@ function Game({
   ];
 
   // Where each bet sits, for keeping the dealer and blind buttons clear of them.
+  // On a phone, the dealer and blind buttons placed so far this render, for the next seat's to keep clear of.
+  const placedButtons: { x: number; y: number; halfWidth: number }[] = [];
   const betBoxes = result
     ? []
     : session.players.flatMap((_, tableSeat) => {
@@ -2119,7 +2125,11 @@ function Game({
   };
 
   // ---- Animation bookkeeping ----
-  const potY = table.cy + 77;
+  // Where the pot sits, for chips swept into it and pushed out of it. On a phone the
+  // pot is just under the board, beside a double board (see styles.css), or alone in the middle.
+  const potPoint = phone
+    ? hand.board2 ? { x: table.cx + 58, y: table.cy } : stud || draw ? { x: table.cx, y: table.cy } : { x: table.cx, y: table.cy + 30 }
+    : { x: table.cx, y: table.cy + 77 };
   const burns = stud || draw ? 0 : boardShown.length >= 5 ? 3 : boardShown.length >= 4 ? 2 : boardShown.length >= 3 ? 1 : 0;
   // In a runout from preflop the flop comes a card a second, so its cards don't stagger.
   const flopTogether = !(runoutFrom !== null && runoutFrom < 3);
@@ -2615,7 +2625,15 @@ function Game({
               !stud && handSeat >= 0 && handSeat === betting.bigBlindSeat ? "BB" : "",
             ].filter(Boolean);
             const angle = playerAngle(tableSeat);
-            const seatPoint = pointOnTable(table, angle, insets.seat);
+            // On a phone the end seats can reach past the edge of a short, wide table area: keep each plate on screen.
+            const seatOnTable = pointOnTable(table, angle, insets.seat);
+            const seatPoint = phone
+              ? {
+                  x: Math.min(areaSize.width - 49, Math.max(49, seatOnTable.x)),
+                  // A Stud seat (up cards over the plate) is taller: keep the top seats clear of the top strip.
+                  y: Math.max(stud ? 37 : 0, seatOnTable.y),
+                }
+              : seatOnTable;
             const stackPoint = pointOnTable(table, angle, insets.stack);
             // The buttons sit just past the edge of the player's own bet: on the
             // player's right if that is clear of every other bet, else on the left.
@@ -2625,18 +2643,22 @@ function Game({
             const fromCentre = Math.max(1, Math.hypot(betPoint.x - table.cx, betPoint.y - table.cy));
             const discsHalf = (markers.length * (phone ? 24 : 34) - 4) / 2;
             const shiftFor = (gap: number) => ((gap / fromCentre) * 180) / Math.PI;
-            const clearOfBets = (point: { x: number; y: number }) =>
-              centreBoxes.every(
-                (box) =>
-                  Math.abs(point.x - box.x) >= box.halfWidth + discsHalf + 2 ||
-                  Math.abs(point.y - box.y) >= box.halfHeight + 15 + 2,
-              ) &&
-              betBoxes.every(
-                (box) =>
-                  box.seat === tableSeat ||
-                  Math.abs(point.x - box.x) >= box.halfWidth + discsHalf + 2 ||
-                  Math.abs(point.y - box.y) >= 13 + 15 + 2,
+            // Half the height of a button disc (smaller on a phone).
+            const discHalfHeight = phone ? 9 : 15;
+            // How far the buttons at a point would cover the board, the pot and the bets (0: clear).
+            // The player's own bet counts only when asked: the spots beside it are already a gap away.
+            const covering = (point: { x: number; y: number }, ownToo = false) => {
+              const over = (box: { x: number; y: number; halfWidth: number }, halfHeight: number) =>
+                Math.max(0, box.halfWidth + discsHalf + 2 - Math.abs(point.x - box.x)) *
+                Math.max(0, halfHeight + discHalfHeight + 2 - Math.abs(point.y - box.y));
+              return (
+                centreBoxes.reduce((sum, box) => sum + over(box, box.halfHeight), 0) +
+                betBoxes.reduce((sum, box) => sum + (box.seat === tableSeat && !ownToo ? 0 : over(box, phone ? 9 : 13)), 0) +
+                placedButtons.reduce((sum, box) => sum + over(box, discHalfHeight), 0)
               );
+            };
+            // (On a phone, where the line curves tightly, the spots beside the bet can still reach it.)
+            const clearOfBets = (point: { x: number; y: number }) => covering(point, phone) === 0;
             const ownHalf = ownBet?.halfWidth ?? 30;
             const gap = ownHalf + discsHalf + 6;
             const right = angle - shiftFor(gap);
@@ -2646,11 +2668,25 @@ function Game({
             // bet, between it and the player's chips, a little to the right.
             const rightPoint = pointOnTable(table, right, myBetInset);
             const leftPoint = pointOnTable(table, left, myBetInset);
-            const buttonPoint = clearOfBets(rightPoint)
-              ? rightPoint
-              : clearOfBets(leftPoint)
-                ? leftPoint
-                : pointOnTable(table, angle - shiftFor(discsHalf + 4), myBetInset - 28);
+            // On a phone the plate sits behind the bet, over the rail, so first try a little
+            // further along the line either way, then in toward the middle.
+            const phoneSpots = phone
+              ? [
+                  pointOnTable(table, angle - shiftFor(gap + discsHalf * 2 + 4), myBetInset),
+                  pointOnTable(table, angle + shiftFor(gap + discsHalf * 2 + 4), myBetInset),
+                  pointOnTable(table, angle - shiftFor(discsHalf + 4), myBetInset + 16),
+                  pointOnTable(table, angle + shiftFor(discsHalf + 4), myBetInset + 16),
+                  pointOnTable(table, angle - shiftFor(gap), myBetInset + 20),
+                  pointOnTable(table, angle + shiftFor(gap), myBetInset + 20),
+                ]
+              : [];
+            // (If none is clear on a phone, the spot that covers least.)
+            const buttonPoint =
+              [rightPoint, leftPoint, ...phoneSpots].find(clearOfBets) ??
+              (phone
+                ? [rightPoint, leftPoint, ...phoneSpots].reduce((best, spot) => (covering(spot, true) < covering(best, true) ? spot : best))
+                : pointOnTable(table, angle - shiftFor(discsHalf + 4), myBetInset - 28));
+            if (phone && markers.length > 0) placedButtons.push({ ...buttonPoint, halfWidth: discsHalf });
             // Along the straight top and bottom there is room to lay chips in one row.
             const onStraightSide =
               Math.abs(pointOnTable(table, angle, 0).x - table.cx) <= (table.width - table.height) / 2;
@@ -2744,7 +2780,7 @@ function Game({
                           const layout = reveal && !state!.folded ? sortDrawCards(hand.config.game as DrawGame, hand.holeCards[handSeat]!) : null;
                           const shift = layout ? layout.place[round]! - round : 0;
                           return (
-                            <span key={`${session.handNumber}-${round}`} className="sort-slot" style={{ translate: `calc(${shift} * (100% + 4px)) 0px` }}>
+                            <span key={`${session.handNumber}-${round}`} className="sort-slot" style={{ translate: `calc(${shift} * var(--sort-step, calc(100% + 4px))) 0px`, zIndex: round + shift }}>
                               {card}
                             </span>
                           );
@@ -2772,7 +2808,7 @@ function Game({
                             <span
                               key={`${session.handNumber}-${round}`}
                               className="sort-slot"
-                              style={{ translate: `calc(${shift} * (100% + 4px)) ${idle ? "10px" : "0px"}`, transitionDelay: (betting.drawsDone ?? 0) > 0 ? `${SORT_AFTER_BOARD_MS}ms` : "0ms" }}
+                              style={{ translate: `calc(${shift} * var(--sort-step, calc(100% + 4px))) ${idle ? "10px" : "0px"}`, zIndex: round + shift, transitionDelay: (betting.drawsDone ?? 0) > 0 ? `${SORT_AFTER_BOARD_MS}ms` : "0ms" }}
                             >
                               {slot}
                             </span>
@@ -2924,7 +2960,7 @@ function Game({
           {/* Bets from the street just finished, swept into the pot. */}
           {sweeping.current.items.map((bet) => (
             <div key={`${sweeping.current.key}-${bet.seat}`} className="bet" style={at(bet)}>
-              <div className="bet-sweep" style={{ "--dx": `${table.cx - bet.x}px`, "--dy": `${potY - bet.y}px` } as CSSProperties}>
+              <div className="bet-sweep" style={{ "--dx": `${potPoint.x - bet.x}px`, "--dy": `${potPoint.y - bet.y}px` } as CSSProperties}>
                 <ChipStack amount={bet.amount} />
               </div>
             </div>
@@ -2935,7 +2971,7 @@ function Game({
               if (won <= 0) return null;
               const tableSeat = session.seats[handSeat]!;
               const to = pointOnTable(table, playerAngle(tableSeat), insets.stack);
-              const from = { x: table.cx, y: potY };
+              const from = potPoint;
               return (
                 <div key={`${session.handNumber}-award-${handSeat}`} className="bet" style={at(from)}>
                   <div className="pot-award" style={{ "--dx": `${to.x - from.x}px`, "--dy": `${to.y - from.y}px`, "--award-delay": `${AWARD_DELAY}ms` } as CSSProperties}>

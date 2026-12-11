@@ -1937,7 +1937,7 @@ body {
   /* Seats: small plates, small cards. */
   .seat { width: 82px; gap: 2px; }
   .seat-cards { gap: 2px; min-height: calc(20px * 1.4); }
-  .plate { padding: 2px 4px; border-radius: 7px; border-width: 1.5px; max-width: 96px; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5); }
+  .plate { padding: 2px 4px; border-radius: 7px; border-width: 1.5px; max-width: 84px; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5); }
   .plate-name { font-size: 10px; gap: 3px; }
   .plate-action { font-size: 9px; min-height: 11px; line-height: 11px; }
   .plate-expert { font-size: 9px; }
@@ -1949,7 +1949,7 @@ body {
   .plate-phone-action:empty, .plate-phone-action:has(> :empty) { display: none; }
   .plate-clock { height: 10px; line-height: 10px; font-size: 8px; margin-top: 1px; border-radius: 5px; }
   .plate-clock:not(.ticking) { display: none; }
-  .plate.plate-hero { max-width: 130px; }
+  .plate.plate-hero { max-width: 104px; }
   .seat-active .plate { box-shadow: 0 0 0 2px rgba(242, 193, 78, 0.35), 0 2px 6px rgba(0, 0, 0, 0.5); }
 
   /* Chips, bets and the dealer and blind buttons. */
@@ -2000,6 +2000,32 @@ body {
 
   /* Draw games: the draw buttons and the hint. */
   .draw-hint { font-size: 11px; }
+
+  /* Double board: the pot beside the two boards rather than under them, so the
+     bets above and below the boards stay clear of them. */
+  .centre:has(> .board-second) { display: grid; grid-template-columns: auto auto; column-gap: 6px; row-gap: 0; align-items: center; }
+  .centre:has(> .board-second) > .board { grid-column: 1; }
+  .centre:has(> .board-second) > .pot { grid-column: 2; grid-row: 1 / span 2; }
+
+  /* Stud: your seven cards fan tighter and a little smaller, so they stay clear of
+     the players either side; the up cards step up less. */
+  .seat-cards-stud { padding-top: 5px; gap: 0; }
+  .seat-cards-stud .stud-up { translate: 0 -5px; }
+  .seat-cards-stud.stud-hero { --card-w: 30px; }
+  .seat-cards-stud.stud-hero > .card + .card { margin-left: calc(var(--card-w) * -0.5); }
+  .seat-cards-stud.stud-hero .stud-sorted { translate: calc(var(--sort-x, 0) * var(--card-w) * 0.5) 0; }
+
+  /* Draw games: your five cards fan with rank and suit in the corner (like Omaha),
+     each still wide enough to tap to throw away. */
+  .seat-cards.draw-hand { gap: 0; }
+  .draw-hand > .draw-slot + .draw-slot, .draw-hand > .sort-slot + .sort-slot { margin-left: calc(var(--card-w) * -0.35); }
+  .draw-hand > .sort-slot { --sort-step: calc(var(--card-w) * 0.65); }
+  .draw-hand .card:not(.card-back) { justify-content: flex-start; align-items: flex-start; padding: calc(var(--card-w) * 0.08) 0 0 calc(var(--card-w) * 0.08); }
+  .draw-hand .card .card-rank { font-size: calc(var(--card-w) * 0.42); }
+  .draw-hand .card .card-suit { font-size: calc(var(--card-w) * 0.4); }
+  /* Their draw hands, sorted (Sort Cards), overlap like the others. */
+  .seat-cards-four > .sort-slot { --card-w: 20px; --sort-step: calc(var(--card-w) * 0.58); }
+  .seat-cards-four > .sort-slot + .sort-slot { margin-left: calc(var(--card-w) * -0.42); }
 }
 
 .phone-clock { display: none; }
@@ -2042,6 +2068,17 @@ body {
   .sizing input[type="range"] { height: 22px; }
   .sizing input[type="number"] { display: none; }
   .top-bar { padding: 2px 8px; }
+  .seat { width: 76px; }
+  .board .card { --card-w: 25px; }
+  .plate { max-width: 74px; }
+  .plate.plate-hero { max-width: 86px; }
+  .seat-cards-stud.stud-hero { --card-w: 26px; }
+  .seat-cards-stud.stud-hero > .card + .card { margin-left: calc(var(--card-w) * -0.55); }
+  .seat-cards-stud.stud-hero .stud-sorted { translate: calc(var(--sort-x, 0) * var(--card-w) * 0.45) 0; }
+  .draw-hand > .draw-slot + .draw-slot, .draw-hand > .sort-slot + .sort-slot { margin-left: calc(var(--card-w) * -0.5); }
+  .draw-hand > .sort-slot { --sort-step: calc(var(--card-w) * 0.5); }
+  .seat-cards-four > .card + .card, .seat-cards-four > .sort-slot + .sort-slot { margin-left: calc(var(--card-w) * -0.5); }
+  .seat-cards-four > .sort-slot { --sort-step: calc(var(--card-w) * 0.5); }
 }
 
 /* A phone held upright at the table: ask for it to be turned sideways. */

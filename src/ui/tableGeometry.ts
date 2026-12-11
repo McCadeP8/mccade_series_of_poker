@@ -49,8 +49,9 @@ const PHONE_LINE = 3;
  */
 export function tableGeometry(areaWidth: number, areaHeight: number, seats = 9, phone = false): TableGeometry {
   // Room is left above for the top player's cards and below for the human's.
-  // On a phone the end seats need room beside the table, so it is a little shorter.
-  const share = (WIDTH_SHARE[seats] ?? 0.76) - (phone ? 0.06 : 0);
+  // On a phone the end seats need room beside the table, so it is a little shorter; but a
+  // short-handed table stays wide enough for the board, which is no smaller with fewer players.
+  const share = phone ? Math.max(0.66, (WIDTH_SHARE[seats] ?? 0.76) - 0.06) : (WIDTH_SHARE[seats] ?? 0.76);
   const left = areaWidth * (1 - share) / 2;
   const top = areaHeight * (phone ? 0.19 : 0.16);
   const width = areaWidth * share;
@@ -64,7 +65,9 @@ export function tableGeometry(areaWidth: number, areaHeight: number, seats = 9, 
     cx: left + width / 2,
     cy: top + height / 2,
     rail,
-    ring: Math.max(0, Math.round(RING_SHARE * (height - 2 * rail))),
+    // (On a phone the chips are on the name plates, so the ring that holds them is half as wide
+    // and the inside of the line, where the board, pot and bets go, gets the room.)
+    ring: Math.max(0, Math.round(RING_SHARE * (height - 2 * rail) * (phone ? 0.5 : 1))),
     line: phone ? PHONE_LINE : LINE,
     phone,
   };
@@ -115,6 +118,6 @@ export function tableInsets(table: TableGeometry) {
     /** The inner edge of the betting line. */
     insideLine: table.rail + table.ring + table.line,
     /** A bet sits just over the line. */
-    bet: table.rail + table.ring + table.line + (table.phone ? 12 : 20),
+    bet: table.rail + table.ring + table.line + (table.phone ? 18 : 20),
   };
 }
