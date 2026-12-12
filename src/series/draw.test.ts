@@ -8,6 +8,9 @@ import { advanceEvent, seriesTimeOf, timesOf } from "./world";
 import { newWorld } from "./store";
 import { isFree } from "./draw";
 import { planStretch, finishStretch } from "./drive";
+import { addCounts, countsFromLogs } from "../bots/skillStats";
+import { handLogSink } from "../game/tournament";
+import type { HandLog } from "../engine/handLog";
 
 const library = readLibrary(readFileSync("data/events/events.csv", "utf8"), readFileSync("data/events/structures.csv", "utf8"));
 const pool = decodePool(JSON.parse(JSON.stringify(encodePool(createPlayers(6000, createRng(42))))));
@@ -56,6 +59,9 @@ describe("drawing players as they come free", () => {
       }
     }
     expect(freed).toBeGreaterThan(0);
+    // Everyone out has the hand they went out on, though a background event keeps only your hand logs.
+    expect(tour.bustOrder.length).toBeGreaterThan(0);
+    for (const id of tour.bustOrder) expect(tour.outAt?.[id]?.label).toMatch(/^\d+\.\d+$/);
 
     // Nobody still in #2 (or booked into it) can be drawn for an event running at the same time.
     const t4 = timesOf(four, 0)!;
@@ -66,6 +72,36 @@ describe("drawing players as they come free", () => {
       expect(w1.busy?.[id]).toBeUndefined();
       expect(next.world.busy?.[id]).toBe(4);
     }
+  });
+
+  it("counts hands, VPIP and PFR from hands that keep no log, small enough to keep", () => {
+    const logs: HandLog[] = [];
+    handLogSink.current = (log) => logs.push(log);
+    let tour;
+    const began = performance.now();
+    try {
+      tour = advanceEvent(first.tour, first.times, first.goal, first.init, first.banks.slice(), createRng(first.seed));
+    } finally {
+      handLogSink.current = null;
+    }
+    const played = performance.now() - began;
+    const t0 = performance.now();
+    const counts = countsFromLogs(logs, (id) => tour.players[id]?.person ?? id);
+    const counting = performance.now() - t0;
+    // Counting is a small part of playing the hands.
+    expect(counting).toBeLessThan(played * 0.25);
+    const dealt = logs.reduce((n, l) => n + l.players.length, 0);
+    const rows = Object.values(counts);
+    expect(rows.reduce((n, c) => n + c[0]!, 0)).toBe(dealt);
+    for (const [hands, vc, vt, pc, pt] of rows) {
+      expect(vt).toBeLessThanOrEqual(vc!);
+      expect(pt).toBeLessThanOrEqual(pc!);
+      expect(vc).toBeLessThanOrEqual(hands!);
+    }
+    // Added up across stretches.
+    const twice = addCounts(counts, counts);
+    const [someone] = Object.keys(counts);
+    expect(twice[Number(someone)]).toEqual(counts[Number(someone)]!.map((x) => x * 2));
   });
 
   it("only counts a player free once they're out of every event and their time has come", () => {

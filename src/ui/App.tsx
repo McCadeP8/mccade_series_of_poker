@@ -3483,9 +3483,16 @@ function Game({
             detail={(tableSeat): LeaderDetail => {
               const place = placeAt(tableSeat);
               const eliminated = place !== null && place > 1;
-              const stats = tracker.current.of(personOf(tableSeat));
-              const summary = stats.hands ? summarize(stats) : null;
+              // The whole tournament: every hand logged (yours and the other tables'), plus those played in the background of the series.
+              const person = personOf(tableSeat);
+              const stats = fullTracker.current.stats.get(person);
+              const away = tour.awayCounts?.[person];
+              const hands = (stats?.hands ?? 0) + (away?.[0] ?? 0);
+              const share = (chances: number, taken: number) => (chances > 0 ? taken / chances : null);
+              const vpip = share((stats?.vpip.chances ?? 0) + (away?.[1] ?? 0), (stats?.vpip.taken ?? 0) + (away?.[2] ?? 0));
+              const pfr = share((stats?.pfr.chances ?? 0) + (away?.[3] ?? 0), (stats?.pfr.taken ?? 0) + (away?.[4] ?? 0));
               const bustLog = eliminated ? outHandOf(session, tableSeat) : undefined;
+              const outAt = eliminated && !bustLog ? tour.outAt?.[tableSeat] : undefined;
               const profile = profileOf(tableSeat);
               const team = session.players[tableSeat]?.team;
               const lastName = (person: number) => {
@@ -3504,12 +3511,16 @@ function Game({
                       ] as const,
                     }
                   : {}),
-                bustHand: bustLog ? `${bustLog.hand.label ?? bustLog.hand.handNumber}${bustLog.hand.endClockMs !== undefined ? ` · ${clockText(bustLog.hand.endClockMs)}` : ""}` : null,
+                bustHand: bustLog
+                  ? `${bustLog.hand.label ?? bustLog.hand.handNumber}${bustLog.hand.endClockMs !== undefined ? ` · ${clockText(bustLog.hand.endClockMs)}` : ""}`
+                  : outAt
+                    ? `${outAt.label} · ${clockText(outAt.clockMs)}`
+                    : null,
                 prize: eliminated ? prizeFor(session, place!) : null,
                 icm: eliminated ? null : (icmNow.get(tableSeat) ?? null),
-                vpip: summary ? summary.vpip : null,
-                pfr: summary ? summary.pfr : null,
-                hands: stats.hands,
+                vpip: hands > 0 ? vpip : null,
+                pfr: hands > 0 ? pfr : null,
+                hands,
                 table: tableOf(tour, tableSeat),
               };
             }}

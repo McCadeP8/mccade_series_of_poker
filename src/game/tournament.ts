@@ -15,6 +15,7 @@
  * `tableView` gives one table as a single-table `Session`, which the game
  * screen already knows how to draw.
  */
+import type { HandCounts } from "../bots/skillStats";
 import { paceOf, type GameKind } from "../engine/games";
 import { wsopBands, wsopPayouts } from "./payouts";
 import { reEntryChance } from "../bots/skilledBot";
@@ -670,6 +671,18 @@ export interface Tournament {
    * tables' histories, which big fields cap at a few hands per table.
    */
   readonly outHands: Readonly<Record<number, HandLog>>;
+  /**
+   * Every busted player's hand, as a label and the clock ("36.110", 4:37:37),
+   * by player id: kept for everyone, even where `outHands` keeps only yours.
+   * (Absent in saves from before it was kept.)
+   */
+  readonly outAt?: Readonly<Record<number, { readonly label: string; readonly clockMs: number }>>;
+  /**
+   * Hands, VPIP and PFR by person for the hands played in the background of a
+   * live series, which keep no logs (see `HandCounts`). Hands with logs are
+   * counted by the table's own trackers instead.
+   */
+  readonly awayCounts?: HandCounts;
   /** The day being played, from 1. */
   readonly day: number;
   /** Tournament clock when the current day started. */
@@ -1540,6 +1553,8 @@ function settleTable(t: Tournament, table: TableState): Tournament {
   }
   const kept = t.options.outHandsHeroOnly ? busted.filter((b) => players[b.player]!.isHero) : busted;
   const outHands = kept.length > 0 ? { ...t.outHands, ...Object.fromEntries(kept.map((b) => [b.player, log])) } : t.outHands;
+  const outLabel = { label: log.hand.label ?? String(table.handNumber), clockMs };
+  const outAt = busted.length > 0 ? { ...t.outAt, ...Object.fromEntries(busted.map((b) => [b.player, outLabel])) } : t.outAt;
   const done: TableState = {
     ...table,
     chairs,
@@ -1548,7 +1563,7 @@ function settleTable(t: Tournament, table: TableState): Tournament {
     history: keepHistory(table.history, log, t.options.historyPerTable),
     handForHandHands: table.handForHandFrom !== null ? table.handForHandHands + 1 : table.handForHandHands,
   };
-  next = { ...withTable(next, done), bustOrder, pendingBusts, outHands, arrivals, events: events.length > 0 ? [...t.events, ...events] : t.events, ...(bounties ? { bounties } : {}), ...(bracket ? { bracket } : {}) };
+  next = { ...withTable(next, done), bustOrder, pendingBusts, outHands, ...(outAt ? { outAt } : {}), arrivals, events: events.length > 0 ? [...t.events, ...events] : t.events, ...(bounties ? { bounties } : {}), ...(bracket ? { bracket } : {}) };
   next = organise(next);
   // The last bust: this hand won the tournament (and the winner keeps their own bounty, or draws the last envelope).
   if (isTournamentOver(next) && !next.winningHand && busted.length > 0) {

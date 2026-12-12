@@ -477,3 +477,30 @@ export function trackFromLog(into: StatTracker, log: HandLog, idOf: (tableSeat: 
   }
   tracker.endHand(hand, bySeat.map((p) => p.startingStack), bySeat.map((p) => p.finalStack));
 }
+
+/**
+ * Hands, VPIP and PFR by person, for hands nobody kept a log of (a live series
+ * event playing in the background): [hands, VPIP chances, VPIP taken, PFR
+ * chances, PFR taken]. Small enough to keep for thousands of players.
+ */
+export type HandCounts = Readonly<Record<number, readonly number[]>>;
+
+/** The counts of some finished hands, by person. */
+export function countsFromLogs(logs: readonly HandLog[], personOf: (tableSeat: number) => number): HandCounts {
+  const scratch = new StatTracker();
+  for (const log of logs) trackFromLog(scratch, log, personOf);
+  const out: Record<number, number[]> = {};
+  for (const [person, s] of scratch.stats) out[Number(person)] = [s.hands, s.vpip.chances, s.vpip.taken, s.pfr.chances, s.pfr.taken];
+  return out;
+}
+
+/** Two sets of counts added together. */
+export function addCounts(a: HandCounts | undefined, b: HandCounts): HandCounts {
+  if (!a) return b;
+  const out: Record<number, readonly number[]> = { ...a };
+  for (const [person, c] of Object.entries(b)) {
+    const was = out[Number(person)];
+    out[Number(person)] = was ? c.map((x, i) => x + (was[i] ?? 0)) : c;
+  }
+  return out;
+}

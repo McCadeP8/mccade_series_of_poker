@@ -4,6 +4,7 @@
  * is plain data in and out, so it can run in the background worker
  * (`tourWorker.ts`) or, where there is no worker, right here.
  */
+import { addCounts, countsFromLogs } from "../bots/skillStats";
 import { passiveAction } from "../engine/betting";
 import { botView } from "../bots/botInput";
 import { AVERAGE_SKILLS, chooseSkilledAction } from "../bots/skilledBot";
@@ -160,10 +161,13 @@ function runJobInner(init: FieldInit, job: Job, rng: () => number, onProgress?: 
     const before = handLogSink.current;
     handLogSink.current = (log) => logs.push(log);
     try {
-      const tour = advanceEvent(job.tour, job.times, job.untilMs, job.init, banks, createRng(job.seed), (t) =>
+      const played = advanceEvent(job.tour, job.times, job.untilMs, job.init, banks, createRng(job.seed), (t) =>
         onProgress?.({ playersLeft: playersLeft(t), entries: t.players.length, handsDealt: t.handsDealt, clockMs: tournamentClock(t) }),
       );
       // Background events keep no hand logs (they'd only fill memory): only the highlights, for the event's review.
+      // Everyone's hands, VPIP and PFR, kept in the tournament (for the leaderboard).
+      const counts = countsFromLogs(logs, (id) => played.players[id]?.person ?? id);
+      const tour = logs.length > 0 ? { ...played, awayCounts: addCounts(played.awayCounts, counts) } : played;
       return { tour, banks, logs: [], highlights: highlightsFrom(logs, undefined, createRng((job.seed ^ 0x6a09e667) >>> 0)) };
     } finally {
       handLogSink.current = before;
