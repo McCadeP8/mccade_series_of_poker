@@ -54,7 +54,7 @@ export interface EventDef {
    * How long players take to act against the usual (`think_scale`; blank is 1),
    * set from real results. 1.35 is about 20 hands an hour at a full table
    * instead of 25: the Main Event (no shot clock, the biggest buy-in most of its
-   * players ever pay) and the big recreational and Seniors fields play slower.
+   * players ever pay) and the big recreational fields (#46, #61) play slower.
    * Below 1 is quicker: pro fields. The $10,000 Omaha Hi-Lo and Big O (0.7 and
    * 0.8: about 24 hands an hour instead of 20); the high rollers and $10,000
    * championships that bust faster than the usual pace allows (0.7: about 30

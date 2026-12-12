@@ -4,8 +4,9 @@
  * is plain data in and out, so it can run in the background worker
  * (`tourWorker.ts`) or, where there is no worker, right here.
  */
+import { passiveAction } from "../engine/betting";
 import { botView } from "../bots/botInput";
-import { chooseSkilledAction } from "../bots/skilledBot";
+import { AVERAGE_SKILLS, chooseSkilledAction } from "../bots/skilledBot";
 import { thinkTime, tempoFor } from "../bots/thinkTime";
 import type { HandLog } from "../engine/handLog";
 import { createRng } from "../engine/rng";
@@ -86,8 +87,9 @@ export function offscreenDecider(init: FieldInit, banks: number[], rng: () => nu
     // Tag Team: whoever of the team is in the seat.
     const person = seatedPerson(t, id);
     // You are only played for when you've run out of time (sitting out); otherwise the table waits for you.
-    if (person === init.heroId) return (banks[id] ?? TIME_BANK_MS) <= 0 ? { action: legal.canCheck ? { type: "check" } : { type: "fold" }, ms: 0 } : null;
-    const player = init.field[person]!;
+    if (person === init.heroId) return (banks[id] ?? TIME_BANK_MS) <= 0 ? { action: passiveAction(legal), ms: 0 } : null;
+    // (A seat whose player isn't drawn yet in the live series shouldn't come up; if it does, an average player plays it.)
+    const player = init.field[person] ?? { skills: AVERAGE_SKILLS, tempoId: person };
     const bank = banks[id] ?? TIME_BANK_MS;
     const action = chooseSkilledAction(botView(table.hand!, legal.seat), legal, rushed(player.skills, bank), rng, {
       equityTrials: trialsFor(t.players.length),

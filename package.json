@@ -19,6 +19,7 @@
     "bust-sim": "tsx src/cli/bustSim.ts",
     "band-matches": "tsx src/cli/bandMatches.ts",
     "deep-peaks": "tsx src/cli/deepPeaks.ts",
+    "season-sim": "tsx src/cli/seasonSim.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit"

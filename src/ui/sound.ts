@@ -132,6 +132,77 @@ function rattle(at: number, count: number, volume: number, spread = 1): void {
   }
 }
 
+/**
+ * A brass note: two slightly detuned sawtooths through a lowpass that opens as
+ * the note swells, so it blooms like a horn rather than buzzing.
+ */
+function brass(at: number, freq: number, length: number, volume: number): void {
+  const c = audio();
+  if (!c || !master) return;
+  const filter = c.createBiquadFilter();
+  filter.type = "lowpass";
+  filter.Q.value = 1.2;
+  filter.frequency.setValueAtTime(freq * 1.5, at);
+  filter.frequency.linearRampToValueAtTime(freq * 5, at + Math.min(0.12, length / 2));
+  filter.frequency.exponentialRampToValueAtTime(freq * 2, at + length);
+  const gain = c.createGain();
+  gain.gain.setValueAtTime(0.0001, at);
+  gain.gain.exponentialRampToValueAtTime(volume, at + 0.04);
+  gain.gain.setValueAtTime(volume * 0.8, at + Math.max(0.05, length - 0.12));
+  gain.gain.exponentialRampToValueAtTime(0.0001, at + length);
+  filter.connect(gain).connect(master);
+  for (const detune of [-7, 7]) {
+    const osc = c.createOscillator();
+    osc.type = "sawtooth";
+    osc.frequency.value = freq;
+    osc.detune.value = detune;
+    osc.connect(filter);
+    osc.start(at);
+    osc.stop(at + length + 0.05);
+  }
+}
+
+/** Several brass notes at once. */
+function chord(at: number, freqs: readonly number[], length: number, volume: number): void {
+  for (const f of freqs) brass(at, f, length, volume / Math.sqrt(freqs.length));
+}
+
+/** A cymbal: bright noise that rings away (a crash, or with `swell` a roll that builds). */
+function cymbal(at: number, length: number, volume: number, swell = false): void {
+  const c = audio();
+  if (!c || !noise || !master) return;
+  const src = c.createBufferSource();
+  src.buffer = noise;
+  src.loop = true;
+  const filter = c.createBiquadFilter();
+  filter.type = "highpass";
+  filter.frequency.value = 5000;
+  const gain = c.createGain();
+  if (swell) {
+    gain.gain.setValueAtTime(0.0001, at);
+    gain.gain.exponentialRampToValueAtTime(volume, at + length);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + length + 0.08);
+  } else {
+    gain.gain.setValueAtTime(volume, at);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + length);
+  }
+  src.connect(filter).connect(gain).connect(master);
+  src.start(at);
+  src.stop(at + length + 0.1);
+}
+
+/** A bell: a sine with a quiet overtone, ringing away. */
+function bell(at: number, freq: number, length: number, volume: number): void {
+  tone(at, freq, length, volume, "sine");
+  tone(at, freq * 2.76, length * 0.5, volume * 0.3, "sine");
+}
+
+/** A drum hit: a low thump of filtered noise and a falling sine. */
+function drum(at: number, volume: number): void {
+  hiss(at, 0.12, 180, 0.8, volume);
+  tone(at, 110, 0.14, volume * 0.8, "sine", 60);
+}
+
 /** Chips sliding on felt: soft, low, short. */
 function slide(at: number, length: number, volume: number): void {
   hiss(at, length, 700, 0.7, volume, 350);
@@ -216,10 +287,93 @@ export const sound = {
     const t = now();
     [392, 311, 247].forEach((f, i) => tone(t + i * 0.14, f, 0.3, 0.12, "triangle"));
   },
-  /** You won the tournament. */
+  /** In the money: a cash register's bell and coins. Feels good. */
+  money(): void {
+    if (!audio()) return;
+    const t = now();
+    hiss(t, 0.08, 3000, 1.2, 0.12, 1500);
+    bell(t + 0.06, 2093, 0.5, 0.12);
+    bell(t + 0.14, 2637, 0.9, 0.12);
+    rattle(t + 0.2, 14, 0.14, 0.8);
+  },
+  /** The final table: a brass call and a held chord over a cymbal. Feels great. */
+  finalTable(): void {
+    if (!audio()) return;
+    const t = now();
+    [392, 523, 659].forEach((f, i) => brass(t + i * 0.16, f, 0.2, 0.16));
+    chord(t + 0.5, [392, 523, 659, 784], 1.4, 0.24);
+    cymbal(t + 0.5, 1.6, 0.06);
+    [1568, 2093, 2637].forEach((f, i) => bell(t + 0.6 + i * 0.09, f, 0.7, 0.05));
+  },
+  /** You won the tournament: a fanfare, a crash, a big chord and the chips pouring in. Feels elite. */
   champion(): void {
     if (!audio()) return;
     const t = now();
-    [523, 659, 784, 1047, 784, 1047, 1319].forEach((f, i) => tone(t + i * 0.12, f, 0.35, 0.14, "triangle"));
+    cymbal(t, 0.5, 0.05, true);
+    drum(t + 0.5, 0.35);
+    // Ta-ta-ta-taaa, then up again, then the big chord.
+    [[523, 0.12], [523, 0.12], [523, 0.12], [698, 0.45], [622, 0.3], [698, 0.12], [784, 0.12]].reduce((at, [f, len]) => {
+      brass(at, f!, len! + 0.06, 0.2);
+      return at + len!;
+    }, t + 0.55);
+    const big = t + 0.55 + 1.35;
+    drum(big, 0.4);
+    cymbal(big, 2.6, 0.1);
+    chord(big, [262, 523, 659, 784, 1047], 2.4, 0.32);
+    [1047, 1319, 1568, 2093, 2637].forEach((f, i) => bell(big + 0.1 + i * 0.07, f, 1, 0.05));
+    rattle(big + 0.3, 40, 0.18, 1.6);
+  },
+  /** A countdown row revealed: a soft wood tick. */
+  reveal(strong = false): void {
+    if (!audio()) return;
+    const t = now();
+    hiss(t, 0.05, strong ? 900 : 1400, 6, strong ? 0.3 : 0.18);
+    if (strong) brass(t, 196, 0.35, 0.12);
+  },
+  /** A drum roll for `seconds`, building. */
+  drumroll(seconds: number): void {
+    if (!audio()) return;
+    const t = now();
+    const hits = Math.round(seconds * 22);
+    for (let i = 0; i < hits; i++) {
+      const p = i / hits;
+      hiss(t + i * (seconds / hits) + Math.random() * 0.008, 0.07, 220 + p * 140, 0.9, 0.05 + p * 0.22);
+    }
+    cymbal(t, seconds, 0.06, true);
+  },
+  /**
+   * The Player of the Year: the grandest of all. A crash, a long fanfare, and
+   * a rising chord progression ringing out under bells. `you`: one more
+   * flourish and a longer finish.
+   */
+  playerOfTheYear(you = false): void {
+    if (!audio()) return;
+    const t = now();
+    drum(t, 0.5);
+    cymbal(t, 3.2, 0.12);
+    // A fanfare: G-C-E, G-C-E-G (up an octave), then the progression.
+    const call: [number, number][] = [[392, 0.14], [523, 0.14], [659, 0.5], [392, 0.14], [523, 0.14], [659, 0.14], [784, 0.7]];
+    let at = t + 0.05;
+    for (const [f, len] of call) {
+      brass(at, f, len + 0.08, 0.22);
+      at += len;
+    }
+    const steps: (readonly number[])[] = [[262, 523, 659, 784], [349, 523, 698, 880], [392, 587, 784, 988], [262, 523, 659, 784, 1047]];
+    steps.forEach((notes, i) => {
+      const last = i === steps.length - 1;
+      chord(at, notes, last ? (you ? 3.6 : 2.6) : 0.62, last ? 0.36 : 0.28);
+      if (last) {
+        drum(at, 0.5);
+        cymbal(at, you ? 3.8 : 2.8, 0.12);
+      }
+      at += 0.6;
+    });
+    const end = at - 0.6;
+    // Bells cascading down and up over the last chord.
+    [2637, 2093, 1568, 1319, 1568, 2093, 2637, 3136].forEach((f, i) => bell(end + 0.1 + i * 0.08, f, 1.2, 0.05));
+    if (you) {
+      [1047, 1319, 1568, 2093].forEach((f, i) => bell(end + 1 + i * 0.12, f, 1.6, 0.06));
+      rattle(end + 0.4, 60, 0.16, 2);
+    }
   },
 };

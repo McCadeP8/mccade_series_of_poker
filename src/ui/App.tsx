@@ -8,10 +8,11 @@ import { careerNotesKey, notesFor, noteOn, saveNote } from "./notes";
 import type { WorldStart } from "./Series";
 import { bankrollIn, loadWorld, settle, worldEvents } from "../series/store";
 import { highlightsFrom, mergeHighlights, type Highlights } from "../series/review";
-import { currentWorld, flushWorld, kick, openWorld, patchWorld, setHeroClock, startCatcher } from "../series/catcher";
+import { currentWorld, drawForTable, flushWorld, kick, openWorld, patchWorld, setHeroClock, startCatcher } from "../series/catcher";
+import { isStandIn, standIn, tableHorizon } from "../series/draw";
 import { seriesTimeAt, seriesTimeOf, timesOf } from "../series/world";
 import { createPortal } from "react-dom";
-import { cantAfford, finishEvent, payEntry, pendingEvent, pendingOf, resultKey, seriesDate, type CalendarEvent, type ReEntryChoice } from "../career/career";
+import { cantAfford, FIRST_SERIES_YEAR, finishEvent, payEntry, pendingEvent, pendingOf, resultKey, seriesDate, type CalendarEvent, type ReEntryChoice } from "../career/career";
 import type { EventDef } from "../events/library";
 import eventsCsv from "../../data/events/events.csv?raw";
 import structuresCsv from "../../data/events/structures.csv?raw";
@@ -24,6 +25,10 @@ import { eventOptions as libraryEventOptions, isTagTeam, parseCsv, PLAYABLE_GAME
 import { estimatedCashLevel } from "../events/cashing";
 import { quickGameOptions, type QuickGameDef, type QuickGameSetup } from "../events/quickGames";
 import { withChoicePrefs } from "../game/dealersChoice";
+import { Rules } from "./Rules";
+import { ChampionScreen } from "./ChampionScreen";
+import { Confetti, CountUp } from "./celebrate";
+import { ruleIdFor } from "./rulesText";
 import { blindsFor, fieldGames, kindOf, mixGameName, mixShortName, normalizeRotation, rotationNext, rotationPosition, rotationView } from "../game/mixed";
 import { drawTeams, memberOf } from "../players/teams";
 import { PartnerPicker } from "./PartnerPicker";
@@ -53,7 +58,7 @@ import { Leaderboard, type LeaderBase, type LeaderDetail } from "./Leaderboard";
 const ICM_LEADERBOARD_UP_TO = 60;
 import { summarize } from "../bots/skillStats";
 import { StatTracker } from "../bots/skillStats";
-import { legalActions, potTotal, type Action, type ActionRecord, type LegalActions } from "../engine/betting";
+import { legalActions, passiveAction, potTotal, type Action, type ActionRecord, type LegalActions } from "../engine/betting";
 import { buildPots } from "../engine/pots";
 import type { Card } from "../engine/cards";
 import { combineLogs, describeShown, positionNames } from "../engine/handLog";
@@ -582,7 +587,8 @@ const nameOf = (p: Player) => `${p.firstName} ${p.lastName}`;
 /** The field for the background worker: everyone with the skills they bring to this game. */
 const fieldOf = (opponents: readonly Player[], game?: GameKind): FieldInit => ({
   heroId: HERO_PERSON,
-  field: [null, ...opponents.map((p) => ({ skills: playSkills(p, game), tempoId: p.id }))],
+  // A stand-in (a person the live series hasn't drawn yet) has no one to play for them: their seat waits.
+  field: [null, ...opponents.map((p) => (isStandIn(p) ? null : { skills: playSkills(p, game), tempoId: p.id }))],
 });
 
 /** A new tournament: you and the opponents (player ids 1 and up), seated at random over two tables. */
@@ -919,7 +925,7 @@ async function worldLoaded(careerKey: string, pool?: readonly Player[]): Promise
     if (!w) return false;
     if (!currentWorld(careerKey)) openWorld(careerKey, w);
   }
-  if (pool) startCatcher({ careerKey, playable: worldEvents(LIBRARY.events), byId: new Map(pool.map((p) => [p.id, p])) });
+  if (pool) startCatcher({ careerKey, playable: worldEvents(LIBRARY.events), pool, byId: new Map(pool.map((p) => [p.id, p])) });
   return true;
 }
 
@@ -973,7 +979,8 @@ function Lobby({
     }
     if (resume) {
       const byId = new Map(pool.map((p) => [p.id, p]));
-      const opponents = resume.opponentIds.map((id) => byId.get(id)!);
+      // (0: a person the live series hadn't drawn yet.)
+      const opponents = resume.opponentIds.map((id) => (id === 0 && pool[0] ? standIn(pool[0]) : byId.get(id)!));
       if (opponents.every(Boolean)) {
         setStart({ seed: resume.seed, opponents, tour: resume.tour, banks: resume.banks.slice(), logs: [], restore: resume });
         return;
@@ -1147,6 +1154,26 @@ function Game({
     const init: FieldInit = fieldOf(opponents, start.tour.options.game);
     runner.setField(init, seed);
   }
+  const poolById = useMemo(() => new Map(pool.map((p) => [p.id, p])), [pool]);
+  /**
+   * The live series: before the background runs your event on, everyone due to sit down
+   * in it through the end of its day is drawn (from the players free in the series), and
+   * those out for good are freed for the other events.
+   */
+  const withDrawn = (t: Tournament): Tournament => {
+    const w = worldKey ? currentWorld(worldKey) : null;
+    const times = w && LIBRARY_EVENT ? timesOf(LIBRARY_EVENT, w.season) : null;
+    if (!worldKey || !LIBRARY_EVENT || !times) return t;
+    const drawn = drawForTable(worldKey, LIBRARY_EVENT, t, tableHorizon(t, times), pool, poolById);
+    if (!drawn) return t;
+    const next = drawn.field.map((id) => poolById.get(id) ?? standIn(pool[0]!));
+    if (next.length !== opponents.length || next.some((p, i) => p.id !== opponents[i]?.id)) {
+      fieldFor.current = next;
+      runner.setField(fieldOf(next, t.options.game), seed);
+      setOpponents(next);
+    }
+    return drawn.tour;
+  };
   /** Bumped by a new game, so a job still running for the old one is ignored. */
   const generation = useRef(0);
   /** The rest of the event being played out after you're done: how far it has got. */
@@ -1275,11 +1302,14 @@ function Game({
   const [noteHover, setNoteHover] = useState<{ text: string; box: DOMRect } | null>(null);
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [showStructure, setShowStructure] = useState(false);
+  const [showRules, setShowRules] = useState(false);
   /** The Options overlay (the same settings as the main menu's Options screen). */
   const [showOptions, setShowOptions] = useState(false);
   const [quality, setQualityShown] = useState<Quality>(readQuality);
   /** The finish screen, once the tournament ends for you; closed means "let me look at the table". */
   const [finishClosed, setFinishClosed] = useState(false);
+  /** You won: the champion's screen has been seen (the results come after it). */
+  const [championSeen, setChampionSeen] = useState(false);
   const toggle = (name: OptionName) => {
     const next = { ...display, [name]: !display[name] };
     setDisplay(next);
@@ -1642,7 +1672,10 @@ function Game({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tour.events.length, runningOut]);
   useEffect(() => {
-    if (moment) (moment.kind === "final" ? sound.champion : sound.levelUp)();
+    if (!moment) return;
+    if (moment.kind === "final") sound.finalTable();
+    else if (moment.kind === "money") sound.money();
+    else sound.levelUp();
   }, [moment]);
 
   // A finished hand stays up for a moment, then the next one is dealt by itself.
@@ -1654,7 +1687,7 @@ function Game({
     let timer = 0;
     const started = Date.now();
     const gen = generation.current;
-    void runner.run({ kind: "between", tour, tableId, banks: banksRef.current }, (p) => {
+    void runner.run({ kind: "between", tour: withDrawn(tour), tableId, banks: banksRef.current }, (p) => {
       if (p.flights && !cancelled && gen === generation.current) setFlightWait(p);
     }).then(({ tour: ready, banks: after, logs }) => {
       setFlightWait(null);
@@ -1871,7 +1904,7 @@ function Game({
     tracked.current = { started: Number.MAX_SAFE_INTEGER, ended: Number.MAX_SAFE_INTEGER };
     setPlayingOut({ playersLeft: playersLeftIn(tour), entries: tour.players.length, handsDealt: tour.handsDealt });
     void runner
-      .run({ kind: "sitOut", tour, banks: banksRef.current }, (p) => {
+      .run({ kind: "sitOut", tour: withDrawn(tour), banks: banksRef.current }, (p) => {
         if (!cancelled && gen === generation.current) setPlayingOut(p);
       })
       .then(({ tour: done, banks: after, logs }) => {
@@ -1966,7 +1999,7 @@ function Game({
   const clockNow = toAct === null ? null : turnClock(banks[toAct]!, turnElapsed);
   useEffect(() => {
     if (!heroToAct || !clockNow?.timedOut || !legal || paused) return;
-    act(session, legal.canCheck ? { type: "check" } : { type: "fold" });
+    act(session, passiveAction(legal));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [heroToAct, clockNow?.timedOut]);
 
@@ -2108,6 +2141,7 @@ function Game({
     setInspected(null);
     setViewing(null);
     setFinishClosed(false);
+    setChampionSeen(false);
     banksRef.current = Array.from({ length: fieldSize(next) }, () => startingBank());
     const nextOpponents = pickOpponents(pool, next, fieldSize(next) - 1);
     setSeed(next);
@@ -2274,7 +2308,8 @@ function Game({
       sound.pot();
       // A Quick Game has no busts (a lost stack is bought back), so no knockout sound.
       if (!QUICK_GAME && session.history[session.history.length - 1]?.players.some((p) => p.finalStack === 0 && p.startingStack > 0)) {
-        window.setTimeout(() => (isSessionOver(session) && session.players[HERO]!.stack > 0 ? sound.champion() : sound.bust()), 450);
+        // Winning has its own fanfare, on the champion's screen.
+        if (!(isSessionOver(session) && session.players[HERO]!.stack > 0)) window.setTimeout(() => sound.bust(), 450);
       }
     }, AWARD_DELAY);
     return () => window.clearTimeout(timer);
@@ -2505,6 +2540,11 @@ function Game({
               <span className="top-short" aria-hidden="true">Levels</span>
             </button>
           )}
+          <button className="test-toggle leaderboard-button" onClick={() => setShowRules(true)} title="How to play this game">
+            <span className="top-icon" aria-hidden="true">📖</span>
+            <span className="top-text">Rules</span>
+            <span className="top-short" aria-hidden="true">Rules</span>
+          </button>
           <button className="test-toggle leaderboard-button" onClick={() => setShowOptions(true)}>
             <span className="top-icon" aria-hidden="true">⚙️</span>
             <span className="top-text">Options</span>
@@ -3187,6 +3227,22 @@ function Game({
       {(sessionOver || (!inWorld && heroOut && !reEntryOffer)) && !runningOut && !playingOut && !finishClosed && viewing === null && (() => {
         const place = placeOf(session, HERO) ?? 1;
         const heroStats = tracker.current.of(HERO_PERSON);
+        if (place === 1 && !championSeen) {
+          const profile = CAREER_ID ? profileById(CAREER_ID) : null;
+          return (
+            <ChampionScreen
+              name={HERO_PROFILE.name}
+              year={profile ? FIRST_SERIES_YEAR + careerOf(profile).season : new Date().getFullYear()}
+              eventNumber={LIBRARY_EVENT?.number ?? null}
+              eventName={LIBRARY_EVENT?.name ?? "Practice event"}
+              prize={prizeFor(session, 1)}
+              entries={playerCount}
+              units={units}
+              practice={!CAREER_ID}
+              onContinue={() => setChampionSeen(true)}
+            />
+          );
+        }
         return (
           <FinishScreen
             place={place}
@@ -3253,6 +3309,14 @@ function Game({
       )}
       {moment && (
         <div className="card-backdrop" onClick={() => setMoment(null)}>
+          {/* Cashing feels good (notes and chips falling); the final table, great (gold from both sides). */}
+          {moment.kind === "money" && <Confetti kind="money" count={50} duration={4200} />}
+          {moment.kind === "final" && (
+            <>
+              <Confetti kind="gold" count={60} from="cannons" duration={5000} />
+              <Confetti kind="gold" count={70} duration={5500} bursts={1} />
+            </>
+          )}
           <div className={`player-card moment moment-${moment.kind}`} onClick={(e) => e.stopPropagation()} role="dialog" aria-label={moment.kind === "final" ? "Final table" : moment.kind === "day" ? "End of the day" : moment.kind === "move" ? "Table change" : "In the money"}>
             <div className="moment-title">{moment.kind === "final" ? "Final Table" : moment.kind === "day" ? "Chips Bagged" : moment.kind === "move" ? "Table Change" : "In The Money"}</div>
             <p className="moment-text">{moment.text}</p>
@@ -3272,7 +3336,9 @@ function Game({
             {moment.kind === "money" && moment.left !== undefined && (
               <>
                 <div className="money-floor">
-                  <b>{units(tour.payouts[moment.left - 1] ?? 0)}</b>
+                  <b>
+                    <CountUp value={tour.payouts[moment.left - 1] ?? 0} format={(n) => units(Math.round(n * 100) / 100)} ms={1600} />
+                  </b>
                   <span>guaranteed</span>
                 </div>
                 <div className="money-ladder" aria-label="Payouts">
@@ -3288,7 +3354,7 @@ function Game({
                 </div>
               </>
             )}
-            <button className="btn btn-raise" onClick={() => setMoment(null)}>Let's go</button>
+            <button className="btn btn-raise" onClick={() => setMoment(null)}>{moment.kind === "final" ? "Bring it home" : moment.kind === "money" ? "Let's keep going" : "Let's go"}</button>
           </div>
         </div>
       )}
@@ -3303,6 +3369,17 @@ function Game({
             setQualityShown(q);
           }}
           onClose={() => setShowOptions(false)}
+        />
+      )}
+      {showRules && (
+        <Rules
+          start={ruleIdFor(mixNow ?? tour.options)}
+          here={
+            tour.options.rotation?.length
+              ? [...new Set([...normalizeRotation(tour.options.rotation, tour.options).map(ruleIdFor), tour.options.dealersChoice ? "dealersChoice" : "mixed"])]
+              : [ruleIdFor(tour.options)]
+          }
+          onClose={() => setShowRules(false)}
         />
       )}
       {showStructure && (

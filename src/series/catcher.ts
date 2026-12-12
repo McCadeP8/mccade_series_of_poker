@@ -13,14 +13,15 @@
  * (the clock then follows your table). A catch-up you asked for (a skip, or
  * getting your own event to the moment you sit down) goes ahead of it.
  */
-import { gameOf, type EventDef } from "../events/library";
+import type { EventDef } from "../events/library";
 import type { Player } from "../players/createPlayer";
 import { TourRunner } from "../game/tourRunner";
 import type { Progress } from "../game/offscreen";
-import { clockAt, fieldInit, seriesTimeOf, startEvent, timesOf } from "./world";
-import { saveWorld, settle, type World, type WorldEvent } from "./store";
-import { mergeHighlights } from "./review";
+import { clockAt, seriesTimeOf, timesOf } from "./world";
+import { saveWorld, type World, type WorldEvent } from "./store";
 import { tournamentClock, type Tournament } from "../game/tournament";
+import { behindIn, CHUNK_MS, finishStretch, planStretch } from "./drive";
+import { drawDue, releaseOut } from "./draw";
 
 // ---------------------------------------------------------------- the world in memory
 
@@ -78,6 +79,7 @@ function emit() {
 interface Ctx {
   readonly careerKey: string;
   readonly playable: readonly EventDef[];
+  readonly pool: readonly Player[];
   readonly byId: ReadonlyMap<number, Player>;
 }
 
@@ -118,9 +120,6 @@ const stuck = new Map<number, number>();
 const RETRY_AFTER_MS = 600_000;
 let status: CatcherStatus | null = null;
 const statusListeners = new Set<(s: CatcherStatus | null) => void>();
-
-/** An hour of series time per turn, so no event hogs the worker and new requests get in quickly. */
-const CHUNK_MS = 3_600_000;
 
 /** Starts (or retargets) the catcher for this career's loaded world. */
 export function startCatcher(next: Ctx): void {
@@ -183,41 +182,25 @@ function setStatus(s: CatcherStatus | null) {
 const goalOf = (w: World) => Math.max(w.clock, heroClock);
 
 /** The events with play to catch up on before `until`, furthest behind first. */
-function behind(c: Ctx, w: World, until: number, only?: readonly number[]): EventDef[] {
-  const out: { e: EventDef; at: number }[] = [];
-  for (const e of c.playable) {
-    if (only && !only.includes(e.number)) continue;
-    const times = timesOf(e, w.season);
-    const ev = w.events[e.number];
-    if (!times || !ev || ev.final || ev.heroAlive || times.from > until) continue;
-    const at = ev.tour ? seriesTimeOf(ev.tour, times) : times.from;
-    if (ev.tour && at >= until - 1000) continue;
-    // Overnight: the next day hasn't started by then.
-    const dayStart = ev.tour ? times.dayStarts[Math.min(ev.tour.day, times.dayStarts.length) - 1] ?? times.from : times.from;
-    if (until < dayStart) continue;
-    out.push({ e, at });
-  }
-  return out.sort((a, b) => a.at - b.at).map((x) => x.e);
-}
+const behind = (c: Ctx, w: World, until: number, only?: readonly number[]) => behindIn(c.playable, w, until, only);
 
-/** Plays one event on to `until` (at most `chunk` of series time further) and stores it. */
+/**
+ * Plays one event on to `until` (at most `chunk` of series time further) and stores it:
+ * the players due to sit down are drawn first, and those out for good freed after.
+ */
 async function step(c: Ctx, e: EventDef, until: number, chunk: number, onProgress?: (frac: number, p: Progress | null) => void): Promise<void> {
   const w = currentWorld(c.careerKey);
   if (!w) return;
-  const times = timesOf(e, w.season)!;
-  let ev: WorldEvent = w.events[e.number]!;
-  if (!ev.tour) {
-    const opponents = (w.fields[e.number] ?? []).map((id) => c.byId.get(id)!).filter(Boolean);
-    ev = { ...ev, tour: startEvent(e, ev.seed, "You", opponents), banks: [] };
-  }
-  const goal = Math.min(until, Math.max(seriesTimeOf(ev.tour!, times), times.from) + chunk);
-  const from = tournamentClock(ev.tour!);
-  const to = Math.max(from + 1, clockAt(ev.tour!, times, goal));
+  const plan = planStretch(w, e, until, chunk, c);
+  if (!plan) return;
+  // The players drawn are booked now, so nothing else draws them while this stretch plays.
+  if (plan.world !== w) patchWorld(c.careerKey, (x) => ({ ...x, fields: plan.world.fields, busy: plan.world.busy }));
+  const from = tournamentClock(plan.tour);
+  const to = Math.max(from + 1, clockAt(plan.tour, plan.times, plan.goal));
   onProgress?.(0, null);
   setStatus({ eventNumber: e.number, progress: null });
-  const init = fieldInit(w.fields[e.number] ?? [], c.byId, gameOf(e));
   const { tour, banks, highlights } = await runner!.run(
-    { kind: "series", tour: ev.tour!, banks: ev.banks ?? [], init, times, untilMs: goal, seed: (ev.seed + Math.floor(goal / 60_000)) >>> 0 },
+    { kind: "series", tour: plan.tour, banks: plan.banks, init: plan.init, times: plan.times, untilMs: plan.goal, seed: plan.seed },
     (p) => {
       setStatus({ eventNumber: e.number, progress: p });
       onProgress?.(Math.min(1, Math.max(0, ((p.clockMs ?? from) - from) / (to - from))), p);
@@ -226,7 +209,22 @@ async function step(c: Ctx, e: EventDef, until: number, chunk: number, onProgres
   // You may have registered for this event meanwhile: then your table has it, and this result is dropped.
   const now = currentWorld(c.careerKey)?.events[e.number];
   if (!now || now.heroAlive || now.final) return;
-  patchEvent(c.careerKey, settle({ ...now, tour: lighten(tour), banks, highlights: mergeHighlights(now.highlights, highlights) }));
+  patchWorld(c.careerKey, (x) => finishStretch(x, e, tour, banks, highlights));
+}
+
+/**
+ * Your table's event: draws everyone due to sit down by `until` and frees those
+ * out for good, in the world in memory. Returns the tournament with their names
+ * and the field (pool ids by person), or null if nothing changed.
+ */
+export function drawForTable(careerKey: string, e: EventDef, t: Tournament, until: number, pool: readonly Player[], byId: ReadonlyMap<number, Player>): { tour: Tournament; field: readonly number[] } | null {
+  const w = currentWorld(careerKey);
+  if (!w?.drawn) return null;
+  const released = releaseOut(w, e, t);
+  const { world, tour } = drawDue(released, e, t, until, { pool, byId });
+  if (world === w && tour === t) return null;
+  patchWorld(careerKey, (x) => ({ ...x, fields: world.fields, busy: world.busy, freeAt: world.freeAt }));
+  return { tour, field: world.fields[e.number] ?? [] };
 }
 
 async function loop(): Promise<void> {
@@ -238,20 +236,24 @@ async function loop(): Promise<void> {
       if (!c || !w) break;
       const req = requests[0];
       if (req) {
-        // Yours first: every event it covers, all the way.
-        const todo = behind(c, w, req.until, req.only);
-        let done = 0;
-        for (const e of todo) {
-          for (let guard = 0; guard < 1000; guard++) {
-            const cur = currentWorld(c.careerKey)?.events[e.number];
-            const times = timesOf(e, w.season)!;
-            if (!cur || cur.final || cur.heroAlive || (cur.tour && seriesTimeOf(cur.tour, times) >= req.until - 1000)) break;
-            const before = cur.tour ? seriesTimeOf(cur.tour, times) : -1;
-            await step(c, e, req.until, Infinity, (frac, p) => req.onProgress?.({ step: done, steps: todo.length, eventNumber: e.number, frac, progress: p }));
-            const after = currentWorld(c.careerKey)?.events[e.number];
-            if (!after?.tour || seriesTimeOf(after.tour, times) === before) break; // overnight: nothing more until the next day
-          }
-          done++;
+        // Yours first: every event it covers, all the way, an hour at a time with the one furthest behind
+        // always next, so the events keep together (players out of one are drawn into the next in order).
+        const steps = behind(c, w, req.until, req.only).length;
+        const stalled = new Map<number, number>();
+        for (let guard = 0; guard < 100_000; guard++) {
+          const cur = currentWorld(c.careerKey);
+          if (!cur) break;
+          const todo = behind(c, cur, req.until, req.only).filter((e) => !stalled.has(e.number));
+          const e = todo[0];
+          if (!e) break;
+          const times = timesOf(e, cur.season)!;
+          const was = cur.events[e.number]?.tour;
+          const before = was ? seriesTimeOf(was, times) : -1;
+          const done = Math.max(0, steps - todo.length);
+          await step(c, e, req.until, CHUNK_MS, (frac, p) => req.onProgress?.({ step: done, steps: Math.max(steps, 1), eventNumber: e.number, frac, progress: p }));
+          const after = currentWorld(c.careerKey)?.events[e.number];
+          // Overnight (nothing more until the next day): left alone for the rest of this catch-up.
+          if (after?.tour && seriesTimeOf(after.tour, times) === before) stalled.set(e.number, before);
         }
         requests.shift();
         setStatus(null);
@@ -282,16 +284,6 @@ async function loop(): Promise<void> {
     looping = false;
     setStatus(null);
   }
-}
-
-/**
- * A background event as it's kept: only your own out-hands (series saved before
- * `outHandsHeroOnly` kept everyone's), and the option on, so it stays that way.
- */
-function lighten(t: Tournament): Tournament {
-  if (t.options.outHandsHeroOnly) return t;
-  const outHands = Object.fromEntries(Object.entries(t.outHands).filter(([id]) => t.players[Number(id)]?.isHero));
-  return { ...t, outHands, options: { ...t.options, outHandsHeroOnly: true } };
 }
 
 // Developer handle (dev builds only): pause and resume the background from the console.

@@ -94,6 +94,12 @@ export interface TournamentOptions {
    */
   readonly outHandsHeroOnly?: boolean;
   /**
+   * The live series: who plays each entry is drawn only as they come to sit down,
+   * from the players free at that moment (`series/draw.ts`). A person still
+   * without a name isn't drawn yet: their arrival waits at the door until they are.
+   */
+  readonly drawLate?: boolean;
+  /**
    * The event's field character: how tough its players are, before the opponent
    * quality setting shifts it (`src/players/field.ts`; 0 is an ordinary field,
    * +1 about one standard deviation of overall better). Event data only: the
@@ -1714,17 +1720,15 @@ function registration(t: Tournament): Tournament {
   }
   const flightNow = split ? Array.from({ length: laneCount(t) }, (_, f) => flightClock(next, f)) : null;
   const due: Arrival[] = [];
-  const waiting: Arrival[] = [];
+  // The live series: an entrant not drawn yet (no name) waits until they are.
+  const drawn = (a: Arrival) => !t.options.drawLate || (t.options.names[a.person] != null && (!t.options.tagTeam || t.options.names[partnerOf(t.options, a.person)] != null));
   for (const arrival of t.arrivals) {
+    if (!drawn(arrival)) continue;
     if (arrival.atMs > now) {
       if (!split) break;
-      waiting.push(arrival);
       continue;
     }
-    if (flightNow && arrival.atMs > flightNow[laneOf(t, arrival.flight)]!) {
-      waiting.push(arrival);
-      continue;
-    }
+    if (flightNow && arrival.atMs > flightNow[laneOf(t, arrival.flight)]!) continue;
     due.push(arrival);
   }
   for (const arrival of due) {
@@ -1759,7 +1763,8 @@ function registration(t: Tournament): Tournament {
     next = { ...next, tables, players: [...next.players, player], events: [...next.events, ...events] };
   }
   const seated = next.players.length - t.players.length;
-  next = { ...next, arrivals: split ? (seated > 0 ? waiting : t.arrivals) : t.arrivals.slice(seated) };
+  const seatedNow = new Set(due);
+  next = { ...next, arrivals: seated > 0 ? t.arrivals.filter((a) => !seatedNow.has(a)) : t.arrivals };
   if (!t.options.payouts && seated > 0) next = { ...next, payouts: payoutsFor(next.players.length, t.options.buyIn, t.options) };
   const allClosed = flightNow ? flightNow.every((c, f) => c >= closeFor(t, f)) : now >= late.closeMs;
   if (allClosed && next.arrivals.length === 0) {

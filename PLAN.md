@@ -803,14 +803,36 @@ The series becomes a live world: every event runs on one series clock whether yo
 
 **Readiness of the 100 events (December 6, 2026)**: ready to roll: 97 of 100 playable events, the 13 rotating mixed events included (the Main's Day 2 and 3 still run fast). Set aside: #20, #27, #91 (above).
 
+## Players drawn as they come free, Player of the Year, the season sim, rules (December 11, 2026)
+
+**One player, one event at a time** (`src/series/draw.ts`, `src/series/drive.ts`). Fields used to be planned up front, barring each player from every event whose dates overlapped one they were in, so nobody could bust an event and play the next that afternoon. Now each person in an event is drawn only when they're about to sit down (starting players when their flight starts, late registrants at their arrival time), from the players free at that moment, with the same weights as before (`fieldWeights`). The world keeps `busy` (player → the event they're in or booked into) and `freeAt` (when they came out of their last one, in series time). A player is out for good once busted with no re-entry booked, or when the event ends, and is free from their bust's time. A player bagging chips overnight stays busy. The engine holds a late registrant's seat until they're drawn (`drawLate`). The background catcher and skips play every event in step, an hour at a time, furthest behind first; your table's event draws a day ahead (`tableHorizon`). Series started before this (`World.drawn` unset) keep their planned fields.
+
+**Player of the Year** (`src/series/poy.ts`, `src/ui/PlayerOfYear.tsx`): the WSOP's 2026 formula, checked against a published result (the WSOPE Main winner's 1,392 points; the formula gives 1,389):
+- points = C × buy-in^(1/4.5) × |ln(place ÷ entries)|^1.7; C = 6 for the win, 4 at the final table, 2 for a cash, 1 otherwise;
+- each player's best 15 results count, once per event (best entry);
+- every event but the Tag Team (#66). The events open only to some at the real WSOP are open here, renamed (December 11, McCade's call): #3 $500 No-Limit Hold'em (was Industry Employees), #39 $5,000 High Roller NLH 8-handed (Seniors High Roller), #46 $1,000 NLH Championship (Seniors), #61 $1,000 NLH Classic (Super Seniors), #68 $1,000 NLH Showdown (Ladies); they count;
+- in heads-up brackets, players out in the same round share the average of those places' points.
+The series screen has a strip (the leader, your place) that opens the standings: the top 100, your row, search, each player's results with what counts, and how the points work. Finished events now keep every person's best place and the payouts (`FinalSummary.places`, `prizes`); events finished before this count only your own result. When the series is over, the race goes into the career (`Career.poy`), shown on the Career page. The event review shows your points from that event.
+Real 2026 race for comparison (WSOPE and Las Vegas, before Paradise): Deeb 3,410, Kihara 3,388, Foxen 3,381, Liberto 2,827.
+
+**The season sim** (`npm run season-sim -- [--scale=0.05] [--events=1-25] [--workers=N] [--out=file.json]`, `src/cli/seasonSim.ts`): plays the whole series as the game does (draws, releases, the hour-by-hour clock), events in play at the same hour side by side on several cores. Checks: every event finishes; nobody in two events at once (hourly snapshots and each player's stints); chips; bankrolls; entries, prize pools and the level each event ended in against the sheet; events per player; the Player of the Year top 25 against the real race. At scale 0.05 (events 1–25 and 2–25) every check passes, except that at small scale #1's tiny flights can't finish their day (real flights have 1,600+ players).
+
+**How to play** (`src/ui/rulesText.ts`, `src/ui/Rules.tsx`): a page for every game (the basics, then Hold'em, the Omaha games, the Stud games, the draw games, mixed games and Dealer's Choice), written for how this game deals them. From the main menu (How to Play) and the table (Rules), where it opens on the game being dealt and marks the event's games.
+
+**The ladder of celebrations (December 11, 2026, McCade: "getting in the money should feel good, the final table great, a win elite, and Player of the Year really, really rewarding")**. Each step is bigger than the one before, in looks and sound (all sounds synthesised in `sound.ts`; effects in `celebrate.tsx`, none with reduced motion):
+- In the money: a green popup, the guaranteed amount counting up, notes and chips falling, a cash register's bell and coins (`sound.money`).
+- The final table: a gold popup with a breathing glow, FINAL TABLE in gold foil, the seats arriving one by one, gold confetti from above and both sides, a brass call and a held chord over a cymbal (`sound.finalTable`).
+- A win: the whole screen before the results (`ChampionScreen.tsx`): the event's bracelet drops in with your name engraved, CHAMPION in gold foil, the prize counting up, heavy confetti and cannons, a full fanfare with a crash and chips pouring in (`sound.champion`).
+- Player of the Year (`PoyCeremony.tsx`), once, when the series ends, and again from the strip or the standings: the top ten counted down from tenth (third and second slower), a drum roll, then the winner with the Player of the Year bracelet (diamonds, blue enamel, the winner's name engraved; `PoyBracelet.tsx`), fireworks, confetti in waves and the grandest fanfare (`sound.playerOfTheYear`). If it's you: "That's you!", more fireworks, a longer finish, and the bracelet in your bracelet case (event bracelets are drawn the same way now, plainer).
+
 ## To do (December 7, 2026)
 
 **Soon**
 1. The last three events: the Dealer's Choice events (#20, #27, #91, above).
 2. More fun visuals.
-3. Simulate a whole season and check that everything works, including that no player plays two events at the same time.
-4. A season-long Player of the Year race.
-5. Rules for every game.
+3. ~~Simulate a whole season and check that everything works, including that no player plays two events at the same time.~~ Built (December 11; above). The full-size run's results to go here.
+4. ~~A season-long Player of the Year race.~~ Built (December 11).
+5. ~~Rules for every game.~~ Built (December 11).
 
 **Long term**
 6. More party games and small side tournaments.

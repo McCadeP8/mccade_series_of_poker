@@ -8,6 +8,7 @@
  * - Options: every setting in the game (the same panel opens at the table).
  * Continue sits on top when an event is saved.
  */
+import { Rules } from "./Rules";
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { EventDef } from "../events/library";
 import { PLAYABLE_GAMES, rulesOf } from "../events/library";
@@ -226,10 +227,15 @@ export function Menu({
   const [chosen, setChosen] = useState<Profile | null>(() => profiles.find((p) => p.id === lastProfileId()) ?? null);
   // The game opens on Choose your profile; once one is chosen, the main menu.
   const [screen, setScreen] = useState<Screen>(initialScreen === "events" && chosen ? "events" : profileChosen && chosen ? "title" : "profiles");
+  const [rulesOpen, setRulesOpen] = useState(false);
 
   // Keyboard, as a game menu: arrow keys move between the main menu's choices; Escape goes back a screen.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (rulesOpen) {
+        if (e.key === "Escape") setRulesOpen(false);
+        return;
+      }
       if (screen === "title" && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
         const items = [...document.querySelectorAll<HTMLButtonElement>(".main-menu-who button, .main-menu button:not(:disabled)")];
         if (!items.length) return;
@@ -331,6 +337,11 @@ export function Menu({
               <span className="main-menu-label">User Stats</span>
               <span className="main-menu-detail">Every hand you've played: career, Quick Tournaments and Quick Games</span>
             </button>
+            <button className="main-menu-item" onClick={() => setRulesOpen(true)}>
+              <span className="main-menu-icon" aria-hidden="true">?</span>
+              <span className="main-menu-label">How to Play</span>
+              <span className="main-menu-detail">The rules of every game in the series, from Hold'em to Badacey</span>
+            </button>
             <button className="main-menu-item" onClick={() => setScreen("options")}>
               <span className="main-menu-icon" aria-hidden="true">♣</span>
               <span className="main-menu-label">Options</span>
@@ -340,6 +351,8 @@ export function Menu({
           <div className="menu-hint">↑ ↓ to choose · Enter to select · Esc to go back</div>
         </div>
       )}
+
+      {rulesOpen && <Rules start="rankings" onClose={() => setRulesOpen(false)} />}
 
       {screen === "options" && (
         <div className="menu-fade">

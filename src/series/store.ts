@@ -45,9 +45,23 @@ export interface World {
   readonly season: number;
   /** The series clock (series time: wall-clock ms, kept as UTC). */
   readonly clock: number;
-  /** Each playable event's field (pool ids, persons 1 and up). */
+  /**
+   * Each playable event's field: pool ids by person (index person − 1, persons
+   * 1 and up). In a series that draws players as they come free (`drawn`), it
+   * fills as people sit down, 0 for a person not drawn yet.
+   */
   readonly fields: Record<number, number[]>;
   readonly events: Record<number, WorldEvent>;
+  /**
+   * Players are drawn as they come to sit down, from those free then
+   * (`draw.ts`), and can play one event after another. Unset: an older series,
+   * every field drawn before it started (nobody in two events whose dates overlap).
+   */
+  readonly drawn?: true;
+  /** Each pool player in an event (or drawn to sit down in one): that event's number. */
+  readonly busy?: Record<number, number>;
+  /** When each pool player last came out of an event (series time). */
+  readonly freeAt?: Record<number, number>;
 }
 
 const keyOf = (careerKey: string) => `mcsop.world.v1.${careerKey}`;
@@ -87,19 +101,22 @@ export const worldEvents = (events: readonly EventDef[]) => events.filter((e) =>
 export function withNewEvents(w: World, events: readonly EventDef[], pool: readonly Player[], careerSeed: number, seedOf: (n: number) => number): World {
   const missing = worldEvents(events).filter((e) => !w.events[e.number]);
   if (!missing.length) return w;
-  const fields = { ...w.fields, ...Object.fromEntries(planFields(missing, pool, w.season, careerSeed)) };
+  const fields = { ...w.fields, ...Object.fromEntries(w.drawn ? missing.map((e) => [e.number, []]) : planFields(missing, pool, w.season, careerSeed)) };
   const evs = { ...w.events, ...Object.fromEntries(missing.map((e) => [e.number, { number: e.number, seed: seedOf(e.number) }])) };
   return { ...w, fields, events: evs };
 }
 
-/** A new series year: fields drawn, every event waiting for its start, the clock an hour before the first. */
-export function newWorld(events: readonly EventDef[], pool: readonly Player[], season: number, careerSeed: number, seedOf: (n: number) => number): World {
+/**
+ * A new series year: every event waiting for its start, the clock an hour before
+ * the first. Fields fill as players sit down (`draw.ts`).
+ */
+export function newWorld(events: readonly EventDef[], _pool: readonly Player[], season: number, _careerSeed: number, seedOf: (n: number) => number): World {
   const playable = worldEvents(events);
-  const fields = Object.fromEntries(planFields(playable, pool, season, careerSeed));
+  const fields = Object.fromEntries(playable.map((e) => [e.number, [] as number[]]));
   const starts = playable.map((e) => timesOf(e, season)?.from).filter((t): t is number => t !== undefined);
   const clock = (starts.length ? Math.min(...starts) : Date.UTC(2026 + season, 4, 26, 11)) - 3_600_000;
   const evs = Object.fromEntries(playable.map((e) => [e.number, { number: e.number, seed: seedOf(e.number) }]));
-  return { version: 1, season, clock, fields, events: evs };
+  return { version: 1, season, clock, fields, events: evs, drawn: true, busy: {}, freeAt: {} };
 }
 
 /** An event whose tournament has just finished: keep its summary, drop the tournament. */

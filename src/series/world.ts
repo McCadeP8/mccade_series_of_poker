@@ -72,8 +72,8 @@ export function seriesTimeAt(t: Tournament, times: EventTimes, flight: number, c
 export const eventSeed = (careerSeed: number, season: number, number: number) => ((careerSeed ^ Math.imul(season + 1, 0x9e3779b9) ^ Math.imul(number, 0x85ebca6b)) >>> 0) || 1;
 
 /** The tournament options for an event in the world (you not registered). */
-export function worldOptions(e: EventDef, seed: number) {
-  return { ...eventOptions(e), seed, heroId: HERO, heroAbsent: true, outHandsHeroOnly: true };
+export function worldOptions(e: EventDef, seed: number, drawLate = false) {
+  return { ...eventOptions(e), seed, heroId: HERO, heroAbsent: true, outHandsHeroOnly: true, ...(drawLate ? { drawLate: true } : {}) };
 }
 
 /**
@@ -107,12 +107,17 @@ export function planFields(events: readonly EventDef[], pool: readonly Player[],
 
 /** Who plays, for the decider: you (null) and the field by person, each with the skills they bring to this game (`playSkills`). */
 export function fieldInit(opponentIds: readonly number[], byId: ReadonlyMap<number, Player>, game: GameKind = "holdem"): FieldInit {
-  return { heroId: HERO, field: [null, ...opponentIds.map((id) => ({ skills: playSkills(byId.get(id)!, game), tempoId: id }))] };
+  // A person not drawn yet (0) has no one to play for them: their seat waits until they're drawn.
+  return { heroId: HERO, field: [null, ...opponentIds.map((id) => (id > 0 && byId.get(id) ? { skills: playSkills(byId.get(id)!, game), tempoId: id } : null))] };
 }
 
-/** An event's tournament at its start, you not registered. */
-export function startEvent(e: EventDef, seed: number, heroName: string, opponents: readonly Player[]): Tournament {
-  const options = worldOptions(e, seed);
+/**
+ * An event's tournament at its start, you not registered. With `drawLate` (a
+ * series drawing players as they come free) `opponents` is empty: each is drawn
+ * as they come to sit down (`draw.ts`).
+ */
+export function startEvent(e: EventDef, seed: number, heroName: string, opponents: readonly Player[], drawLate = false): Tournament {
+  const options = worldOptions(e, seed, drawLate);
   const reEntry = options.reEntry ? { ...options.reEntry, skills: [null, ...opponents.map((p) => p.skills)] } : undefined;
   const tagTeam = options.tagTeam ? { tagTeam: { offset: totalEntries(options), members: [null, ...opponents.map(memberOf)] } } : {};
   return newTournament(withChoicePrefs({ ...options, reEntry, ...tagTeam, names: [heroName, ...opponents.map((p) => `${p.firstName} ${p.lastName}`)] }, [null, ...opponents]));
@@ -258,6 +263,13 @@ export interface FinalSummary {
    * into pool players (`World.fields`) to move their bankrolls (`worldBankrolls`).
    */
   readonly money?: Readonly<Record<number, number>>;
+  /**
+   * Each person's best place (index = person, 0 for none), for Player of the
+   * Year. Events finished before December 11, 2026 don't have it.
+   */
+  readonly places?: readonly number[];
+  /** The prize for each place paid, first to last. */
+  readonly prizes?: readonly number[];
   /** Bounty events: the bounty money paid out, and the biggest bounty earners. */
   readonly bounties?: { readonly total: number; readonly kind: "knockout" | "mystery"; readonly top: readonly { name: string; amount: number; knockouts: number }[]; readonly biggest: readonly { to: string; from: string; amount: number }[] };
 }
@@ -353,8 +365,23 @@ export function finalSummary(t: Tournament): FinalSummary {
     level: levelNumberAt(t.options, tournamentClock(t)) + 1,
     yours,
     money: moneyByPerson(t),
+    places: bestPlaces(t.players, (entry) => placeIn(t, entry)),
+    prizes: t.payouts.slice(),
     ...(t.options.bounty && t.bounties ? { bounties: bountySummary(t) } : {}),
   };
+}
+
+/** Each person's best place (index = person; 0 for nobody there), for `FinalSummary.places`. */
+export function bestPlaces(players: readonly { person: number }[], placeOf: (entry: number) => number | null): number[] {
+  const out: number[] = [];
+  players.forEach((p, entry) => {
+    const place = placeOf(entry);
+    if (place === null) return;
+    const cur = out[p.person];
+    if (!cur || place < cur) out[p.person] = place;
+  });
+  for (let i = 0; i < out.length; i++) out[i] ??= 0;
+  return out;
 }
 
 /**

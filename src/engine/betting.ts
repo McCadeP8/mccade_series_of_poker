@@ -191,6 +191,13 @@ export interface BettingState {
   readonly drawsDone?: number;
 }
 
+/**
+ * The least a player can do: check if they can, else fold, but Stud's bring-in
+ * can't fold, so they post it. For a player out of time or sitting out.
+ */
+export const passiveAction = (legal: { readonly canCheck: boolean; readonly mustBringIn?: true }): Action =>
+  legal.canCheck ? { type: "check" } : legal.mustBringIn ? { type: "call" } : { type: "fold" };
+
 /** Draw games: a draw is under way (the player to act draws rather than bets). */
 export const isDrawing = (state: Pick<BettingState, "drawing">) => (state.drawing?.length ?? 0) > 0;
 

@@ -77,7 +77,7 @@ describe("event library", () => {
   it("gives slow and quick fields their own pace (`think_scale`)", () => {
     const pace = (n: number) => eventOptions(library.events.find((x) => x.number === n)!).thinkScale;
     expect(pace(82)).toBe(1.35); // the Main Event
-    expect(pace(61)).toBe(1.35); // Super Seniors
+    expect(pace(61)).toBe(1.35); // #61, a big recreational field
     expect(pace(9)).toBe(0.7); // $10,000 Omaha Hi-Lo: pros
     expect(pace(2)).toBeUndefined(); // the usual pace
   });

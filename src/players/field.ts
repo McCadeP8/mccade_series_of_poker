@@ -64,6 +64,20 @@ function poolStats(pool: readonly Player[]): { mean: number; sd: number } {
   return s;
 }
 
+/** Each pool player's weight for an event (see `drawField`): skill by toughness, the buy-in against their bankroll, the game against their specialty. */
+export function fieldWeights(pool: readonly Player[], toughness = 0, buyInDollars?: number, game?: GameKind | readonly GameKind[]): Float64Array {
+  const { mean, sd } = poolStats(pool);
+  const out = new Float64Array(pool.length);
+  for (let i = 0; i < pool.length; i++) {
+    const p = pool[i]!;
+    let weight = Math.exp((toughness * (p.overall - mean)) / sd);
+    if (buyInDollars !== undefined) weight /= 1 + (buyInDollars / comfortableBuyIn(p.skills.bankrollShare)) ** 2.5;
+    if (game !== undefined) weight *= typeof game === "string" ? entryWeight(p, game) : mixEntryWeight(p, game);
+    out[i] = weight;
+  }
+  return out;
+}
+
 /**
  * Draw `count` different players from the pool for an event of this toughness,
  * the same ones for the same seed. Weighted sampling without replacement
@@ -84,15 +98,9 @@ export function drawField(pool: readonly Player[], count: number, seed: number, 
   const n = Math.min(count, pool.length);
   if (n <= 0) return [];
   const rng = createRng(seed ^ 0x5bd1e995);
-  const { mean, sd } = poolStats(pool);
+  const weights = fieldWeights(pool, toughness, buyInDollars, game);
   const keys = new Float64Array(pool.length);
-  for (let i = 0; i < pool.length; i++) {
-    const p = pool[i]!;
-    let weight = Math.exp((toughness * (p.overall - mean)) / sd);
-    if (buyInDollars !== undefined) weight /= 1 + (buyInDollars / comfortableBuyIn(p.skills.bankrollShare)) ** 2.5;
-    if (game !== undefined) weight *= typeof game === "string" ? entryWeight(p, game) : mixEntryWeight(p, game);
-    keys[i] = Math.log(rng() || Number.MIN_VALUE) / weight;
-  }
+  for (let i = 0; i < pool.length; i++) keys[i] = Math.log(rng() || Number.MIN_VALUE) / weights[i]!;
   const order = Array.from({ length: pool.length }, (_, i) => i);
   order.sort((a, b) => keys[b]! - keys[a]!);
   return order.slice(0, n).map((i) => pool[i]!);

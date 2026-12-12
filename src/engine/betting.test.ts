@@ -7,6 +7,7 @@ import {
   type Action,
   type BettingState,
   type HandSetup,
+  passiveAction,
 } from "./betting";
 import { createRng } from "./rng";
 
@@ -318,5 +319,13 @@ describe("dead small blind", () => {
   it("is ignored heads-up", () => {
     const state = startHand({ stacks: [100, 100], button: 0, smallBlind: 1, bigBlind: 2, deadSmallBlind: true });
     expect(state.smallBlindSeat).toBe(0);
+  });
+});
+
+describe("passiveAction (out of time, sitting out)", () => {
+  it("checks when it can, posts Stud's bring-in (which can't fold), and otherwise folds", () => {
+    expect(passiveAction({ canCheck: true })).toEqual({ type: "check" });
+    expect(passiveAction({ canCheck: false, mustBringIn: true })).toEqual({ type: "call" });
+    expect(passiveAction({ canCheck: false })).toEqual({ type: "fold" });
   });
 });

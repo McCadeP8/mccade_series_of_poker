@@ -5,6 +5,7 @@
  * the money and the final table came, each day's end, the hands worth
  * remembering (biggest pots, bad beats, best hands), and how you did.
  */
+import { pointsFor, poyEligible, poyEventInfo } from "../series/poy";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { HandLog } from "../engine/handLog";
@@ -91,7 +92,7 @@ const pct = (v: number) => `${Math.round(v * 100)}%`;
  * stack against the field's average hand by hand, how you played, and your key
  * hands (where you went out, your biggest pots won and lost, your best showdown).
  */
-function YourTournament({ mine, rows, onOpen }: { mine: readonly EventResult[]; rows: readonly HandRow[] | null; onOpen: (log: HandLog) => void }) {
+function YourTournament({ mine, rows, poy, onOpen }: { mine: readonly EventResult[]; rows: readonly HandRow[] | null; poy: { points: number; counts: boolean } | null; onOpen: (log: HandLog) => void }) {
   const spent = mine.reduce((s, r) => s + r.cost, 0);
   const won = mine.reduce((s, r) => s + r.prize + (r.bounties ?? 0), 0);
   const tile = (label: string, value: string, sub?: string) => (
@@ -149,6 +150,7 @@ function YourTournament({ mine, rows, onOpen }: { mine: readonly EventResult[]; 
         )}
         {tile("Net", `${won - spent >= 0 ? "+" : "−"}${money(Math.abs(won - spent))}`, `${money(spent)} in, ${money(won)} back`)}
         {best?.place && tile("Better than", pct(1 - best.place / Math.max(1, best.fieldSize)), "of the field")}
+        {poy && tile("Player of the Year", `${poy.points >= 1 ? Math.round(poy.points).toLocaleString("en-US") : poy.points.toFixed(1)} pts`, poy.counts ? "for your best finish" : "this event doesn't count")}
         {last && tile("Lasted", `Day ${last.day}, level ${last.level}`, `${count(hands.length)} hands dealt`)}
         {peak && tile("Peak stack", count(peak.endStack), `${Math.round(peak.endStack / Math.max(1, peak.bigBlind))} BB · level ${peak.level}`)}
         {showdowns.length > 0 && tile("Showdowns won", `${showdownsWon} of ${showdowns.length}`, pct(showdownsWon / showdowns.length))}
@@ -309,6 +311,12 @@ export function EventDashboard({ e, ev, times, career, profileId, onClose }: { e
   const [viewing, setViewing] = useState<HandLog | null>(null);
   const [query, setQuery] = useState("");
   const f = ev.final!;
+  // Your Player of the Year points from this event: your best entry's finish.
+  const poyHere = (() => {
+    const best = f.yours.reduce((b, y) => Math.min(b, y.place), Infinity);
+    if (!Number.isFinite(best)) return null;
+    return { points: poyEligible(e) ? pointsFor(poyEventInfo(e), best, f.entries, f.placesPaid) : 0, counts: poyEligible(e) };
+  })();
   const tl = ev.timeline;
   const hl = ev.highlights;
   const mine = career.results.filter((r) => r.eventNumber === e.number && r.season === career.season);
@@ -359,7 +367,7 @@ export function EventDashboard({ e, ev, times, career, profileId, onClose }: { e
             {tl && tile("Hands dealt", count(tl.hands), `${tl.levels} levels`)}
           </div>
 
-          {mine.length > 0 && <YourTournament mine={mine} rows={rows} onOpen={setViewing} />}
+          {mine.length > 0 && <YourTournament mine={mine} rows={rows} poy={poyHere} onOpen={setViewing} />}
 
           <section className="dash-winner">
             <h3>The winner</h3>

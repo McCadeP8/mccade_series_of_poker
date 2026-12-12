@@ -24,7 +24,11 @@ import { isTagTeam } from "../events/library";
 import { overlap } from "../series/timetable";
 import { PartnerPicker } from "./PartnerPicker";
 import { loadWorld, newWorld, seriesOver, withNewEvents, worldEvents, type World, type WorldEvent } from "../series/store";
-import { anyBehind, catchUpNow, currentWorld, flushWorld, kick, openWorld, patchEvent, patchWorld, setHeroClock, startCatcher, subscribeCatcher, subscribeWorld, type CatcherStatus } from "../series/catcher";
+import { anyBehind, catchUpNow, currentWorld, drawForTable, flushWorld, kick, openWorld, patchEvent, patchWorld, setHeroClock, startCatcher, subscribeCatcher, subscribeWorld, type CatcherStatus } from "../series/catcher";
+import { isFree, standIn, tableHorizon } from "../series/draw";
+import { poyEligible, poyFromWorld, poySeason } from "../series/poy";
+import { PlayerOfYear } from "./PlayerOfYear";
+import { PoyCeremony } from "./PoyCeremony";
 import { clockParts, type EventTimes } from "../series/timetable";
 import type { BotStats } from "../bots/skillStats";
 import { EventDashboard, LiveEventView } from "./EventDashboard";
@@ -37,6 +41,7 @@ const money = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
 const count = (n: number) => Math.round(n).toLocaleString("en-US");
 const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th")}`;
 const title = (name: string) => name.replace(/^#\d+\s*/, "");
+const ordinalOf = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th")}`;
 const clockOnly = (t: number) => clockParts(t).time.replace(/:\d\d (AM|PM)$/, " $1");
 const dateOnly = (t: number) => clockParts(t).date;
 
@@ -114,6 +119,34 @@ export function SeriesScreen({
   /** An event under way whose current state is open (it becomes its review once it's over). */
   const [watching, setWatching] = useState<number | null>(null);
   const [catching, setCatching] = useState<CatcherStatus | null>(null);
+  /** The Player of the Year standings are open. */
+  const [poyOpen, setPoyOpen] = useState(false);
+  // The race, worked out again only when an event's state changes (not every tick of the clock).
+  const poy = useMemo(() => (world ? poyFromWorld(world, playable) : null), [world?.events, playable]);
+  const poyName = (r: { id: number; hero: boolean }) => {
+    if (r.hero) return heroName;
+    const p = byId.get(r.id);
+    return p ? `${p.firstName} ${p.lastName}` : `Player ${r.id}`;
+  };
+  const poyWho = (r: { id: number; hero: boolean }) => (r.hero ? { name: heroName, country: heroCountry } : { name: poyName(r), country: byId.get(r.id)?.country });
+  /** The Player of the Year ceremony is showing. */
+  const [ceremony, setCeremony] = useState(false);
+  const over = !!world && seriesOver(world);
+  // When the series is over: the race goes into the career at once (your bracelet with it), and the ceremony plays, once.
+  useEffect(() => {
+    if (!over || !world || !poy?.rows.length) return;
+    const year = poySeason(world.season, poy, (id) => poyWho({ id, hero: id === HERO }));
+    if (year) changeCareer((c) => (c.poy?.some((y) => y.season === world.season && y.winnerPoints === year.winnerPoints && y.heroRank === year.heroRank) ? c : { ...c, poy: [...(c.poy ?? []).filter((y) => y.season !== world.season), year] }));
+    const seen = `poy-ceremony:${careerKey}:${world.season}`;
+    try {
+      if (localStorage.getItem(seen)) return;
+      localStorage.setItem(seen, "1");
+    } catch {
+      // No storage: it just shows each time.
+    }
+    setCeremony(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [over, world?.season, poy]);
   useEffect(() => subscribeCatcher(setCatching), []);
   const season = career.season;
 
@@ -122,7 +155,7 @@ export function SeriesScreen({
     let live = true;
     const begin = (w: World) => {
       openWorld(careerKey, w);
-      startCatcher({ careerKey, playable, byId });
+      startCatcher({ careerKey, playable, pool, byId });
       // Back from a table (or just opened): everything is brought up to now before you carry on.
       if (!alive && anyBehind(careerKey, w.clock)) void runWithPopup(w.clock, `Catching the series up to ${dateOnly(w.clock)}, ${clockOnly(w.clock)}`);
     };
@@ -243,22 +276,23 @@ export function SeriesScreen({
     const now = worldRef.current!;
     let ev = now.events[e.number]!;
     if (!ev.tour) {
-      const opponents = (now.fields[e.number] ?? []).map((id) => byId.get(id)!);
-      ev = { ...ev, tour: startEvent(e, ev.seed, "You", opponents), banks: [] };
+      const opponents = now.drawn ? [] : (now.fields[e.number] ?? []).map((id) => byId.get(id)!);
+      ev = { ...ev, tour: startEvent(e, ev.seed, "You", opponents, !!now.drawn), banks: [] };
     }
-    const tour = ev.tour!;
+    // Everyone due to sit down through the event's day is drawn now (your table runs that far between visits to the series).
+    const tour = drawForTable(careerKey, e, ev.tour!, tableHorizon(ev.tour!, times), pool, byId)?.tour ?? ev.tour!;
     const at = flight === undefined ? clockAt(tour, times, target) : Math.max(0, target - startOf);
     const first = entriesOf(tour, HERO) === 0;
     if (first ? !canRegister(tour, HERO, flight) : !canReEnter(tour, HERO, flight)) return window.alert("Registration has closed for this event.");
     // The world started the event with a stand-in for your name: yours goes in as you register.
     let named: Tournament = { ...tour, options: { ...tour.options, names: [heroName, ...tour.options.names.slice(1)] }, players: tour.players.map((p) => (p.person === HERO ? { ...p, name: p.entry > 1 ? `${heroName} #${p.entry}` : heroName } : p)) };
-    let field = now.fields[e.number] ?? [];
+    let field = worldRef.current!.fields[e.number] ?? [];
     if (partner && first) {
-      // Your partner takes the seat kept for them in the field.
+      // Your partner takes the seat kept for them in the field (and, drawing as players come free, is busy in this event from now).
       const joined = withPartner(named, field, partner, heroName);
       named = joined.tour;
-      field = joined.field;
-      patchWorld(careerKey, (x) => ({ ...x, fields: { ...x.fields, [e.number]: joined.field } }));
+      field = Array.from(joined.field, (id) => id ?? 0);
+      patchWorld(careerKey, (x) => ({ ...x, fields: { ...x.fields, [e.number]: field }, ...(x.drawn ? { busy: { ...x.busy, [partner.id]: e.number } } : {}) }));
     }
     const seated = first ? registerLate(named, HERO, at, flight) : reEnter(named, HERO, at, flight);
     changeCareer((c) => {
@@ -274,7 +308,7 @@ export function SeriesScreen({
     patchEvent(careerKey, next);
     await flushWorld();
     setHeroClock(target);
-    onPlay({ event: e, tour: seated, banks: (ev.banks ?? []).slice(), opponents: field.map((id) => byId.get(id)!), hero: ev.hero });
+    onPlay({ event: e, tour: seated, banks: (ev.banks ?? []).slice(), opponents: field.map((id) => byId.get(id) ?? standIn(pool[0]!)), hero: ev.hero });
   };
 
   /** Moves the clock on (when you choose to let time pass) and catches every event up. */
@@ -330,13 +364,66 @@ export function SeriesScreen({
             Career →
           </button>
           {seriesOver(world) && !pendingOf(career).length && !alive && (
-            <button className="btn btn-raise" onClick={() => changeCareer((c) => ({ ...c, season: c.season + 1 }))}>
+            <button
+              className="btn btn-raise"
+              onClick={() =>
+                changeCareer((c) => {
+                  // The race's final standings go into the career before the next series starts (it replaces this one).
+                  const year = poy ? poySeason(world.season, poy, (id) => (id === HERO ? { name: heroName, country: heroCountry } : { name: poyName({ id, hero: false }), country: byId.get(id)?.country })) : null;
+                  const kept = (c.poy ?? []).filter((y) => y.season !== world.season);
+                  return { ...c, season: c.season + 1, ...(year ? { poy: [...kept, year] } : {}) };
+                })
+              }
+            >
               Series over: on to {2027 + world.season} →
             </button>
           )}
         </div>
       </div>
 
+      {poy && (
+        <button className={`poy-strip${over && poy.rows[0] ? " poy-strip-over" : ""}`} onClick={() => (over && poy.rows[0] ? setCeremony(true) : setPoyOpen(true))}>
+          <span>🏆 Player of the Year</span>
+          {poy.rows[0] ? (
+            <span>
+              {seriesOver(world) ? "Winner" : "Leader"}: <b>{poyName(poy.rows[0])}</b> {Math.round(poy.rows[0].points).toLocaleString("en-US")}
+            </span>
+          ) : (
+            <span className="poy-strip-you">starts when the first event ends</span>
+          )}
+          {(() => {
+            const at = poy.rows.findIndex((r) => r.hero);
+            return at >= 0 ? (
+              <span className="poy-strip-you">
+                You: {ordinalOf(at + 1)}, {Math.round(poy.rows[at]!.points).toLocaleString("en-US")} points
+              </span>
+            ) : null;
+          })()}
+          <span className="poy-strip-go">{over && poy.rows[0] ? "Watch the ceremony →" : "Standings →"}</span>
+        </button>
+      )}
+      {poyOpen && poy && (
+        <PlayerOfYear
+          year={2026 + world.season}
+          standings={poy}
+          events={playable}
+          eventsLeft={playable.filter((e) => poyEligible(e) && !world.events[e.number]?.final).length}
+          byId={byId}
+          heroName={heroName}
+          heroCountry={heroCountry}
+          onCeremony={over && poy.rows[0] ? () => (setPoyOpen(false), setCeremony(true)) : undefined}
+          onClose={() => setPoyOpen(false)}
+        />
+      )}
+      {ceremony && poy && (
+        <PoyCeremony
+          year={2026 + world.season}
+          standings={poy}
+          who={poyWho}
+          onStandings={() => (setCeremony(false), setPoyOpen(true))}
+          onClose={() => setCeremony(false)}
+        />
+      )}
       {alive && (
         <button className="series-alive" onClick={onContinue}>
           You're still in <b>{title(alive.eventName)}</b>: continue →<small>The clock waits while you're alive in an event; you can't register for another until you're out.</small>
@@ -373,7 +460,9 @@ export function SeriesScreen({
           }
           const kept = field[Math.max(0, (world.events[partnerFor.e.number]?.tour?.options.tagTeam?.offset ?? offset) - 1)];
           if (kept !== undefined) busyIds.delete(kept);
-          const candidates = pool.filter((p) => !busyIds.has(p.id));
+          // Drawing as players come free: anyone not in an event now (and not already in this one).
+          const inThis = new Set(field);
+          const candidates = world.drawn ? pool.filter((p) => isFree(world, p.id, world.clock) && !inThis.has(p.id)) : pool.filter((p) => !busyIds.has(p.id));
           return (
             <PartnerPicker
               candidates={candidates}

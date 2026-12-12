@@ -3,6 +3,8 @@
  * what you've played), the career summary (bankroll graph, results, lifetime
  * stats, bracelet case) and game over when the bankroll can't cover an event.
  */
+import { countryCode } from "../players/names";
+import { PoyBracelet } from "./PoyBracelet";
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { measureHands, moneyPressure, type Observation } from "../career/handMeasures";
 import type { History } from "../career/scouting";
@@ -234,11 +236,7 @@ function BankrollGraph({ career }: { career: Career }) {
 function Bracelet({ result }: { result: EventResult }) {
   return (
     <div className="bracelet" title={`${result.eventName}: won ${money(result.prize)} against ${result.fieldSize.toLocaleString("en-US")} entries`}>
-      <div className="bracelet-band" aria-hidden="true" />
-      <div className="bracelet-face">
-        <span className="bracelet-year">{result.date.slice(0, 4)}</span>
-        <span className="bracelet-event">#{result.eventNumber}</span>
-      </div>
+      <PoyBracelet year={Number(result.date.slice(0, 4))} event={result.eventNumber} size={130} />
       <div className="bracelet-name">{shortName(result.eventName)}</div>
       <div className="bracelet-prize">{money(result.prize)}</div>
     </div>
@@ -619,6 +617,8 @@ export function CareerScreen({
   const sub: Career = scope.kind === "season" ? { ...career, results, startBankroll: before?.bankrollAfter ?? career.startBankroll } : career;
   const s = summarize(sub);
   const bracelets = results.filter((r) => r.bracelet);
+  // Your Player of the Year bracelets (the whole career, or the series looked at).
+  const poyWins = (career.poy ?? []).filter((y) => y.heroRank === 1 && (scope.kind === "career" || (scope.kind === "season" && y.season === scope.season)));
   const title = scope.kind === "career" ? "Career" : scope.kind === "season" ? `${FIRST_SERIES_YEAR + scope.season} series` : event ? `#${event.eventNumber} ${shortName(event.eventName)}${entryTag(event)}` : "";
   const tiles: [string, string, string?][] = [
     ...(scope.kind === "career" ? ([["Bankroll", money(career.bankroll), `Started at ${money(career.startBankroll)}`]] as [string, string, string?][]) : []),
@@ -704,8 +704,15 @@ export function CareerScreen({
       {!event && (
         <section className="career-section">
           <h3>Bracelet case</h3>
-          {bracelets.length ? (
+          {bracelets.length || poyWins.length ? (
             <div className="bracelet-case">
+              {poyWins.map((y) => (
+                <div key={`poy-${y.season}`} className="bracelet bracelet-poy" title={`${FIRST_SERIES_YEAR + y.season} Player of the Year: ${y.winnerPoints.toLocaleString("en-US")} points, ahead of ${(y.players - 1).toLocaleString("en-US")} others`}>
+                  <PoyBracelet year={FIRST_SERIES_YEAR + y.season} name={y.winner} size={170} />
+                  <div className="bracelet-name">Player of the Year</div>
+                  <div className="bracelet-prize">{y.winnerPoints.toLocaleString("en-US")} points</div>
+                </div>
+              ))}
               {bracelets.map((r) => (
                 <Bracelet key={`${r.season}-${r.eventNumber}`} result={r} />
               ))}
@@ -713,6 +720,38 @@ export function CareerScreen({
           ) : (
             <div className="bracelet-case empty">Empty, for now. Win an event to put a bracelet here.</div>
           )}
+        </section>
+      )}
+
+      {!event && (career.poy ?? []).some((y) => scope.kind === "career" || (scope.kind === "season" && y.season === scope.season)) && (
+        <section className="career-section">
+          <h3>Player of the Year</h3>
+          <table className="lb-table poy-history">
+            <thead>
+              <tr>
+                <th>Series</th>
+                <th>Winner</th>
+                <th className="lb-num">Points</th>
+                <th className="lb-num">You</th>
+                <th className="lb-num">Your points</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(career.poy ?? [])
+                .filter((y) => scope.kind === "career" || (scope.kind === "season" && y.season === scope.season))
+                .map((y) => (
+                  <tr key={y.season} className={y.heroRank === 1 ? "lb-hero" : ""}>
+                    <td>{FIRST_SERIES_YEAR + y.season}</td>
+                    <td className="lb-name">
+                      {y.heroRank === 1 ? "🏆 You" : y.winner} {y.heroRank !== 1 && y.winnerCountry ? <span className={`fi fi-${countryCode(y.winnerCountry)} flag`} title={y.winnerCountry} /> : null}
+                    </td>
+                    <td className="lb-num">{y.winnerPoints.toLocaleString("en-US")}</td>
+                    <td className="lb-num">{y.heroRank ? `${ordinalNum(y.heroRank)} of ${y.players.toLocaleString("en-US")}` : "–"}</td>
+                    <td className="lb-num">{y.heroPoints !== undefined ? y.heroPoints.toLocaleString("en-US") : "–"}</td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
         </section>
       )}
 
@@ -835,4 +874,8 @@ export function GameOver({ career, cheapest, onRestart, onCareer }: { career: Ca
       <p className="career-note">A new career keeps your player and starting bankroll; this career's results and stats are cleared.</p>
     </div>
   );
+}
+
+function ordinalNum(n: number): string {
+  return `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th")}`;
 }

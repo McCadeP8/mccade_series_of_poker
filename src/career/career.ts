@@ -14,6 +14,8 @@ import { isoDate, seasonDate } from "../series/timetable";
 import type { HandRow } from "./handRows";
 
 /** One event you played, as it ended for you. */
+import type { PoySeason } from "../series/poy";
+
 export interface EventResult {
   readonly eventNumber: number;
   readonly eventName: string;
@@ -107,6 +109,8 @@ export interface Career {
   readonly grid?: HandGrid;
   /** Careers restarted after going broke. */
   readonly restarts: number;
+  /** Each finished series' Player of the Year race: the winner and where you finished. */
+  readonly poy?: readonly PoySeason[];
   readonly startedAt: number;
 }
 
