@@ -168,6 +168,10 @@ const BOT_SHOWN_MS = [250, 750] as const;
 const POT_PRESETS: [string, number][] = [["25%", 0.25], ["33%", 1 / 3], ["50%", 0.5], ["75%", 0.75], ["100%", 1]];
 /** All-in runout pacing, in milliseconds. */
 const RUNOUT = { allInPause: 5000, betweenFlopCards: 1000, beforeTurn: 5000, beforeRiver: 8000, afterRiver: 1500 };
+/** Stud's all-in runout: each street dealt round the players in turn, the wait growing to seventh street. */
+const STUD_RUNOUT = { allInPause: 4000, beforeStreet: [0, 0, 0, 0, 3500, 4500, 6000, 8000], afterSeventh: 1500 };
+/** Stud: cards each player holds once a street is dealt. */
+const STUD_CARDS: Partial<Record<string, number>> = { third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7 };
 const BOARD_CARDS = { preflop: 0, flop: 3, turn: 4, river: 5, third: 0, fourth: 0, fifth: 0, sixth: 0, seventh: 0 } as const;
 /** Dealing: the gap between cards going out, in ms. */
 const DEAL_STEP = 150;
@@ -1549,8 +1553,35 @@ function Game({
     timers.push(window.setTimeout(() => setRunout({ hand: handNumber, shown: 5, done: true }), t + RUNOUT.afterRiver));
     return () => timers.forEach((timer) => window.clearTimeout(timer));
   }, [runoutFrom, session.handNumber]);
-  const runningOut = runoutFrom !== null && !(runout.hand === session.handNumber && runout.done);
-  const boardShown = runningOut ? hand.board.slice(0, runout.hand === session.handNumber ? runout.shown : runoutFrom!) : hand.board;
+  // Stud all-in before seventh street: the cards still to come are dealt a street at a time (all of them face up, as everyone's cards are tabled), seventh street last and slowest.
+  const studRunoutFrom = useMemo(() => {
+    if (!result || betting.status !== "showdown" || !stud) return null;
+    const last = betting.log[betting.log.length - 1];
+    const held = last ? (STUD_CARDS[last.street] ?? 7) : 7;
+    const most = Math.max(...hand.holeCards.map((h) => h.length));
+    return held < most ? held : null;
+  }, [result, betting, stud, hand.holeCards]);
+  const [studRunout, setStudRunout] = useState({ hand: 0, shown: 7, done: true });
+  useEffect(() => {
+    if (studRunoutFrom === null) return;
+    const handNumber = session.handNumber;
+    setStudRunout({ hand: handNumber, shown: studRunoutFrom, done: false });
+    const timers: number[] = [];
+    let t = STUD_RUNOUT.allInPause;
+    for (let cards = studRunoutFrom + 1; cards <= 7; cards++) {
+      if (cards > studRunoutFrom + 1) t += STUD_RUNOUT.beforeStreet[cards]!;
+      const shown = cards;
+      timers.push(window.setTimeout(() => setStudRunout({ hand: handNumber, shown, done: false }), t));
+    }
+    timers.push(window.setTimeout(() => setStudRunout({ hand: handNumber, shown: 7, done: true }), t + STUD_RUNOUT.afterSeventh));
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
+  }, [studRunoutFrom, session.handNumber]);
+  const studRunning = studRunoutFrom !== null && !(studRunout.hand === session.handNumber && studRunout.done);
+  /** Stud: how many of each player's cards are on the table so far (all of them outside a runout). */
+  const studShown = studRunning ? (studRunout.hand === session.handNumber ? studRunout.shown : studRunoutFrom!) : 7;
+  const runningOut = (runoutFrom !== null && !(runout.hand === session.handNumber && runout.done)) || studRunning;
+  const boardRunning = runoutFrom !== null && !(runout.hand === session.handNumber && runout.done);
+  const boardShown = boardRunning ? hand.board.slice(0, runout.hand === session.handNumber ? runout.shown : runoutFrom!) : hand.board;
   /** Double Board Bomb Pot: the second board, run out alongside the first. */
   const boardShown2 = hand.board2 ? hand.board2.slice(0, boardShown.length) : null;
   /** The result, once it can be shown (after any runout). */
@@ -2299,6 +2330,17 @@ function Game({
     for (let k = 0; k < boardShown.length - before; k++) sound.card(BURN_LEAD + (flopTogether ? k * BOARD_STEP : 0));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [boardShown.length, session.handNumber]);
+  // A Stud runout street: a flick for each card going round.
+  const heardStud = useRef({ hand: 0, shown: 7 });
+  useEffect(() => {
+    if (!studRunning) return;
+    const before = heardStud.current.hand === session.handNumber ? heardStud.current.shown : studRunoutFrom!;
+    heardStud.current = { hand: session.handNumber, shown: studShown };
+    if (studShown <= before) return;
+    const getting = hand.holeCards.filter((h) => h.length >= studShown).length;
+    for (let k = 0; k < getting; k++) sound.card(k * DEAL_STEP);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [studShown, session.handNumber]);
   // The pot pushed, a bust, the tournament won.
   const heardResult = useRef(0);
   useEffect(() => {
@@ -2809,7 +2851,7 @@ function Game({
                   {stud ? (
                     <div className={`seat-cards seat-cards-four seat-cards-stud${tableSeat === HERO ? " stud-hero" : ""}`}>
                       {dealtIn &&
-                        hand.holeCards[handSeat]!.map((c, round, cards) => {
+                        hand.holeCards[handSeat]!.slice(0, studShown).map((c, round, cards) => {
                           // Sort Cards: your down cards slide into order among the down cards' places.
                           const studLayout = tableSeat === HERO && display.sortCards && sortedHand === session.handNumber ? sortStudCards(hand.config.game!, cards) : null;
                           const studShift = studLayout ? studLayout.place[round]! - round : 0;
