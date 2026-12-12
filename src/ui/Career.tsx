@@ -845,9 +845,6 @@ export function CareerScreen({
         </section>
       )}
 
-      <button className="menu-back" onClick={onBack}>
-        ← Back to the schedule
-      </button>
     </div>
   );
 }

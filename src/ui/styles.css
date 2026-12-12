@@ -2377,3 +2377,17 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .champion *, .champion-lights, .moment-final, .moment-final * { animation: none !important; }
 }
+
+/* The schedule and career pages: the way back and your career, at the top. */
+.menu-topbar { align-self: stretch; justify-self: stretch; width: 100%; box-sizing: border-box; display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: -6px 0 2px; }
+.menu-top-back { border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(255, 255, 255, 0.04); color: #c9d5ea; font: 600 13px system-ui, sans-serif; padding: 7px 14px; border-radius: 999px; cursor: pointer; }
+.menu-top-back:hover { color: #fff; border-color: rgba(255, 255, 255, 0.3); background: rgba(255, 255, 255, 0.08); }
+.menu-top-career { display: inline-flex; align-items: center; gap: 7px; border: 1px solid #f2c14e; background: linear-gradient(180deg, rgba(242, 193, 78, 0.2), rgba(242, 193, 78, 0.06)); color: #ffe3a1; font: 800 14px system-ui, sans-serif; letter-spacing: 0.02em; padding: 8px 18px; border-radius: 999px; cursor: pointer; box-shadow: 0 0 14px rgba(242, 193, 78, 0.18); }
+.menu-top-career:hover { background: linear-gradient(180deg, rgba(242, 193, 78, 0.34), rgba(242, 193, 78, 0.12)); color: #fff; box-shadow: 0 0 20px rgba(242, 193, 78, 0.35); }
+/* The line between the events to come and the finished ones. */
+.series-divider { display: flex; align-items: center; gap: 12px; margin: 14px 0 4px; color: #9fb1cf; font: 700 12px system-ui, sans-serif; letter-spacing: 0.16em; text-transform: uppercase; }
+.series-divider::before, .series-divider::after { content: ""; flex: 1; height: 1px; background: rgba(255, 255, 255, 0.14); }
+/* Phones: "Playing as", your plate and your bankroll wrap rather than pushing the page wide. */
+@media (max-width: 480px) {
+  .menu-playing-as { flex-wrap: wrap; justify-content: center; row-gap: 6px; }
+}

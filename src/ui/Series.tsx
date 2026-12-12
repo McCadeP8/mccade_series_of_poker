@@ -337,6 +337,10 @@ export function SeriesScreen({
   const dated = calendar
     .map((c) => ({ c, def: defOf(c.number), times: defOf(c.number) ? timesOf(defOf(c.number)!, world.season) : null }))
     .sort((a, b) => (a.times?.from ?? Infinity) - (b.times?.from ?? Infinity) || a.c.number - b.c.number);
+  // Running and coming events first, by date; the finished ones after them, in the same order.
+  const finished = ({ c, times }: (typeof dated)[number]) => (c.playable ? !!world.events[c.number]?.final : !!times && times.to <= world.clock);
+  dated.sort((a, b) => Number(finished(a)) - Number(finished(b)));
+  const firstFinished = dated.findIndex(finished);
 
   return (
     <div className="series">
@@ -360,9 +364,6 @@ export function SeriesScreen({
               ))}
             </span>
           )}
-          <button className="menu-back" onClick={onCareer}>
-            Career →
-          </button>
           {seriesOver(world) && !pendingOf(career).length && !alive && (
             <button
               className="btn btn-raise"
@@ -486,7 +487,12 @@ export function SeriesScreen({
       )}
 
       <div className="series-list">
-        {dated.map(({ c, def, times }) =>
+        {dated.map(({ c, def, times }, i) => [
+          i === firstFinished && (
+            <div key="finished" className="series-divider">
+              Finished events
+            </div>
+          ),
           def && times && c.playable ? (
             <EventTile
               key={c.number}
@@ -517,7 +523,7 @@ export function SeriesScreen({
               <span className="series-row-note">Coming soon</span>
             </div>
           ),
-        )}
+        ])}
       </div>
     </div>
   );

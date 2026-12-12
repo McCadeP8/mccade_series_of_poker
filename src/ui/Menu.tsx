@@ -462,6 +462,14 @@ export function Menu({
 
       {screen === "events" && chosen && (
         <div className="menu-panel menu-panel-wide menu-fade">
+          <div className="menu-topbar">
+            <button className="menu-top-back" onClick={() => setScreen("title")}>
+              ← Main menu
+            </button>
+            <button className="menu-top-career" onClick={() => setScreen("career")}>
+              <span aria-hidden="true">📊</span> My career
+            </button>
+          </div>
           <Logo small />
           <div className="menu-playing-as">
             Playing as <PlatePreview name={fullName(chosen)} country={chosen.country} primary={chosen.primary} secondary={chosen.secondary} line={money(careerOf(chosen).bankroll)} />
@@ -503,14 +511,19 @@ export function Menu({
               />
             );
           })()}
-          <button className="menu-back" onClick={() => setScreen("title")}>
-            ← Main menu
-          </button>
         </div>
       )}
 
       {screen === "career" && chosen && (
         <div className="menu-panel menu-panel-wide menu-fade">
+          <div className="menu-topbar">
+            <button className="menu-top-back" onClick={() => setScreen("events")}>
+              ← Schedule
+            </button>
+            <button className="menu-top-back" onClick={() => setScreen("title")}>
+              Main menu
+            </button>
+          </div>
           <Logo small />
           <CareerScreen pool={pool ?? null} profileId={chosen.id} career={careerOf(chosen)} name={fullName(chosen)} plate={plateStyle(chosen) as CSSProperties} onBack={() => setScreen("events")} />
         </div>
