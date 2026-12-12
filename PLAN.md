@@ -854,6 +854,96 @@ Speed: with 5,200 hands the stats page took over 40 seconds to open, nearly all 
 - Players: 35,319 of 50,000 played; 19,016 played 5+, 1,523 played 10+, nobody 20+ (most: 17).
 - Player of the Year: 1st 2,345 points (real 2026 race about 3,400: Deeb 3,410, Kihara 3,388, Foxen 3,381), 4th 1,992 (real 2,827, Liberto). The gap is volume: the real leaders play 40 to 60 events and nobody here played more than 17, so the leaders count 7 or 8 cashes, not 15. The next thing to tune is how many events the busiest pros enter (not the structure sheet).
 
+## Who enters what: the pros play everything (December 11, 2026)
+
+The real volume is lopsided. In 2025 Shaun Deeb won Player of the Year after entering 59 live bracelet events (about 111 entries with re-entries, $761,828 in buy-ins, 18 cashes). The rest of that top ten (Glaser, Mizrachi, Kabrhel, Bohlman, Vieira, Rast, Negreanu, Roiter, Zizka) were the same kind of player: high-stakes regulars who play every game. Most of the 250,000 entries come from people who play a handful of events. `src/players/appetite.ts` models this:
+
+- **Tiers by standing.** Standing is 60% Overall, 40% bankroll, plus a little personal leaning.
+  - Chasers, the top 100: want 45–65 events.
+  - Tour pros, the next 900: 22–40.
+  - Grinders, the next 4,000: 10–20.
+  - Regulars, the next 15,000: 4–9.
+  - Everyone else: 1–3.
+- **Appetite pulls players into seats.** When a seat is drawn, a free player's weight (skill, bankroll, game; unchanged) is multiplied by (events wanted − events played)², so a chaser who is free is all but sure to sit down. The world keeps `played` per player.
+- **Pros choose events.** They lean to championships, mixed games and $1,500–$10,000 buy-ins, where Player of the Year points come easiest, and mostly skip the $300–$600 mega-fields. This works through `chaseAppeal`; casual players and regulars take events as they come.
+- **Field sizes still come from the sheet.** Appetite only changes who fills the seats.
+
+`npx tsx src/cli/volumeSim.ts` checks this in about a minute. It uses the real timetable and the real draw weights, with a model of finishing places in place of the poker. Results:
+
+- Chasers played 46 events on average (10th to 90th percentile 41–52; most 55). Tour pros played 29, grinders 14, regulars 6.
+- 1,000 players played 20+, 93 played 40+. The full season run before this change: nobody played more than 17.
+- Field makeup:
+  - Main Event: all 100 chasers and 900 tour pros.
+  - Poker Players Championship: 97 of 108 are chasers or tour pros.
+  - Colossus: 18 chasers among 12,515.
+  - $300 Gladiators: 8 chasers.
+- Player of the Year (model): 1st about 5,000–6,000, 4th about 4,000, 10th about 3,700, 100th about 2,400. All of the top 100 are chasers, tour pros or grinders (about 40 / 57 / 3). Real 2025: 4,194 at the top, 3,639 4th, 2,808 10th.
+  - The model runs a little hot because it gives the best players a somewhat higher cash rate than real pros (about 30%).
+  - Only a full season run will say where it lands with real poker.
+  - The real totals include online events, WSOP Europe and Paradise (the Bahamas), which this game doesn't have yet. A Las Vegas-only race should finish somewhat below the real numbers. The events-played targets don't change: Deeb's 59 were all live Las Vegas bracelet events.
+
+### The full season with appetite (December 12, 2026)
+
+**Speed.** The run took 155 minutes; the one before took 374.
+- The cause was in `organise`: it rechecked the waiting entrants after every hand. On a split Day 1, each check rescanned every table's clock, once per waiting entrant. That was about 85% of the Mystery Millions' time.
+- Each lane's clock is now worked out once per check. One hour of a flight went from about 40 s to about 8 s. Most of what's left is the bots' real decisions.
+
+**Volume.** Events played per player, and per tier:
+- 938 players played 20+ events and 42 played 40+ (before: nobody above 17). The most was 46.
+
+| Tier | Wanted | Played (average) | 10th–90th percentile |
+|---|---|---|---|
+| Chasers (top 100) | 55.5 | 36.9 | 32–43 |
+| Tour pros | 30.9 | 25.1 | |
+| Grinders | 15.0 | 12.3 | |
+| Regulars | 6.5 | 5.0 | |
+| Casual | 1.7 | 0.7 | |
+
+- The chasers fall short because of time, not appetite. Deep runs hold a player for days, and nobody may be in two events at once.
+- Real pros reach 50–60 events partly by playing two events at once and by entering late. Here a seat goes to whoever is free when it is drawn.
+
+**Player of the Year.**
+- Points: 1st 2,463, 4th 2,150, 10th 1,805, 100th 1,103 (before: 2,345 / 1,992 / 1,399 / 814).
+- The leaders played 30–40 events and cashed in 6–12 of them, about 20%. Deeb cashed in 18 of 59 events, about 30%.
+- The gap left is the pros' edge (cashes per event), not volume.
+
+**Two bugs the run found, both fixed with tests.**
+- **#51 never finished.**
+  - A hand-for-hand round took the field to the day's target ("play down to 75") partway through. The tables still owed that round were then not allowed to deal, because the day was "done".
+  - But the round's knockouts are placed only once every table has played it, and the day can't end before that, so nothing could move.
+  - It hit 3 seeds in 16 for that event. It could have happened in the game too.
+  - Now tables finish the round first (`canDeal`).
+- **The Main Event paid 1st $49.3 million of an $85.7 million pool (2nd $1.7 million).**
+  - Each band's step ratio creeps up by 0.0115 and passed 1 after about 20 bands, so deep bands paid more than the ones above them. The search for 1st's size then jumped past the pool, and 1st took the shortfall.
+  - This hit every field big enough for that many bands at a high buy-in (about 6,000 entries at $10,000).
+  - The step is now capped at 0.95 (`BAND_RATIO_MAX`), fitted to the real 2025 Main Event. Real: 1st $10M, 2nd $6M, about 450 places at the min cash. Now: $9.1M, $6.1M and 434.
+
+### The chasers, sharpened (December 12, 2026)
+
+McCade asked for one more pass at the top of the race: pre-select the 100, have them late-register and shove wide before late registration closes, and make them better.
+
+- **Who.** Standing is now 85% Overall and 15% bankroll (`SKILL_WEIGHT`). The chasers' median Overall went from 90 to 94.
+  - Each tier needs a bankroll that pays for its pace (`minBankroll`): chasers $300,000, tour pros $150,000, grinders $50,000, regulars $15,000.
+  - A strong player who is short drops to the next tier they can afford. With skill alone deciding, 13 players went broke in the season run.
+- **Re-entry.** Chasers fire again whenever re-entry is open, whatever the buy-in (`chaserReEntrySkills`).
+  - Measured, they fired 1.63 buy-ins a re-entry event against about 1.5 for everyone else. Re-entry closing before they bust is the limit, not willingness.
+- **Shoving before the close.** A player almost certain to fire again (above 95%: the chasers, and about 4% of the pool) gambles up to twice as hard in the last 20 minutes (`GAMBLE_FIRER`). Everyone else is unchanged, so the other events keep their calibration.
+- **Late registration.** Chasers lean to late seats (`lateRegPull`), gently: a strong pull left them idle waiting (38 events against 46 in the model).
+
+**Full season run (before the bankroll requirement):** every event finished, nobody was in two events at once, and the chips were right.
+
+| | Before this pass | After |
+|---|---|---|
+| Chasers: events | 32.8 | 37.1 |
+| Chasers: events cashed | 18.8% | 20.7% |
+| POY 1st | 2,463 | 2,924 |
+| POY 4th | | 2,018 |
+| POY 10th | | 1,756 |
+| POY 100th | | 1,124 |
+
+- Real 2026 (with WSOP Europe): about 3,400 at the top, 2,827 4th.
+- 1st is now near a Las Vegas-only race. The places below still run low: the best bots cash about 19–21% of their events, against about 30% for the real leaders. Closing that gap would need a bigger edge in the bots' play, not more volume.
+
 ## To do (December 7, 2026)
 
 **Soon**

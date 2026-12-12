@@ -39,3 +39,22 @@ describe("WSOP payouts", () => {
     }
   });
 });
+
+describe("big fields", () => {
+  // Real 2025 Main Event: 9,735 entries, $90,535,500, 1,459 paid, 1st $10,000,000, 2nd $6,000,000, min cash $15,000.
+  const me = wsopPrizes(90_535_500, 1459, 15_000, 9);
+  it("pays the Main Event like the real one", () => {
+    expect(me.reduce((a, b) => a + b, 0)).toBeCloseTo(90_535_500, 0);
+    expect(me[0]).toBeGreaterThan(8_500_000);
+    expect(me[0]).toBeLessThan(11_000_000);
+    expect(me[1]! / me[0]!).toBeCloseTo(0.667, 2);
+  });
+  it("never pays a place more than the one above it, in any size of field", () => {
+    for (const entries of [500, 3000, 9211, 22_811]) {
+      const p = wsopPayouts(entries, 1000, 0.9);
+      for (let i = 1; i < p.length; i++) expect(p[i]!).toBeLessThanOrEqual(p[i - 1]!);
+      // 1st is a sensible slice, not the leftovers (it was 58% of a $86 million Main Event).
+      expect(p[0]! / p.reduce((a, b) => a + b, 0)).toBeLessThan(0.2);
+    }
+  });
+});

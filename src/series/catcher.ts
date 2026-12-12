@@ -194,7 +194,7 @@ async function step(c: Ctx, e: EventDef, until: number, chunk: number, onProgres
   const plan = planStretch(w, e, until, chunk, c);
   if (!plan) return;
   // The players drawn are booked now, so nothing else draws them while this stretch plays.
-  if (plan.world !== w) patchWorld(c.careerKey, (x) => ({ ...x, fields: plan.world.fields, busy: plan.world.busy }));
+  if (plan.world !== w) patchWorld(c.careerKey, (x) => ({ ...x, fields: plan.world.fields, busy: plan.world.busy, played: plan.world.played }));
   const from = tournamentClock(plan.tour);
   const to = Math.max(from + 1, clockAt(plan.tour, plan.times, plan.goal));
   onProgress?.(0, null);
@@ -223,7 +223,7 @@ export function drawForTable(careerKey: string, e: EventDef, t: Tournament, unti
   const released = releaseOut(w, e, t);
   const { world, tour } = drawDue(released, e, t, until, { pool, byId });
   if (world === w && tour === t) return null;
-  patchWorld(careerKey, (x) => ({ ...x, fields: world.fields, busy: world.busy, freeAt: world.freeAt }));
+  patchWorld(careerKey, (x) => ({ ...x, fields: world.fields, busy: world.busy, freeAt: world.freeAt, played: world.played }));
   return { tour, field: world.fields[e.number] ?? [] };
 }
 

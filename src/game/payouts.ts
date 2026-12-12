@@ -20,6 +20,8 @@ export const TOP_RATIOS = [0.667, 0.705, 0.714, 0.724, 0.735, 0.746, 0.757, 0.77
 /** 10th-11th ÷ 9th, and how much each later band's ratio rises. */
 export const BAND_FIRST_RATIO = 0.785;
 export const BAND_RATIO_STEP = 0.0115;
+/** The flattest a band step gets: fitted to the 2025 Main Event (9,735 entries: 1st $10M, 2nd $6M, about 450 places at the min cash; this gives $9.1M, $6.1M and 434). */
+export const BAND_RATIO_MAX = 0.95;
 /** Share of entries paid, and the min cash in buy-ins. */
 export const PAID_SHARE = 0.15;
 export const MIN_CASH_BUYINS = 2;
@@ -55,7 +57,10 @@ export function wsopPrizes(pool: number, paid: number, minCash: number, tableMax
   for (let k = 1; k < Math.min(9, paid); k++) shape.push(shape[k - 1]! * TOP_RATIOS[k - 1]!);
   const bands = wsopBands(paid, tableMax);
   let level = shape[shape.length - 1]!;
-  const bandShape = bands.map((_, j) => (level *= BAND_FIRST_RATIO + BAND_RATIO_STEP * j));
+  // The ratio creeps up toward flat, never past it: a deeper band never pays more than the one above. (Past
+  // about 20 bands, in fields of several thousand, it went over 1; the deep bands then grew, the search for
+  // 1st jumped past the pool, and 1st took the shortfall: $49 million of a $86 million Main Event.)
+  const bandShape = bands.map((_, j) => (level *= Math.min(BAND_RATIO_MAX, BAND_FIRST_RATIO + BAND_RATIO_STEP * j)));
 
   // Find 1st so that the prizes (floored at the min cash from the first band that would fall below it) add up to the pool.
   const total = (first: number) => {

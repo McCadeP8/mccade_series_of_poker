@@ -25,11 +25,12 @@ import { eventOptions, type EventDef } from "../events/library";
 import type { Player } from "../players/createPlayer";
 import { fieldToughness, fieldWeights } from "../players/field";
 import { memberOf } from "../players/teams";
+import { appetites, appetitesById, chaseAppeal, chaserReEntrySkills, lateRegPull, volumeWeight } from "../players/appetite";
 import { fieldGames } from "../game/mixed";
 import { pairUp } from "../game/tagTeam";
 import { withChoicePrefs } from "../game/dealersChoice";
 import { createRng } from "../engine/rng";
-import { entryName, isTournamentOver, laneOf, teamName, totalEntries, type Tournament } from "../game/tournament";
+import { entryName, isTournamentOver, laneLateReg, laneOf, teamName, totalEntries, type Tournament } from "../game/tournament";
 import { HERO, seriesTimeAt, seriesTimeOf, timesOf } from "./world";
 import type { EventTimes } from "./timetable";
 import type { World } from "./store";
@@ -69,14 +70,28 @@ export function dueUndrawn(t: Tournament, times: EventTimes, until: number, fiel
 }
 
 const weightCache = new WeakMap<readonly Player[], Map<number, Float64Array>>();
-/** Each pool player's weight for an event: the same as when whole fields were drawn up front. */
-function weightsOf(pool: readonly Player[], e: EventDef): Float64Array {
+/**
+ * Each pool player's weight for an event, before their appetite: skill by
+ * toughness, the buy-in against their bankroll, the game against their
+ * specialty (as when whole fields were drawn up front), and how much a pro
+ * wants this kind of event (`chaseAppeal`).
+ */
+export function weightsOf(pool: readonly Player[], e: EventDef): Float64Array {
   let byEvent = weightCache.get(pool);
   if (!byEvent) weightCache.set(pool, (byEvent = new Map()));
   let w = byEvent.get(e.number);
   if (!w) {
     const o = eventOptions(e);
-    w = fieldWeights(pool, fieldToughness(o.fieldToughness ?? 0), o.buyInDollars, fieldGames(o));
+    const games = fieldGames(o);
+    w = fieldWeights(pool, fieldToughness(o.fieldToughness ?? 0), o.buyInDollars, games);
+    const look = {
+      buyInDollars: o.buyInDollars ?? e.buyIn,
+      mixedOrNonHoldem: typeof games === "string" ? games !== "holdem" || !/NO-LIMIT HOLD/i.test(e.name) : games.length > 1,
+      championship: /CHAMPIONSHIP|MAIN EVENT/i.test(e.name),
+      entries: e.expectedEntries,
+    };
+    const app = appetites(pool);
+    for (let i = 0; i < pool.length; i++) w[i]! *= chaseAppeal(app.get(pool[i]!.id)!.tier, look);
     byEvent.set(e.number, w);
   }
   return w;
@@ -86,9 +101,11 @@ function weightsOf(pool: readonly Player[], e: EventDef): Float64Array {
 export const isFree = (w: Pick<World, "busy" | "freeAt">, id: number, at: number) => w.busy?.[id] === undefined && (w.freeAt?.[id] ?? -Infinity) <= at;
 
 /** Draws `count` free players (fewer if not enough are free), weighted, the same for the same seed. */
-function drawFree(w: World, e: EventDef, ctx: PoolCtx, count: number, at: number, seed: number, exclude: ReadonlySet<number>): Player[] {
+function drawFree(w: World, e: EventDef, ctx: PoolCtx, count: number, at: number, seed: number, exclude: ReadonlySet<number>, regProgress = 0): Player[] {
   if (count <= 0) return [];
   const weights = weightsOf(ctx.pool, e);
+  const app = appetites(ctx.pool);
+  const played = w.played ?? {};
   const rng = createRng(seed >>> 0 || 1);
   const idx: number[] = [];
   const keys: number[] = [];
@@ -98,10 +115,26 @@ function drawFree(w: World, e: EventDef, ctx: PoolCtx, count: number, at: number
     const u = rng() || Number.MIN_VALUE;
     if (exclude.has(p.id) || !isFree(w, p.id, at)) continue;
     idx.push(i);
-    keys.push(Math.log(u) / weights[i]!);
+    // Weighted by what's left of their appetite for the series: the pros keep coming back.
+    // The chasers mostly come late in registration (`lateRegPull`).
+    const a = app.get(p.id)!;
+    keys.push(Math.log(u) / (weights[i]! * volumeWeight(a.events, played[p.id] ?? 0) * lateRegPull(a.tier, regProgress)));
   }
   const order = idx.map((_, k) => k).sort((a, b) => keys[b]! - keys[a]!);
   return order.slice(0, count).map((k) => ctx.pool[idx[k]!]!);
+}
+
+/** How far into late registration persons arrive, on average: their arrival time against their lane's close (0 for the starting field). */
+function regProgressOf(t: Tournament, persons: readonly number[]): number {
+  const at = new Map(t.arrivals.map((a) => [a.person, a]));
+  let sum = 0;
+  for (const person of persons) {
+    const a = at.get(person);
+    if (!a) continue;
+    const close = laneLateReg(t, laneOf(t, a.flight))?.closeMs;
+    if (close) sum += Math.min(1, a.atMs / close);
+  }
+  return persons.length ? sum / persons.length : 0;
 }
 
 /**
@@ -125,7 +158,8 @@ export function withDrawnNames(t: Tournament, field: readonly number[], byId: Re
     const p = byId.get(field[person - 1]!);
     if (!p) continue;
     names[person] = `${p.firstName} ${p.lastName}`;
-    if (reSkills) reSkills[person] = p.skills;
+    // The POY chasers fire again whenever they can.
+    if (reSkills) reSkills[person] = appetitesById(byId).get(p.id)?.tier === "chaser" ? chaserReEntrySkills(p.skills) : p.skills;
     if (members) members[person] = memberOf(p);
     if (prefs) prefs[person] = withChoicePrefs(o, [p]).dealersChoice?.prefs?.[0] ?? null;
   }
@@ -166,15 +200,19 @@ export function drawDue(w: World, e: EventDef, t: Tournament, until: number, ctx
   const exclude = new Set(field.filter((id) => id > 0));
   const seed = t.options.seed ^ Math.imul(due[0]! + 1, 0x9e3779b1) ^ Math.imul(due.length, 0x85ebca6b);
   const offset = teamOffset(t);
+  // How far into late registration these seats come (0 the start, 1 the close), on average, each on its own lane's clock.
+  const progress = regProgressOf(t, due);
   const busy = { ...(w.busy ?? {}) };
+  const played = { ...(w.played ?? {}) };
   const set = (person: number, p: Player) => {
     while (field.length < person) field.push(0);
     field[person - 1] = p.id;
     busy[p.id] = e.number;
+    played[p.id] = (played[p.id] ?? 0) + 1;
   };
   if (offset) {
     // Two players an entry: draw twice as many, then pair them up as real teams form.
-    const drawn = drawFree(w, e, ctx, due.length * 2, now, seed, exclude);
+    const drawn = drawFree(w, e, ctx, due.length * 2, now, seed, exclude, progress);
     const captains = drawn.slice(0, Math.min(due.length, Math.floor(drawn.length / 2)));
     const rest = drawn.slice(captains.length);
     const picks = pairUp(captains, rest, seed);
@@ -187,13 +225,13 @@ export function drawDue(w: World, e: EventDef, t: Tournament, until: number, ctx
       set(due[k]! + offset, partner);
     });
   } else {
-    drawFree(w, e, ctx, due.length, now, seed, exclude).forEach((p, k) => set(due[k]!, p));
+    drawFree(w, e, ctx, due.length, now, seed, exclude, progress).forEach((p, k) => set(due[k]!, p));
   }
   let tour = withDrawnNames(t, field, ctx.byId);
   // Not enough players free (shouldn't happen with a 50,000-player pool): those late registrants never come.
   const missing = new Set(due.filter((person) => idOf(field, person) === 0));
   if (missing.size) tour = { ...tour, arrivals: tour.arrivals.filter((a) => !missing.has(a.person)) };
-  return { world: { ...w, fields: { ...w.fields, [e.number]: field }, busy }, tour };
+  return { world: { ...w, fields: { ...w.fields, [e.number]: field }, busy, played }, tour };
 }
 
 /**

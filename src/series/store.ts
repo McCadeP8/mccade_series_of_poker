@@ -62,6 +62,8 @@ export interface World {
   readonly busy?: Record<number, number>;
   /** When each pool player last came out of an event (series time). */
   readonly freeAt?: Record<number, number>;
+  /** How many events each pool player has sat down in so far (against their appetite, `appetite.ts`). */
+  readonly played?: Record<number, number>;
 }
 
 const keyOf = (careerKey: string) => `mcsop.world.v1.${careerKey}`;
@@ -116,7 +118,7 @@ export function newWorld(events: readonly EventDef[], _pool: readonly Player[], 
   const starts = playable.map((e) => timesOf(e, season)?.from).filter((t): t is number => t !== undefined);
   const clock = (starts.length ? Math.min(...starts) : Date.UTC(2026 + season, 4, 26, 11)) - 3_600_000;
   const evs = Object.fromEntries(playable.map((e) => [e.number, { number: e.number, seed: seedOf(e.number) }]));
-  return { version: 1, season, clock, fields, events: evs, drawn: true, busy: {}, freeAt: {} };
+  return { version: 1, season, clock, fields, events: evs, drawn: true, busy: {}, freeAt: {}, played: {} };
 }
 
 /** An event whose tournament has just finished: keep its summary, drop the tournament. */

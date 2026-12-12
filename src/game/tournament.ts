@@ -1145,7 +1145,9 @@ export function canDeal(t: Tournament, tableId: number): boolean {
   // The day is over at this table: it waits for the others, then the bag and redraw.
   // Hand-for-hand, a table still to play a round that has started plays it first.
   const finishingRound = t.handForHand && table.handForHandHands < Math.max(...playingTables(t).map((x) => x.handForHandHands));
-  if ((table.clockMs >= dayEndFor(t, table) && !finishingRound) || dayDoneByPlayers(t)) return false;
+  // (Down to the day's players partway through a hand-for-hand round, the round is still finished: its busts are
+  // placed together only once every table has played it, and the day can't end before they are.)
+  if ((table.clockMs >= dayEndFor(t, table) || dayDoneByPlayers(t)) && !finishingRound) return false;
   if (occupied(table) < 2 && activeTables(t).length === 1) return false;
   if (needsBreak(t, groupOf(t, table))) return false;
   if (occupied(table) < 2) return false;
@@ -1652,7 +1654,9 @@ export function organise(t: Tournament): Tournament {
   const now = tournamentClock(next);
   // On a split Day 1 an entrant waits for their own flight's clock (one past the day's end comes on the next day).
   const split = splitFlights(next);
-  if (playersLeft(next) >= 2 && next.arrivals.every((a) => a.atMs > (split ? flightClock(next, laneOf(next, a.flight)) : now))) {
+  // Each lane's clock once (not once per waiting entrant: thousands of them, each a scan of every table, after every hand).
+  const laneNow = split ? Array.from({ length: laneCount(next) }, (_, f) => flightClock(next, f)) : null;
+  if (playersLeft(next) >= 2 && next.arrivals.every((a) => a.atMs > (laneNow ? laneNow[laneOf(next, a.flight)]! : now))) {
     const end = dayEndMs(next);
     const allIdle = tables().every(idle) && next.pendingBusts.length === 0;
     const byLevels = end < Infinity && (tables().every((x) => x.clockMs >= dayEndFor(next, x) || occupied(x) < 2) || handForHandDayOver(next));

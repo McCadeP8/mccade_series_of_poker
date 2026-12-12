@@ -724,6 +724,30 @@ describe("days that end at a number of players", () => {
     expect(totalChips(t)).toBe(27 * EIGHTEEN_PLAYER.startingStack);
   });
 
+  it("finishes a hand-for-hand round that reaches the day's players partway through", () => {
+    // Three tables; the first has played round 3 and busted two, which takes the field to the day's 20.
+    const t0 = make(132, { playerCount: 27, payouts: undefined, days: [{ playersLeft: 20 }, { playersLeft: 5 }] });
+    const live = activeTables(t0);
+    const seatedAt = (k: number) => live[k]!.chairs.filter((c): c is number => c !== null);
+    const busted = seatedAt(0).slice(0, 2);
+    const t = {
+      ...t0,
+      registrationOpen: false,
+      handForHand: true,
+      bustOrder: seatedAt(2).slice(0, 5),
+      pendingBusts: busted.map((player) => ({ player, startStack: 1000, table: live[0]!.id })),
+      tables: t0.tables.map((x) => (x.broken ? x : { ...x, handForHandHands: x.id === live[0]!.id ? 3 : 2 })),
+    };
+    expect(playersLeft(t)).toBe(20);
+    // The other tables still owe round 3: they play it (before, they waited for a day end that waited for them).
+    expect(canDeal(t, live[1]!.id)).toBe(true);
+    // The table that has played it waits.
+    expect(canDeal(t, live[0]!.id)).toBe(false);
+    // Once every table has played the round, nobody deals again today.
+    const done = { ...t, tables: t.tables.map((x) => (x.broken ? x : { ...x, handForHandHands: 3 })) };
+    expect(canDeal(done, live[1]!.id)).toBe(false);
+  });
+
   it("counts a day's levels from the level it started in", () => {
     const t = make(131, { days: [{ playersLeft: 12 }, { levels: 3 }] });
     const resumed = { ...t, day: 2, dayStartMs: 2.5 * EIGHTEEN_PLAYER.levelMs };

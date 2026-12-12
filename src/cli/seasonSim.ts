@@ -87,6 +87,10 @@ const chipProblems: string[] = [];
 let stretches = 0;
 const started = Date.now();
 let lastReport = Date.now();
+let mainMs = 0;
+const lastMove = new Map<number, { at: number; clock: number }>();
+const dumped = new Set<number>();
+let waitMs = 0;
 
 const eventTime = (wd: World, e: EventDef) => {
   const t = wd.events[e.number]?.tour;
@@ -166,6 +170,7 @@ for (let clock = firstStart; clock <= lastEnd + 3 * 24 * HOUR; clock += HOUR) {
     const batch = behindIn(events, w, clock).filter((x) => !stalled.has(x.number));
     if (!batch.length) break;
     // Draw for every event in play this round first: each draw sees the players the ones before it booked.
+    const tPlan = performance.now();
     const plans = [];
     for (const e of batch) {
       const plan = planStretch(w, e, clock, CHUNK_MS, ctx);
@@ -174,10 +179,14 @@ for (let clock = firstStart; clock <= lastEnd + 3 * 24 * HOUR; clock += HOUR) {
       const was = new Set(w.fields[e.number] ?? []);
       const now = Math.max(plan.times.from, seriesTimeOf(plan.tour, plan.times));
       for (const id of plan.world.fields[e.number] ?? []) if (id > 0 && !was.has(id)) open.set(`${id}:${e.number}`, now);
-      w = { ...w, fields: plan.world.fields, busy: plan.world.busy };
+      w = { ...w, fields: plan.world.fields, busy: plan.world.busy, played: plan.world.played };
       plans.push({ e, plan, before: w.events[e.number]?.tour ? eventTime(w, e) : -1 });
     }
+    mainMs += performance.now() - tPlan;
+    const tWait = performance.now();
     const results = await Promise.all(plans.map(({ plan }) => play({ tour: plan.tour, times: plan.times, goal: plan.goal, init: plan.init, banks: plan.banks, seed: plan.seed })));
+    waitMs += performance.now() - tWait;
+    const tFin = performance.now();
     plans.forEach(({ e, before }, k) => {
       const { tour, banks, secs: took } = results[k]!;
       secs.set(e.number, (secs.get(e.number) ?? 0) + took);
@@ -202,13 +211,29 @@ for (let clock = firstStart; clock <= lastEnd + 3 * 24 * HOUR; clock += HOUR) {
       w = next;
       if ((w.events[e.number]?.tour ? eventTime(w, e) : -1) === before && !w.events[e.number]?.final) stalled.add(e.number);
     });
+    mainMs += performance.now() - tFin;
   }
   snapshot(w, clock);
+  // An event whose time hasn't moved in two series days while the clock ran on: keep its state, to find out why.
+  for (const e of events) {
+    const t = w.events[e.number]?.tour;
+    if (!t || isTournamentOver(t) || dumped.has(e.number)) continue;
+    const at = eventTime(w, e);
+    const last = lastMove.get(e.number);
+    if (!last || last.at !== at) lastMove.set(e.number, { at, clock });
+    // (Not an event waiting for its next day's date: the Main Event's final table comes weeks later.)
+    else if (clock - last.clock > 48 * HOUR && at < clock) {
+      dumped.add(e.number);
+      const file = `${OUT ?? "season"}.stuck-${e.number}.json`;
+      writeFileSync(file, JSON.stringify({ clock, at, field: w.fields[e.number], tour: t }));
+      console.log(`! #${e.number} hasn't moved since ${when(at)} (clock ${when(clock)}): state written to ${file}`);
+    }
+  }
   if (Date.now() - lastReport > 30_000) {
     lastReport = Date.now();
     const done = events.filter((e) => w.events[e.number]?.final).length;
     const running = events.filter((e) => w.events[e.number]?.tour).map((e) => `#${e.number}`);
-    console.log(`[${((Date.now() - started) / 60000).toFixed(1)} min] ${when(clock)}: ${done}/${events.length} finished; running ${running.join(" ")}; ${Object.keys(w.busy ?? {}).length} players busy`);
+    console.log(`[${((Date.now() - started) / 60000).toFixed(1)} min] ${when(clock)}: ${done}/${events.length} finished; running ${running.join(" ")}; ${Object.keys(w.busy ?? {}).length} players busy; main ${(mainMs / 1000).toFixed(0)} s, waiting ${(waitMs / 1000).toFixed(0)} s`);
   }
   if (events.every((e) => w.events[e.number]?.final)) break;
 }

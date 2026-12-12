@@ -290,6 +290,8 @@ export function updateMemory(memory: BotMemory, skills: Skills, net: number, sta
 
 /** How long before re-entry closes a bot starts to gamble (see `gambleFactor`). */
 export const GAMBLE_WINDOW_MS = 20 * 60_000;
+/** The extra gamble at the close for a player certain to re-enter (none below a 95% chance). */
+export const GAMBLE_FIRER = 0.6;
 
 /**
  * How much a bot gambles as re-entry closes, 0 to about 0.6: busting costs it
@@ -302,7 +304,12 @@ export function gambleFactor(_skills: Skills, tournament?: TournamentInfo): numb
   const left = tournament?.reEntryLeftMs;
   if (left === undefined || left >= GAMBLE_WINDOW_MS) return 0;
   const closeness = 1 - Math.max(0, left) / GAMBLE_WINDOW_MS;
-  return closeness * (tournament?.reEntryChance ?? 0) * 0.6;
+  const chance = tournament?.reEntryChance ?? 0;
+  // Those all but sure to fire again (the Player of the Year chasers, `chaserReEntrySkills`) shove far wider still:
+  // a bust costs them a buy-in they'd pay anyway, and they want a stack worth having, or to be off to the next event.
+  // (Above 95%: the chasers, at 100%, and the few heaviest re-buyers in the pool, about 4%.)
+  const firer = GAMBLE_FIRER * Math.max(0, (chance - 0.95) / 0.05);
+  return closeness * chance * (0.6 + firer);
 }
 
 /** Skills pushed toward gambling: wider, more aggressive, slower to fold, quicker to shove. */

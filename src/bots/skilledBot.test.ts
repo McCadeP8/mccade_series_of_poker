@@ -295,6 +295,12 @@ describe("gambling as re-entry closes", () => {
     expect(end).toBeGreaterThan(0.5);
     expect(gambleFactor(skills, info(0, 0.1))).toBeLessThan(0.1);
   });
+  it("goes much further for a player certain to fire again, and not at all further below a 95% chance", () => {
+    const skills = withSkills({});
+    expect(gambleFactor(skills, info(0, 1))).toBeCloseTo(1.2);
+    expect(gambleFactor(skills, info(0, 0.95))).toBeCloseTo(0.57);
+    expect(gambleFactor(skills, info(0, 0.5))).toBeCloseTo(0.3);
+  });
 });
 
 describe("the nuts on the river", () => {
