@@ -2391,3 +2391,87 @@ body {
 @media (max-width: 480px) {
   .menu-playing-as { flex-wrap: wrap; justify-content: center; row-gap: 6px; }
 }
+
+/* ---------- The Lab (Lab.tsx, charts.tsx) ---------- */
+.lab { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; }
+/* Charts size to their box, so the boxes must be free to shrink (a grid item otherwise holds its content's width). */
+.career > .career-section { min-width: 0; }
+.lab-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.lab-tabs button { border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(255, 255, 255, 0.03); color: #c9d5ea; font: 600 13px system-ui, sans-serif; padding: 7px 14px; border-radius: 999px; cursor: pointer; }
+.lab-tabs button:hover { color: #fff; border-color: rgba(255, 255, 255, 0.28); }
+.lab-tabs button.on { background: linear-gradient(180deg, rgba(51, 140, 237, 0.32), rgba(51, 140, 237, 0.14)); border-color: #338ced; color: #fff; }
+.viz-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.viz-stat { padding: 10px 12px; border-radius: 12px; background: rgba(255, 255, 255, 0.035); border: 1px solid rgba(255, 255, 255, 0.07); min-width: 0; }
+.viz-stat-label { font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: #93a3c2; }
+.viz-stat-value { font: 800 22px system-ui, sans-serif; color: #e9eef8; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.viz-stat.up .viz-stat-value::before, .viz-stat.down .viz-stat-value::before { display: inline-block; margin-right: 6px; font-size: 14px; vertical-align: 3px; }
+.viz-stat.up .viz-stat-value::before { content: "▲"; color: #338ced; }
+.viz-stat.down .viz-stat-value::before { content: "▼"; color: #eb6263; }
+.viz-stat-detail { font-size: 12px; color: #93a3c2; margin-top: 2px; }
+.viz-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(330px, 100%), 1fr)); gap: 12px; }
+.viz-card { margin: 0; padding: 12px 14px 10px; border-radius: 14px; background: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.02)); border: 1px solid rgba(255, 255, 255, 0.08); min-width: 0; }
+.viz-card figcaption { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.viz-title { font: 700 14px system-ui, sans-serif; color: #e9eef8; }
+.viz-note { font-size: 12px; line-height: 1.45; color: #93a3c2; margin: 4px 0 8px; }
+.viz-toggle { border: 1px solid rgba(255, 255, 255, 0.14); background: none; color: #93a3c2; font: 600 11px system-ui, sans-serif; padding: 3px 10px; border-radius: 999px; cursor: pointer; }
+.viz-toggle:hover, .viz-toggle[aria-pressed="true"] { color: #fff; border-color: rgba(255, 255, 255, 0.3); }
+.viz-plot { position: relative; }
+.viz-plot svg { width: 100%; max-width: 100%; height: auto; display: block; overflow: visible; }
+.viz-plot { min-width: 0; }
+.viz-grid { stroke: rgba(255, 255, 255, 0.07); stroke-width: 1; }
+.viz-zero { stroke: rgba(255, 255, 255, 0.28); stroke-width: 1; }
+.viz-ref { stroke: #93a3c2; stroke-width: 1.5; stroke-dasharray: 6 4; }
+.viz-cross { stroke: rgba(255, 255, 255, 0.35); stroke-width: 1; }
+.viz-ring { stroke: #131c33; stroke-width: 2; }
+.viz-axis { fill: #7d8db0; font: 11px system-ui, sans-serif; }
+.viz-sub { fill: #93a3c2; font-size: 10px; }
+.viz-label { fill: #c9d5ea; font: 12px system-ui, sans-serif; }
+.viz-value { fill: #e9eef8; font: 600 12px system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+.viz-inside { fill: #fff; font: 700 11px system-ui, sans-serif; pointer-events: none; }
+.viz-inside.dark { fill: #0a1022; }
+.viz-tip { position: absolute; transform: translate(-50%, 8px); pointer-events: none; z-index: 5; display: grid; gap: 2px; padding: 7px 10px; border-radius: 9px; background: #0b1329; border: 1px solid #2b3b63; font-size: 12px; color: #dfe7f5; white-space: nowrap; box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55); }
+.viz-tip b { color: #fff; }
+.viz-swatch { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: 3px; }
+.viz-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: #c9d5ea; margin: 0 0 6px; }
+.viz-legend i { display: inline-block; width: 14px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.viz-table-wrap { max-height: 360px; overflow: auto; }
+.viz-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.viz-table th { position: sticky; top: 0; background: #16213d; color: #93a3c2; font-weight: 600; text-align: left; padding: 5px 8px; }
+.viz-table td { padding: 4px 8px; border-top: 1px solid rgba(255, 255, 255, 0.05); color: #dfe7f5; }
+.viz-table .lb-num { text-align: right; }
+.viz-small-multiples { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px 14px; }
+.viz-sm-title { font: 700 12px system-ui, sans-serif; color: #c9d5ea; margin-bottom: 2px; letter-spacing: 0.04em; }
+@media (max-width: 600px) {
+  .viz-grid2 { grid-template-columns: 1fr; }
+  .viz-stat-value { font-size: 18px; }
+  .viz-axis { font-size: 13px; }
+  .viz-label, .viz-value { font-size: 14px; }
+}
+
+/* The Stud starting-hands table scrolls in its own box when the panel is narrow. */
+.stud-starts { overflow-x: auto; max-width: 100%; }
+.stud-starts .stud-starts-table th.lb-num { white-space: normal; }
+.career-scope { min-width: 0; }
+.career-scope select { max-width: 100%; min-width: 0; }
+/* Wide tables scroll sideways in their own section on a phone. */
+.career-section:has(> table.career-results) { overflow-x: auto; }
+.viz-track { stroke: rgba(255, 255, 255, 0.12); stroke-width: 2; stroke-linecap: round; }
+.viz-flag { font: 700 11px system-ui, sans-serif; }
+.viz-flag.leak { fill: #eb6263; }
+.viz-flag.over { fill: #d28e05; }
+.viz-flag.strength { fill: #00a888; }
+.lab-coach { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 10px; }
+.lab-tip { padding: 12px 14px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.08); background: rgba(255, 255, 255, 0.03); border-left: 3px solid #4a5672; min-width: 0; }
+.lab-tip.leak { border-left-color: #eb6263; }
+.lab-tip.over { border-left-color: #d28e05; }
+.lab-tip.strength { border-left-color: #00a888; }
+.lab-tip-kind { font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: #93a3c2; }
+.lab-tip-title { font: 700 15px system-ui, sans-serif; color: #e9eef8; margin: 2px 0 4px; }
+.lab-tip p { margin: 0; font-size: 13px; line-height: 1.45; color: #c9d5ea; }
+.lab-tip button { margin-top: 8px; background: none; border: none; padding: 0; color: #7fb4f5; font: 600 12px system-ui, sans-serif; cursor: pointer; }
+.lab-tip button:hover { text-decoration: underline; }
+.lab-bench-group { margin-top: 8px; }
+@media (max-width: 600px) {
+  /* On a phone the hover box sits across the chart and wraps, so it never sticks out. */
+  .viz-tip { left: 50% !important; width: max-content; max-width: 92%; white-space: normal; }
+}

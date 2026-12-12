@@ -825,6 +825,35 @@ Real 2026 race for comparison (WSOPE and Las Vegas, before Paradise): Deeb 3,410
 - A win: the whole screen before the results (`ChampionScreen.tsx`): the event's bracelet drops in with your name engraved, CHAMPION in gold foil, the prize counting up, heavy confetti and cannons, a full fanfare with a crash and chips pouring in (`sound.champion`).
 - Player of the Year (`PoyCeremony.tsx`), once, when the series ends, and again from the strip or the standings: the top ten counted down from tenth (third and second slower), a drum roll, then the winner with the Player of the Year bracelet (diamonds, blue enamel, the winner's name engraved; `PoyBracelet.tsx`), fireworks, confetti in waves and the grandest fanfare (`sound.playerOfTheYear`). If it's you: "That's you!", more fireworks, a longer finish, and the bracelet in your bracelet case (event bracelets are drawn the same way now, plainer).
 
+## The Lab: deep stats for every game (December 11, 2026)
+
+A new section on both stats pages (User Stats and My career), after "How you played", following the game picker. Everything is worked out from the hand logs already kept (each player's cards, every action with its street, hand strength, price and stack-to-pot), so nothing new is recorded at the table.
+
+- **Results & variance** (any game, or all): running total with an all-in-adjusted line (each all-in with cards to come re-run 80 times from the cards left, worked out in slices in the background and kept); BB (Stud: SB) per 100 with its 95% interval, SD per 100, skew, excess kurtosis, hands needed for the interval to clear zero, all-in luck; a histogram of each hand's result; win rate with 95% intervals by stack depth, players dealt in, position, stage of the tournament and game (groups under 30 hands are left off the charts, kept in their tables).
+- **Streets**: how far hands get (dealt, each street, showdown, won), where the chips go (folded or won unopposed on each street, showdowns won and lost), the action mix on each street.
+- **Decisions**: the hand-strength spread behind each action on each street (small multiples, zoomed to the game's range), the price-against-strength scatter facing bets with the break-even line, and how often you carried on when well ahead of the price or let go when well behind.
+- **Showdowns**: the made hand by the game's own scheme (high hands, lows from 5-low down with pairs, aces and 2-7 straights as "Paired or worse", Badugi grades, the high half of hi-lo) and how often each won.
+- **Stud lab**: door card (result a hand, how often played), how live your cards were (opponents' door cards matching your ranks), the bring-in (completed instead, defended after posting, what bring-in hands cost).
+- **Draw lab**: cards drawn at each draw, you against the table; results by the first draw.
+- **Hi-lo lab** (Omaha Hi-Lo, Stud Hi-Lo, Badeucy, Badacey): scooped, one half, shared, lost.
+- **Rivals**: the players you were in the most pots with, the showdowns between you and your result in those pots.
+
+Every chart has hover details and a Table button with its numbers. Charts draw at their real width (readable on a phone and in half-width cards); colours are the dataviz skill's palette checked on the panel colour. Code: `src/career/deepStats.ts` (the sums, 34 tests on bot-played hands from `src/career/demoHands.ts`), `src/ui/charts.tsx`, `src/ui/Lab.tsx`.
+
+- **Good-player markers** (`src/career/markers.ts`): 18 habits measured the same way for every player at your tables (every hand record has every player's actions), game by game: played the hand, raised the first round, opened when folded to, stole from late position, re-raised, folded to a re-raise, played into dead cards (Stud), followed through (continuation bet), folded to one, aggression after the first round, went to showdown, won at showdown, won after the first round, bet the strong hands / bets that were bluffs / calls with weak hands on the last round (by the game's own hand-strength quartiles, so they mean the same in Stud as in Hold'em), stood pat and cards drawn at the first draw. Opponents are rated by the pool's Overall (by name): **strong** is the top fifth of the opponents you've met, **weak** the bottom two fifths. Each marker shows you (95% Wilson interval), strong (with the middle half of strong players' own rates), weak, and where you sit (0 = strong, 1 = weak). "Where to improve" only flags a marker where strong and weak clearly differ (intervals apart) and you clearly differ from strong, at 0.5 or more of the way to weak; "worth a look" where you go past the strong players by 0.75 the other way. A row opens the marker by skill band (under 45 to 75 and up) with your rate across. 9 tests.
+
+Speed: with 5,200 hands the stats page took over 40 seconds to open, nearly all in the scouting report's accuracy measure (each decision re-run against the known hands, 120 run-outs). That now goes to up to four Web Workers (`src/career/equityWorker.ts`) off the page, and every answer is saved (`src/career/equityCache.ts`, gzipped in the big store), so each decision is worked out once, ever, and every hand counts: 2,491 decisions took about 5 seconds the first time and the page stayed usable; the next visit had it ready in 0.7 s. A line under the scouting report shows progress while it runs.
+
+## The full season, run once (December 11, 2026)
+
+`seasonSim.ts` over all 100 events with the drawn-as-they-come-free rules: 374 minutes (it runs on about 1.4 of 16 cores; a faster simulator was offered and put off).
+
+- Checks all pass: every event finished; nobody in two events at once (172,172 stints, 35,319 players); every event ends with one player holding every chip; no bankroll below zero; prize pools paid in full.
+- Entries 238,915 against the sheet's 250,200 (95.5%), prize pools 96.8%. Lowest: the mixed events (#45 82%, #77 82%, #71 83%, #14 86%), #97 $25K H.O.R.S.E. 86%, #60 PPC 87%, Colossus 89%; highest 107% (#44, #76, #80, #84, #94).
+- End level against the real end: median one level early, 85 of 98 within three levels; worst seven early.
+- Players: 35,319 of 50,000 played; 19,016 played 5+, 1,523 played 10+, nobody 20+ (most: 17).
+- Player of the Year: 1st 2,345 points (real 2026 race about 3,400: Deeb 3,410, Kihara 3,388, Foxen 3,381), 4th 1,992 (real 2,827, Liberto). The gap is volume: the real leaders play 40 to 60 events and nobody here played more than 17, so the leaders count 7 or 8 cashes, not 15. The next thing to tune is how many events the busiest pros enter (not the structure sheet).
+
 ## To do (December 7, 2026)
 
 **Soon**

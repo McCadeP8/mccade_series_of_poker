@@ -5,7 +5,11 @@
  * (worked out from your hand records, one game at a time) and its own
  * situation filters. "All games" shows each game side by side.
  */
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { equityJobs, measureHands, moneyPressure, rememberChances, runEquityJob, type EquityJob, type MeasureCounts, type Observation } from "../career/handMeasures";
+import { loadEquityCache, saveEquityCache } from "../career/equityCache";
+import type { RatingOf } from "../career/markers";
+import type { Player } from "../players/createPlayer";
 import { holdemGrid, type HandGrid } from "../career/analytics";
 import { baseGame, netBb, statGame, won, type HandRow, type StatGame } from "../career/handRows";
 import { groupsOf, STAT_GAME_NAMES as GAME_NAMES } from "../career/studStarts";
@@ -209,3 +213,139 @@ export function SituationsSection({ rows, games, game, scopeKey, fallbackGrid, e
   return <>{empty}</>;
 }
 
+
+/** How far the accuracy run-outs have got: decisions done of those to do. */
+export interface MeasuresProgress {
+  readonly done: number;
+  readonly total: number;
+}
+
+/**
+ * The hand-history measures for the scouting report (accuracy, tilt and the
+ * rest) over every hand. The costly part, running each decision out against
+ * the hands actually held, goes to workers off the page and is saved, so each
+ * decision is worked out once, ever. Undefined until it's ready.
+ */
+export function useMeasures(rows: readonly HandRow[] | null): [MeasureCounts | undefined, MeasuresProgress | null] {
+  const obs = useMemo(() => {
+    const out: Observation[] = [];
+    for (const row of rows ?? []) {
+      const seat = row.log?.players.find((p) => p.holeCards === row.cards)?.seat;
+      if (!row.log || seat === undefined) continue;
+      out.push({ log: row.log, seat, pressure: row.paid ? moneyPressure(row.playersLeft, row.paid) : 0 });
+    }
+    return out;
+  }, [rows]);
+  const [ready, setReady] = useState<readonly Observation[] | null>(null);
+  const [progress, setProgress] = useState<MeasuresProgress | null>(null);
+  useEffect(() => {
+    if (!obs.length) return;
+    let live = true;
+    const workers: Worker[] = [];
+    void (async () => {
+      await loadEquityCache();
+      if (!live) return;
+      const jobs = equityJobs(obs);
+      if (!jobs.length) {
+        setReady(obs);
+        return;
+      }
+      const total = jobs.length;
+      let done = 0;
+      let next = 0;
+      let sinceSave = 0;
+      setProgress({ done, total });
+      const BATCH = 250;
+      const finish = () => {
+        void saveEquityCache();
+        if (live) {
+          setProgress(null);
+          setReady(obs);
+        }
+      };
+      const take = (): EquityJob[] => {
+        const batch = jobs.slice(next, next + BATCH);
+        next += batch.length;
+        return batch;
+      };
+      const landed = (results: readonly (readonly [string, number | null])[]) => {
+        rememberChances(results);
+        done += results.length;
+        sinceSave += results.length;
+        // Saved as it goes, so a long first run isn't lost if the page closes.
+        if (sinceSave >= 5000) {
+          sinceSave = 0;
+          void saveEquityCache();
+        }
+        if (live) setProgress({ done, total });
+        if (done >= total) finish();
+      };
+      // On the page instead (no workers): a slice at a time.
+      const onPage = () => {
+        const tick = () => {
+          if (!live) return;
+          const until = performance.now() + 16;
+          const out: [string, number][] = [];
+          while (next < total && performance.now() < until) {
+            const j = jobs[next++]!;
+            out.push([j.key, runEquityJob(j)]);
+          }
+          landed(out);
+          if (next < total) window.setTimeout(tick, 0);
+        };
+        tick();
+      };
+      if (typeof Worker === "undefined") return onPage();
+      const count = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1, Math.ceil(total / BATCH)));
+      try {
+        for (let i = 0; i < count; i++) {
+          const w = new Worker(new URL("../career/equityWorker.ts", import.meta.url), { type: "module" });
+          workers.push(w);
+          w.onmessage = (e: MessageEvent<[string, number | null][]>) => {
+            landed(e.data);
+            const batch = take();
+            if (batch.length) w.postMessage({ jobs: batch });
+            else w.terminate();
+          };
+          w.onerror = () => {
+            // A worker that can't start: the rest goes on the page.
+            workers.forEach((x) => x.terminate());
+            workers.length = 0;
+            next = done;
+            onPage();
+          };
+          const batch = take();
+          if (batch.length) w.postMessage({ jobs: batch });
+        }
+      } catch {
+        onPage();
+      }
+    })();
+    return () => {
+      live = false;
+      workers.forEach((w) => w.terminate());
+    };
+  }, [obs]);
+  const measures = useMemo(() => (ready === obs && obs.length ? measureHands(obs) : undefined), [ready, obs]);
+  return [measures, progress];
+}
+
+/** A line on the accuracy run-outs while they're going. */
+export function MeasuresNote({ progress }: { progress: MeasuresProgress | null }) {
+  if (!progress) return null;
+  return (
+    <p className="career-note">
+      Running every decision out against the hands actually held, for the accuracy measure: {progress.done.toLocaleString("en-US")} of {progress.total.toLocaleString("en-US")} ({Math.floor((100 * progress.done) / progress.total)}%). Each is worked out once and kept.
+    </p>
+  );
+}
+
+/** Each player's Overall by name, from the pool (undefined while it loads), for the good-player markers. */
+export function useRatings(pool: readonly Player[] | null): RatingOf | undefined {
+  return useMemo(() => {
+    if (!pool) return undefined;
+    const m = new Map<string, number>();
+    for (const p of pool) m.set(`${p.firstName} ${p.lastName}`, p.overall);
+    return (name: string) => m.get(name);
+  }, [pool]);
+}

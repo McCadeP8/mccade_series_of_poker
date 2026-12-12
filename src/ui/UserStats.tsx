@@ -7,10 +7,10 @@
  * Career Mode's own page (bankroll, ROI, bracelets) stays on the schedule; this
  * is the player's whole record.
  */
+import { Lab } from "./Lab";
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { addGrids, type HandGrid } from "../career/analytics";
 import { dateText, resultKey, type Career } from "../career/career";
-import { measureHands, moneyPressure, type Observation } from "../career/handMeasures";
 import { statGame, type HandRow, type StatGame } from "../career/handRows";
 import { loadEventHands } from "../career/handStore";
 import type { History } from "../career/scouting";
@@ -20,7 +20,7 @@ import type { BotStats } from "../bots/skillStats";
 import type { GameKind } from "../engine/games";
 import type { Player } from "../players/createPlayer";
 import { Figure, sumStats } from "./Career";
-import { GameTabs, heroStatsByGame, HowYouPlayed, scoutingGames, SituationsSection, useGamesPlayed } from "./GameAnalytics";
+import { GameTabs, heroStatsByGame, HowYouPlayed, scoutingGames, SituationsSection, useGamesPlayed, useMeasures, MeasuresNote, useRatings } from "./GameAnalytics";
 import { ScoutingReport } from "./Scouting";
 import { EventReview } from "./Situations";
 
@@ -116,17 +116,13 @@ export function UserStatsScreen({
   const byGame = useMemo(() => heroStatsByGame(allRows ?? []), [allRows]);
 
   // What the hand histories add to the scouting report (the skills no stat shows).
+  const ratingOf = useRatings(pool);
+  const [measures, measuresProgress] = useMeasures(handRows);
   const history = useMemo<History>(() => {
-    const obs: Observation[] = [];
-    for (const row of handRows ?? []) {
-      const seat = row.log?.players.find((p) => p.holeCards === row.cards)?.seat;
-      if (!row.log || seat === undefined) continue;
-      obs.push({ log: row.log, seat, pressure: row.paid ? moneyPressure(row.playersLeft, row.paid) : 0 });
-    }
     const reEntries = career.results.filter((r) => shown.some((s) => s.key === resultKey(r))).flatMap((r) => r.reEntryChoices ?? []);
-    return { measures: obs.length ? measureHands(obs) : undefined, reEntries };
+    return { measures, reEntries };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [handRows, scopeKey]);
+  }, [measures, scopeKey]);
 
   const stats = sumStats(shown.map((s) => s.stats));
   const grid = addGrids(...shown.map((s) => s.grid));
@@ -211,6 +207,7 @@ export function UserStatsScreen({
           </p>
         )}
         <ScoutingReport games={scoutingGames(byGame, viewGame, stats)} pool={pool} history={history} />
+        <MeasuresNote progress={measuresProgress} />
       </section>
 
       <section className="career-section">
@@ -225,6 +222,11 @@ export function UserStatsScreen({
           fallbackGrid={grid}
           empty={<p className="career-note">No hands yet. Play a Quick Game, a Quick Tournament or a career event and they appear here.</p>}
         />
+      </section>
+
+      <section className="career-section">
+        <h3>The Lab{viewGame && gamesPlayed.length > 1 ? ` · ${STAT_GAME_NAMES[viewGame]}` : gamesPlayed.length > 1 ? " · all games" : ""}</h3>
+        <Lab rows={allRows} game={viewGame} games={gamesPlayed} ratingOf={ratingOf} />
       </section>
 
       {single?.tournament && handRows && handRows.length > 0 && (

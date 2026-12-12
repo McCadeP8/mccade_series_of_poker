@@ -18,8 +18,10 @@
  * - Shove point: of your raises before the flop with 25 big blinds or fewer,
  *   the share that are all-in.
  */
-import { rankHole } from "../engine/games";
-import type { HandLog } from "../engine/handLog";
+import { isDrawGame, rankHole } from "../engine/games";
+import { isStud } from "../engine/stud";
+import { VARIANT_GAME } from "./studStarts";
+import type { ActionRow, HandLog } from "../engine/handLog";
 import { cardFromString, createDeck, type Card } from "../engine/cards";
 import { rankHand } from "../engine/handRank";
 import { createRng } from "../engine/rng";
@@ -65,6 +67,10 @@ const BOARD_AT = { preflop: 0, flop: 3, turn: 4, river: 5, third: 0, fourth: 0, 
 /** Close calls (chance within this of the pot odds) are left out: either answer can be right. */
 const CLOSE = 0.08;
 const TRIALS = 120;
+/** Each decision's chance, once worked out (by hand and action): kept, and saved between visits (`equityCache.ts`). */
+const equityMemo = new Map<string, number | null>();
+/** Past this many remembered decisions the oldest are dropped (a Map keeps insertion order). */
+const MEMO_CAP = 400_000;
 
 export interface Count {
   taken: number;
@@ -148,12 +154,97 @@ const NEAR = 0.5;
 const NO_PAIR = 0.12;
 const PAIR = 0.2;
 
+/** One decision to run out: your cards against the hands still in, on the board as it stood. */
+export interface EquityJob {
+  readonly key: string;
+  readonly hole: string;
+  readonly others: readonly string[];
+  readonly board: string;
+}
+const keyOf = (log: HandLog, a: ActionRow) => `${log.hand.handId}:${a.actionIndex}`;
+
+/** The run-out for a decision, or null when it can't be judged (nobody else's cards known, or the board isn't there). */
+function jobFor(log: HandLog, seat: number, a: ActionRow): EquityJob | null {
+  const me = log.players.find((p) => p.seat === seat);
+  if (!me?.holeCards) return null;
+  // Who was still in when you decided.
+  const folded = new Set(log.actions.filter((x) => x.actionIndex < a.actionIndex && x.action === "fold").map((x) => x.seat));
+  const others = log.players.filter((p) => p.seat !== seat && !folded.has(p.seat) && p.holeCards).map((p) => p.holeCards);
+  const fullBoard = log.hand.board ? log.hand.board.split(" ") : [];
+  const board = fullBoard.slice(0, BOARD_AT[a.street]);
+  if (!others.length || board.length < BOARD_AT[a.street]) return null;
+  return { key: keyOf(log, a), hole: me.holeCards, others, board: board.join(" ") };
+}
+
+/** Runs a decision out (the same seed every time, so a worker and the page get the same answer). */
+export function runEquityJob(job: EquityJob): number {
+  const rng = createRng(hashOf(job.key));
+  return equityVsKnown(job.hole.split(" ").map(cardFromString), job.others.map((h) => h.split(" ").map(cardFromString)), job.board ? job.board.split(" ").map(cardFromString) : [], TRIALS, rng);
+}
+
+/** Remembers worked-out chances (from a worker, or loaded from storage). */
+export function rememberChances(entries: Iterable<readonly [string, number | null]>): void {
+  for (const [k, v] of entries) {
+    equityMemo.delete(k);
+    equityMemo.set(k, v);
+  }
+  if (equityMemo.size > MEMO_CAP) {
+    let drop = equityMemo.size - MEMO_CAP;
+    for (const k of equityMemo.keys()) {
+      if (drop-- <= 0) break;
+      equityMemo.delete(k);
+    }
+  }
+}
+/** Everything remembered, for saving. */
+export const rememberedChances = (): [string, number | null][] => [...equityMemo];
+
+/** Your chance of winning at a decision against the hands still in (null when it can't be judged), worked out once. */
+function decisionChance(log: HandLog, seat: number, a: ActionRow): number | null {
+  const key = keyOf(log, a);
+  const known = equityMemo.get(key);
+  if (known !== undefined) return known;
+  const job = jobFor(log, seat, a);
+  const chance = job ? runEquityJob(job) : null;
+  rememberChances([[key, chance]]);
+  return chance;
+}
+
+const measured = (log: HandLog) => {
+  const game = VARIANT_GAME[log.hand.variant];
+  return !(game && (isStud(game) || isDrawGame(game)));
+};
+const facingOf = (log: HandLog, seat: number) => log.actions.filter((a) => a.seat === seat && a.toCall > 0 && (a.action === "fold" || a.action === "call" || a.action === "raise"));
+
+/**
+ * The decisions `measureHands` still has to run out (every hand, none already
+ * known): the costly part, for a worker to do off the page. Decisions that
+ * can't be judged are remembered as such straight away.
+ */
+export function equityJobs(obs: readonly Observation[]): EquityJob[] {
+  const jobs: EquityJob[] = [];
+  const blank: [string, null][] = [];
+  for (const { log, seat } of obs) {
+    if (!measured(log)) continue;
+    for (const a of facingOf(log, seat)) {
+      const key = keyOf(log, a);
+      if (equityMemo.has(key)) continue;
+      const job = jobFor(log, seat, a);
+      if (job) jobs.push(job);
+      else blank.push([key, null]);
+    }
+  }
+  rememberChances(blank);
+  return jobs;
+}
+
 /**
  * Counts every measure over one player's hands, in the order played (tilt and
  * adaptability depend on what came before). Opponents are told apart by name.
  */
 export function measureHands(obs: readonly Observation[]): MeasureCounts {
   const m = emptyMeasures();
+
   /** Hands since a big loss (Infinity: none lately). */
   let sinceLoss = Infinity;
   /** What you've seen each opponent do facing bets after the flop. */
@@ -161,9 +252,8 @@ export function measureHands(obs: readonly Observation[]): MeasureCounts {
   for (const { log, seat, pressure } of obs) {
     const me = log.players.find((p) => p.seat === seat);
     if (!me) continue;
-    // Stud hands aren't measured yet: these measures read a Hold'em or Omaha board.
-    // Stud and the draw games aren't measured yet (no board to run out against the known hands).
-    if (["STUD", "STUD8", "RAZZ", "27SD", "27TD", "A5TD", "BADUGI"].includes(log.hand.variant)) continue;
+    // Stud and the draw games aren't measured yet: these measures read a Hold'em or Omaha board.
+    if (!measured(log)) continue;
     const mine = log.actions.filter((a) => a.seat === seat);
     const pre = mine.filter((a) => a.street === "preflop");
     const vpip = pre.some((a) => a.action === "call" || a.action === "raise" || a.action === "bet");
@@ -172,17 +262,9 @@ export function measureHands(obs: readonly Observation[]): MeasureCounts {
     // Accuracy against the cards: every time you faced a bet, with everyone's cards known from the log.
     const facing = mine.filter((a) => a.toCall > 0 && (a.action === "fold" || a.action === "call" || a.action === "raise"));
     if (facing.length && me.holeCards) {
-      const rng = createRng(hashOf(log.hand.handId));
-      const hole = me.holeCards.split(" ").map(cardFromString);
-      const fullBoard = log.hand.board ? log.hand.board.split(" ").map(cardFromString) : [];
       for (const a of facing) {
-        // Who was still in when you decided.
-        const folded = new Set(log.actions.filter((x) => x.actionIndex < a.actionIndex && x.action === "fold").map((x) => x.seat));
-        const others = log.players.filter((p) => p.seat !== seat && !folded.has(p.seat) && p.holeCards).map((p) => p.holeCards.split(" ").map(cardFromString));
-        if (!others.length) continue;
-        const board = fullBoard.slice(0, BOARD_AT[a.street]);
-        if (board.length < BOARD_AT[a.street]) continue;
-        const chance = equityVsKnown(hole, others, board, TRIALS, rng);
+        const chance = decisionChance(log, seat, a);
+        if (chance === null) continue;
         const price = a.potOdds;
         if (Math.abs(chance - price) < CLOSE) continue;
         m.equity.chances++;

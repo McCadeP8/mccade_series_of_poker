@@ -3,10 +3,10 @@
  * what you've played), the career summary (bankroll graph, results, lifetime
  * stats, bracelet case) and game over when the bankroll can't cover an event.
  */
+import { Lab } from "./Lab";
 import { countryCode } from "../players/names";
 import { PoyBracelet } from "./PoyBracelet";
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
-import { measureHands, moneyPressure, type Observation } from "../career/handMeasures";
 import type { History } from "../career/scouting";
 import { EventReview, HandList, Situations, Summary } from "./Situations";
 import { GAME_NAMES, groupsOf, STAT_GAME_NAMES, studKey } from "../career/studStarts";
@@ -34,7 +34,7 @@ import {
 import { emptyStats, type BotStats } from "../bots/skillStats";
 import { addGrids, classAt, combos, emptyCell, GRID_RANKS, gridTotal, holdemGrid, type HandCell, type HandGrid } from "../career/analytics";
 import { STATS } from "./PlayerCard";
-import { GameTabs, heroStatsByGame, HowYouPlayed, scoutingGames, SituationsSection, useGamesPlayed } from "./GameAnalytics";
+import { GameTabs, heroStatsByGame, HowYouPlayed, scoutingGames, SituationsSection, useGamesPlayed, useMeasures, MeasuresNote, useRatings } from "./GameAnalytics";
 
 const money = (n: number) => `${n < 0 ? "−" : ""}$${Math.round(Math.abs(n)).toLocaleString("en-US")}`;
 const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th")}`;
@@ -592,13 +592,9 @@ export function CareerScreen({
   const handRows = allRows && viewGame ? allRows.filter((r) => statGame(r) === viewGame) : allRows;
   const byGame = useMemo(() => heroStatsByGame(allRows ?? []), [allRows]);
   // What your hand histories and career add to the scouting report (the skills no stat shows).
+  const ratingOf = useRatings(pool);
+  const [measures, measuresProgress] = useMeasures(handRows);
   const history = useMemo<History>(() => {
-    const obs: Observation[] = [];
-    for (const row of handRows ?? []) {
-      const seat = row.log?.players.find((p) => p.holeCards === row.cards)?.seat;
-      if (!row.log || seat === undefined) continue;
-      obs.push({ log: row.log, seat, pressure: row.paid ? moneyPressure(row.playersLeft, row.paid) : 0 });
-    }
     // Each event's buy-in against the bankroll just before it (re-entries left out: the event was already chosen).
     const buyIns: { buyIn: number; bankrollBefore: number }[] = [];
     let before = career.startBankroll;
@@ -607,9 +603,9 @@ export function CareerScreen({
       before = r.bankrollAfter;
     }
     const reEntries = results.flatMap((r) => r.reEntryChoices ?? []);
-    return { measures: obs.length ? measureHands(obs) : undefined, buyIns, reEntries };
+    return { measures, buyIns, reEntries };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [handRows, scopeKey]);
+  }, [measures, scopeKey]);
   const stats = scope.kind === "career" ? career.stats : scope.kind === "season" ? sumStats(results.map((r) => r.stats)) : (event?.stats ?? emptyStats());
   const grid = scope.kind === "career" ? (career.grid ?? addGrids(...results.map((r) => r.grid))) : addGrids(...results.map((r) => r.grid));
   // A series on its own: its bankroll graph starts where the bankroll stood before its first event.
@@ -760,6 +756,7 @@ export function CareerScreen({
       <section className="career-section">
         <h3>Scouting report{viewGame && gamesPlayed.length > 1 ? ` · ${STAT_GAME_NAMES[viewGame]}` : gamesPlayed.length > 1 ? " · all games" : ""}</h3>
         <ScoutingReport games={scoutingGames(byGame, viewGame, stats)} pool={pool} history={history} />
+        <MeasuresNote progress={measuresProgress} />
       </section>
 
       <section className="career-section">
@@ -774,6 +771,11 @@ export function CareerScreen({
           fallbackGrid={grid}
           empty={<p className="career-note">No hands yet{event && !event.stats ? " (this event was played before analytics were recorded)" : ""}.</p>}
         />
+      </section>
+
+      <section className="career-section">
+        <h3>The Lab{viewGame && gamesPlayed.length > 1 ? ` · ${STAT_GAME_NAMES[viewGame]}` : gamesPlayed.length > 1 ? " · all games" : ""}</h3>
+        <Lab rows={allRows} game={viewGame} games={gamesPlayed} ratingOf={ratingOf} />
       </section>
 
       {event && handRows && handRows.length > 0 && (
