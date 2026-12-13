@@ -112,7 +112,9 @@ export function UserStatsScreen({
   const gamesPlayed = useGamesPlayed(allRows);
   const onlyGame = gamesPlayed.length === 1 ? gamesPlayed[0]![0] : null;
   const viewGame = game && gamesPlayed.some(([g]) => g === game) ? game : onlyGame;
-  const handRows = allRows && viewGame ? allRows.filter((r) => statGame(r) === viewGame) : allRows;
+  // Kept as the same list between renders: the accuracy run-outs (`useMeasures`) start over whenever it's a new one,
+  // and a new one every render meant starting over after every progress update, for as long as the page was open.
+  const handRows = useMemo(() => (allRows && viewGame ? allRows.filter((r) => statGame(r) === viewGame) : allRows), [allRows, viewGame]);
   const byGame = useMemo(() => heroStatsByGame(allRows ?? []), [allRows]);
 
   // What the hand histories add to the scouting report (the skills no stat shows).
