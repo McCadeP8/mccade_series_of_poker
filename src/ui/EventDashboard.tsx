@@ -19,7 +19,10 @@ import type { WorldEvent } from "../series/store";
 import { heroHighlight, type HandHighlight, type Highlights } from "../series/review";
 import { clockParts, type EventTimes } from "../series/timetable";
 import { HERO as HERO_PERSON, type LiveSummary } from "../series/world";
-import { placeIn } from "../game/tournament";
+import { dayEndsPlan, placeIn } from "../game/tournament";
+import { Structure } from "./Structure";
+import { estimatedCashLevel } from "../events/cashing";
+import { isStudGame } from "../engine/games";
 import { LineChart } from "./Situations";
 
 const money = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
@@ -532,6 +535,7 @@ export function EventDashboard({ e, ev, times, career, profileId, onClose }: { e
 export function LiveEventView({ e, ev, live, times, onClose }: { e: EventDef; ev: WorldEvent; live: LiveSummary; times: EventTimes; onClose: () => void }) {
   const [viewing, setViewing] = useState<HandLog | null>(null);
   const [query, setQuery] = useState("");
+  const [structure, setStructure] = useState(false);
   const t = ev.tour!;
   const tile = (label: string, value: string, sub?: string) => (
     <div className="dash-tile">
@@ -567,9 +571,14 @@ export function LiveEventView({ e, ev, live, times, onClose }: { e: EventDef; ev
               {live.bagged ? " · bagged for the night" : ""} · {clockParts(times.from).date} · {money(e.buyIn)} buy-in
             </div>
           </div>
-          <button className="player-card-close" onClick={onClose} aria-label="Close">
-            ×
-          </button>
+          <div className="dash-head-actions">
+            <button className="sit-chip" onClick={() => setStructure(true)}>
+              Structure
+            </button>
+            <button className="player-card-close" onClick={onClose} aria-label="Close">
+              ×
+            </button>
+          </div>
         </header>
         <div className="player-card-body">
           <div className="dash-tiles">
@@ -664,7 +673,60 @@ export function LiveEventView({ e, ev, live, times, onClose }: { e: EventDef; ev
           <HandViewer log={viewing} money={(n) => count(n)} onClose={() => setViewing(null)} />
         </div>
       )}
+      {structure && (
+        <div onClick={(x) => x.stopPropagation()}>
+          <LiveStructure e={e} t={t} live={live} onClose={() => setStructure(false)} />
+        </div>
+      )}
     </div>,
     document.body,
+  );
+}
+
+/** The live event's structure: the level being played, where each day ends, when registration closes and the money comes, and who has cashed. */
+function LiveStructure({ e, t, live, onClose }: { e: EventDef; t: NonNullable<WorldEvent["tour"]>; live: LiveSummary; onClose: () => void }) {
+  const levels = t.options.levels;
+  const paid = t.payouts.length;
+  const cashing = (() => {
+    if (!paid) return undefined;
+    const moneyAt = t.events.find((x) => x.type === "money");
+    if (moneyAt) {
+      const level = levels.findIndex((_, i) => levels.slice(0, i + 1).reduce((a, l) => a + (l.ms ?? t.options.levelMs), 0) > moneyAt.clockMs);
+      return { level: (level < 0 ? levels.length - 1 : level) + 1, done: true, paid };
+    }
+    const level = estimatedCashLevel(t.registrationOpen ? e : { ...e, expectedEntries: t.players.length, placesPaid: paid });
+    return level === null ? undefined : { level, done: false, paid };
+  })();
+  // Who finished in each paid place so far (places are set once registration has closed).
+  const winners: (string | null)[] = t.payouts.map(() => null);
+  if (!t.registrationOpen)
+    for (const id of t.bustOrder) {
+      const place = placeIn(t, id);
+      if (place && place <= winners.length) winners[place - 1] = t.players[id]!.name;
+    }
+  const minutes = (levels[0]?.ms ?? t.options.levelMs) / 60_000;
+  return (
+    <Structure
+      levels={levels}
+      current={Math.max(0, Math.min(live.level, levels.length) - 1)}
+      levelMinutes={minutes}
+      handsPerLevel={0}
+      timeLeft={null}
+      payouts={t.payouts}
+      buyIn={e.buyIn}
+      entries={t.players.length}
+      projected={t.registrationOpen}
+      lateStack={t.registrationOpen ? t.options.startingStack : undefined}
+      winners={winners}
+      dayEnds={dayEndsPlan(t)}
+      registrationEnd={e.lateRegCloseLevel > 0 ? { afterLevel: e.lateRegCloseLevel, done: !t.registrationOpen } : undefined}
+      cashing={cashing}
+      limit={!!t.options.limit}
+      stud={isStudGame(t.options.game)}
+      blinds={(n) => count(n)}
+      units={money}
+      ordinal={ordinal}
+      onClose={onClose}
+    />
   );
 }

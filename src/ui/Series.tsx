@@ -796,9 +796,28 @@ function EventTileView({
                 heroFinishes(tour)
                   .filter((y) => tour.bustOrder.includes(tour.players.findIndex((p) => p.person === HERO && p.entry === y.entry)))
                   .map((y) => <EntryFinish key={y.entry} y={tour.registrationOpen ? { entry: y.entry, place: y.place, prize: 0, ...(y.bounties ? { bounties: y.bounties } : {}) } : y} of={live?.entries ?? tour.players.length} soFar={tour.registrationOpen} />)}
+              {tour &&
+                (() => {
+                  // The entry still to play: in, with its chips and place, or booked to sit down later.
+                  const id = latestEntry(tour, HERO);
+                  const p = id >= 0 ? tour.players[id] : undefined;
+                  if (p && p.stack > 0) {
+                    const ahead = tour.players.filter((q) => q.stack > p.stack).length;
+                    const bb = live?.bigBlind;
+                    return (
+                      <span>
+                        Entry {p.entry}: <b>{count(p.stack)}</b> chips{bb ? ` (${Math.round(p.stack / bb)} BB)` : ""}, {ordinal(ahead + 1)} of {count(live?.playersLeft ?? tour.players.filter((q) => q.stack > 0).length)}
+                      </span>
+                    );
+                  }
+                  const due = pendingEntryMs(tour, HERO);
+                  if (due === null) return null;
+                  const wait = due - tournamentClock(tour);
+                  return <span>Entry {entriesOf(tour, HERO)}: {wait > 0 ? `sits down in ${untilText(wait)}` : "sitting down now"}</span>;
+                })()}
               {heroSeated ? (
                 <button className="btn btn-raise series-return" onClick={onReturn}>
-                  Back to your table →
+                  {tour && tour.players[latestEntry(tour, HERO)]?.stack ? "Back to your table →" : "Wait for your seat →"}
                 </button>
               ) : (
                 regOpen && left > 0 && <span>{buyInsLeft[0]!.toUpperCase() + buyInsLeft.slice(1)}.</span>

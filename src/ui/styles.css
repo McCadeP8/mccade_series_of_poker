@@ -359,6 +359,7 @@ body {
   background: linear-gradient(180deg, var(--main), var(--panel) 220px);
   border: 2px solid var(--accent); border-radius: 14px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
 }
+.dash-head-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; }
 .player-card-head { display: flex; align-items: center; gap: 16px; padding: 16px 18px; border-bottom: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); }
 .player-card-head > div:first-child { flex: 1; min-width: 0; }
 .player-card-name { font-size: 22px; font-weight: 800; display: flex; align-items: center; gap: 8px; }
