@@ -99,9 +99,12 @@ export function ChartCard({
   note,
   table,
   wide,
+  controls,
   children,
 }: {
   title: string;
+  /** Controls beside the title (a filter of the chart's own). */
+  controls?: ReactNode;
   note?: ReactNode;
   /** The chart's numbers: a header row, then the rows. */
   table?: { head: readonly string[]; rows: readonly (readonly (string | number)[])[] };
@@ -113,6 +116,7 @@ export function ChartCard({
     <figure className={`viz-card${wide ? " viz-wide" : ""}`}>
       <figcaption>
         <div className="viz-title">{title}</div>
+        {controls}
         {table && (
           <button className="viz-toggle" onClick={() => setAsTable(!asTable)} aria-pressed={asTable}>
             {asTable ? "Chart" : "Table"}

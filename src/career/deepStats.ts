@@ -34,7 +34,7 @@ import { drawRounds, isSplitDraw, type DrawGame } from "../engine/draw";
 import { isStud } from "../engine/stud";
 import { createRng } from "../engine/rng";
 import { cardFromString, type Card } from "../engine/cards";
-import { baseGame, netBb, stackBb, statGame, won, type HandRow, type StatGame } from "./handRows";
+import { baseGame, netBb, rowGame, stackBb, statGame, won, type HandRow, type StatGame } from "./handRows";
 
 
 // ---------------------------------------------------------------- basics
@@ -129,6 +129,21 @@ export function spreadOf(values: readonly number[]): Spread {
 export function runningTotal(rows: readonly HandRow[]): number[] {
   let t = 0;
   return rows.map((r) => (t += netBb(r)));
+}
+
+/**
+ * Whether you were still in the hand after its first betting round: you saw the
+ * flop (Stud's 4th street, a draw game's first draw), or were all in before it
+ * with the cards run out. A fold before it, or a pot that ended there (blinds
+ * walked, everyone folding to a raise) is false; so is a hand with no record.
+ */
+export function pastFirstStreet(r: HandRow): boolean {
+  const log = r.log;
+  const me = heroIn(r);
+  if (!log || !me) return false;
+  const streets = streetsFor(rowGame(r));
+  if (me.foldedOn && streets.indexOf(me.foldedOn) <= 0) return false;
+  return log.hand.ending === "showdown" || streets.indexOf(log.hand.street) > 0;
 }
 
 export interface Bin {

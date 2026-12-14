@@ -9,6 +9,9 @@ import { useEffect, useMemo, useState } from "react";
 import {
   actionsByStreet,
   ACTION_KINDS,
+  pastFirstStreet,
+  streetName,
+  streetsFor,
   allInEv,
   bringIns,
   decisions,
@@ -163,7 +166,13 @@ function Results({ rows, game, allGames }: { rows: readonly HandRow[]; game: Gam
   const { ev, done, total: allIns } = useAllInEv(rows, true);
   const evLine = useMemo(() => evTotal(rows, ev), [rows, ev]);
   const luck = (total.at(-1) ?? 0) - (evLine.at(-1) ?? 0);
-  const bins = useMemo(() => resultBins(rows), [rows]);
+  // The spread of results, all hands or only those you were still in after the first betting round.
+  const [pastFirst, setPastFirst] = useState(false);
+  const binRows = useMemo(() => (pastFirst ? rows.filter(pastFirstStreet) : rows), [rows, pastFirst]);
+  const binSpread = useMemo(() => (pastFirst ? spreadOf(binRows.map(netBb)) : s), [binRows, pastFirst, s]);
+  const bins = useMemo(() => resultBins(binRows), [binRows]);
+  const secondStreet = game ? streetName(game, streetsFor(game)[1]!) : "Flop";
+  const pastLabel = !game ? "Past the first round" : familyOf(game) === "draw" ? "Saw a draw" : `Saw the ${secondStreet.toLowerCase()}`;
   const byDepth = useMemo(() => rateBy(rows, depthOf, DEPTHS), [rows]);
   const bySize = useMemo(() => rateBy(rows, tableSizeOf, TABLE_SIZES), [rows]);
   const byPos = useMemo(() => (game && familyOf(game) === "stud" ? [] : rateBy(rows, (r) => r.position || null, POSITIONS)), [rows, game]);
@@ -213,11 +222,20 @@ function Results({ rows, game, allGames }: { rows: readonly HandRow[]; game: Gam
       <div className="viz-grid2">
         <ChartCard
           title={`Each hand's result, ${unit}`}
-          note={`Most hands cost little or nothing; the tails are where the results are made. Median ${signed(s.median, 2)}.`}
-          table={{ head: ["Result", "Hands", "Share"], rows: bins.map((b) => [b.label, b.count, pctText(b.count / Math.max(1, s.n), 1)]) }}
+          controls={
+            <button className="viz-toggle" onClick={() => setPastFirst(!pastFirst)} aria-pressed={pastFirst} title="Leave out hands that ended before the second betting round: your folds there and pots won or lost before it">
+              {pastLabel} only
+            </button>
+          }
+          note={
+            pastFirst
+              ? `Only the ${count(binSpread.n)} hands you were still in after the first betting round (all-ins run out included): ${pctText(binSpread.n / Math.max(1, s.n), 0)} of them. Median ${signed(binSpread.median, 2)}.`
+              : `Most hands cost little or nothing; the tails are where the results are made. Median ${signed(s.median, 2)}.`
+          }
+          table={{ head: ["Result", "Hands", "Share"], rows: bins.map((b) => [b.label, b.count, pctText(b.count / Math.max(1, binSpread.n), 1)]) }}
         >
           <Columns
-            cols={bins.map((b) => ({ label: shortBin(b.label), value: b.count, color: b.to <= -0.5 ? DOWN : b.from >= 0.5 ? UP : NEUTRAL, tip: [`${b.label} ${unit}`, `${count(b.count)} hands (${pctText(b.count / Math.max(1, s.n), 1)})`] }))}
+            cols={bins.map((b) => ({ label: shortBin(b.label), value: b.count, color: b.to <= -0.5 ? DOWN : b.from >= 0.5 ? UP : NEUTRAL, tip: [`${b.label} ${unit}`, `${count(b.count)} hands (${pctText(b.count / Math.max(1, binSpread.n), 1)})`] }))}
             format={(v) => (v >= 1000 ? `${Math.round(v / 100) / 10}K` : String(Math.round(v)))}
           />
         </ChartCard>

@@ -2430,6 +2430,7 @@ body {
 .viz-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(330px, 100%), 1fr)); gap: 12px; }
 .viz-card { margin: 0; padding: 12px 14px 10px; border-radius: 14px; background: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.02)); border: 1px solid rgba(255, 255, 255, 0.08); min-width: 0; }
 .viz-card figcaption { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.viz-card figcaption .viz-title { margin-right: auto; }
 .viz-title { font: 700 14px system-ui, sans-serif; color: #e9eef8; }
 .viz-note { font-size: 12px; line-height: 1.45; color: #93a3c2; margin: 4px 0 8px; }
 .viz-toggle { border: 1px solid rgba(255, 255, 255, 0.14); background: none; color: #93a3c2; font: 600 11px system-ui, sans-serif; padding: 3px 10px; border-radius: 999px; cursor: pointer; }
