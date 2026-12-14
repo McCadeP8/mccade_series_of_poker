@@ -1397,10 +1397,15 @@ function Game({
       return;
     }
     // Back: the turn under way gets back the time spent away.
-    if (pausedAt.current !== null) turnStart.current = { ...turnStart.current, at: turnStart.current.at + (Date.now() - pausedAt.current) };
+    if (pausedAt.current !== null) {
+      turnStart.current = { ...turnStart.current, at: turnStart.current.at + (Date.now() - pausedAt.current) };
+      callStart.current = { ...callStart.current, at: callStart.current.at + (Date.now() - pausedAt.current) };
+    }
     pausedAt.current = null;
   }, [paused]);
   const [now, setNow] = useState(() => Date.now());
+  /** When the Your Call pop-up went up, by its call: it runs your clock like a turn. */
+  const callStart = useRef<{ key: string; at: number }>({ key: "", at: 0 });
 
   // Live stats for the hands at your table, by player id (you are 0).
   // A hand saved once it was over was already counted. Saved mid-hand (you left with Menu), it
@@ -1568,14 +1573,25 @@ function Game({
       ? `${tableId}:${viewedTable.tableHands}`
       : null;
   const [answeredCall, setAnsweredCall] = useState<string | null>(null);
+  const askCall = callKey !== null && answeredCall !== callKey;
   // The pop-up's highlighted game (-1 for Auto) before you confirm it; it starts on your last call.
   const [callDraft, setCallDraft] = useState<number | null>(null);
   const draftPick = callDraft ?? heroPick ?? -1;
+  // Calling the game is on your clock, as a turn is: 30 seconds, then your time bank. Out of time, the highlighted game is called.
+  const caller = callKey && viewedTable ? nextChooser(viewedTable) : null;
+  if (askCall && callStart.current.key !== callKey) callStart.current = { key: callKey!, at: Date.now() };
+  const callElapsed = askCall ? Math.max(0, (paused && pausedAt.current !== null ? pausedAt.current : now) - callStart.current.at) : 0;
+  const callClock = askCall && caller !== null ? turnClock(banks[caller] ?? 0, callElapsed) : null;
   const confirmCall = () => {
+    if (caller !== null) banksRef.current[caller] = bankAfter(banksRef.current[caller] ?? 0, Math.max(0, (paused && pausedAt.current !== null ? pausedAt.current : Date.now()) - callStart.current.at));
     setHeroPick(draftPick < 0 ? undefined : draftPick);
     setAnsweredCall(callKey);
     setCallDraft(null);
   };
+  useEffect(() => {
+    if (callClock?.timedOut && !paused) confirmCall();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [callClock?.timedOut, paused]);
   // The pop-up's games, by how they're bet, each group with your stack in its big blinds (its small limit in limit and stud).
   const callGroups = (() => {
     if (!callKey) return [];
@@ -1607,7 +1623,6 @@ function Game({
     const bb100 = (100 * rec.bbWon) / rec.hands;
     return `you're ${bb100 >= 0 ? "+" : ""}${bb100.toFixed(1)} BB/100 over ${rec.hands.toLocaleString()} hands${shrunkBb100(rec) < 0 ? ", but it suits your stack and this table" : ""}`;
   })();
-  const askCall = callKey !== null && answeredCall !== callKey;
   const limitNow = !!hand.config.limit;
   const handsLeft = handsLeftAtLevel(session);
   const playerCount = session.players.length;
@@ -3289,6 +3304,12 @@ function Game({
           <div className="player-card moment call-card" role="dialog" aria-label="Your call">
             <div className="moment-title">Your Call</div>
             <p className="moment-text">It's your turn to pick the game. You call it for the next orbit, {choice!.hands} hands.</p>
+            {callClock && (
+              <div className={`call-clock${callClock.delayLeft === 0 ? " call-clock-bank" : ""}`}>
+                {callClock.delayLeft > 0 ? `${Math.ceil(callClock.delayLeft / 1000)}s` : `Time bank ${formatBank(callClock.bankLeft)}`}
+                {callClock.delayLeft > 0 && <span> + {formatBank(callClock.bankLeft)} bank</span>}
+              </div>
+            )}
             <div className="call-pick">
               {callGroups.map((grp) => (
                 <div key={grp.label} className="call-group">
@@ -3563,6 +3584,7 @@ function Game({
           payouts={options.payouts ?? []}
           entries={tour.options.bracket ? tour.options.bracket.rounds[0]!.players : tour.players.length}
           projected={tour.registrationOpen && !tour.bracket}
+          lateStack={tour.registrationOpen && !tour.bracket && (lateClose === undefined || session.clockMs < lateClose) ? tour.options.startingStack : undefined}
           buyIn={options.buyIn ?? 1}
           dayEnds={tour.bracket ? [] : dayEndsPlan(tour)}
           cashing={(() => {

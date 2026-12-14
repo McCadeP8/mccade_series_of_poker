@@ -148,6 +148,7 @@ export function Structure({
   units,
   ordinal,
   onClose,
+  lateStack,
 }: {
   levels: readonly BlindLevel[];
   /** Index of the level being played. */
@@ -163,6 +164,8 @@ export function Structure({
   entries?: number;
   /** Registration still open: the payouts will change. */
   projected?: boolean;
+  /** Late registration open: the chips a new entry starts with, shown in the heading. */
+  lateStack?: number;
   /** Who finished in each paid place so far, by place (1st first). */
   winners: (string | null)[];
   /** Where each day ends (`dayEndsPlan`): marked under that level, and listed above the levels. */
@@ -194,6 +197,12 @@ export function Structure({
             <div className="player-card-name">Structure</div>
             <div className="player-card-sub">
               Buy-in {units(buyIn)} · {levelMinutes ? (levels.some((l) => l.ms !== undefined && l.ms !== levels[0]!.ms) ? "levels of their own length" : `${(levels[0]!.ms ?? levelMinutes * 60_000) / 60_000}-minute levels`) : `${handsPerLevel} hands a level`} · {payouts.length} paid
+              {lateStack !== undefined && (
+                <>
+                  {" "}· late entries start with <b>{lateStack.toLocaleString()}</b> chips
+                  {!stud && !rotation && levels[current] ? ` (${Math.round(lateStack / levels[current]!.bigBlind)} BB now)` : ""}
+                </>
+              )}
             </div>
             {note && <div className="player-card-sub structure-note">{note}</div>}
           </div>

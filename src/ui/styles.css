@@ -871,6 +871,9 @@ body {
 .call-options button.on { border-color: #e8c25a; color: #fff; background: rgba(232, 194, 90, 0.14); }
 .call-auto { grid-template-columns: 1fr; }
 .call-why { color: #9fb0cc; font-size: 12px; }
+.call-clock { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 15px; color: #dfe7f5; }
+.call-clock span { color: #9fb0cc; font-weight: 400; font-size: 13px; }
+.call-clock-bank { color: #f2a54e; }
 .call-confirm { display: flex; justify-content: flex-end; margin-top: 4px; }
 .call-confirm .btn { margin: 0; }
 .money-floor { display: grid; justify-items: center; line-height: 1.05; }
