@@ -10,7 +10,7 @@ import { createRng, type Rng } from "../engine/rng";
 import { eventOptions, PLAYABLE_GAMES, readLibrary } from "../events/library";
 import { createPlayer, type Player } from "../players/createPlayer";
 import { expertiseOf, specialtyOf } from "../players/expertise";
-import { chooseGame, gameAffinities, stepsOf, withChoicePrefs, type ChoiceSpot } from "./dealersChoice";
+import { chooseGame, gameAffinities, recordAffinities, RECORD_PULL_MAX, stepsOf, withChoicePrefs, type ChoiceSpot } from "./dealersChoice";
 import { blindsFor, kindOf, normalizeRotation, type RotationGame } from "./mixed";
 import { newTournament, nextChooser, playOut, type Decider, type Tournament, type TournamentOptions } from "./tournament";
 
@@ -238,5 +238,25 @@ describe("playing Dealer's Choice", () => {
       return { action: chooseRandomAction(legal, r), ms: 1000 };
     });
     expect(yours).toBeGreaterThan(0);
+  });
+});
+
+describe("your own results", () => {
+  const games: RotationGame[] = [
+    { code: "NLH", game: "holdem" },
+    { code: "RAZZ", game: "razz", limit: true },
+  ];
+  const keyOf = (g: RotationGame) => g.code;
+  it("a game you win in moves up; a few hands barely count", () => {
+    const base = recordAffinities(games, new Map(), keyOf);
+    const good = recordAffinities(games, new Map([["RAZZ", { hands: 2000, bbWon: 400 }]]), keyOf);
+    const few = recordAffinities(games, new Map([["RAZZ", { hands: 20, bbWon: 4 }]]), keyOf);
+    expect(good[1]! - base[1]!).toBeGreaterThan(1);
+    expect(few[1]! - base[1]!).toBeLessThan(0.15);
+    expect(good[0]).toBe(base[0]);
+  });
+  it("never moves a game more than the cap", () => {
+    const huge = recordAffinities(games, new Map([["NLH", { hands: 100000, bbWon: -1e6 }]]), keyOf);
+    expect(recordAffinities(games, new Map(), keyOf)[0]! - huge[0]!).toBeLessThanOrEqual(RECORD_PULL_MAX + 0.01);
   });
 });

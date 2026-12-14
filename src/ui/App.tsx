@@ -1,9 +1,9 @@
 import { Menu } from "./Menu";
 import { careerOf, DEFAULT_PROFILE, fullName, plateStyle, profileById, updateCareer, type Profile } from "./profiles";
 import { recordHand, type HandGrid } from "../career/analytics";
-import { gridOf, handRow, type HandRow } from "../career/handRows";
-import { saveEventHands } from "../career/handStore";
-import { loadSessions, saveSession } from "../career/userSessions";
+import { gridOf, handRow, rowGame, type HandRow } from "../career/handRows";
+import { loadEventHands, saveEventHands } from "../career/handStore";
+import { loadSessions, saveSession, sessionHandsKey } from "../career/userSessions";
 import { careerNotesKey, notesFor, noteOn, saveNote } from "./notes";
 import type { WorldStart } from "./Series";
 import { bankrollIn, loadWorld, settle, worldEvents } from "../series/store";
@@ -24,7 +24,7 @@ import { isStud, isStudLow, isUpCard } from "../engine/stud";
 import { eventOptions as libraryEventOptions, isTagTeam, parseCsv, PLAYABLE_GAMES, readLibrary } from "../events/library";
 import { estimatedCashLevel } from "../events/cashing";
 import { quickGameOptions, type QuickGameDef, type QuickGameSetup } from "../events/quickGames";
-import { withChoicePrefs } from "../game/dealersChoice";
+import { recordAffinities, shrunkBb100, withChoicePrefs, type GameRecord } from "../game/dealersChoice";
 import { Rules } from "./Rules";
 import { ChampionScreen } from "./ChampionScreen";
 import { Confetti, CountUp } from "./celebrate";
@@ -61,7 +61,7 @@ import { StatTracker } from "../bots/skillStats";
 import { legalActions, passiveAction, potTotal, type Action, type ActionRecord, type LegalActions } from "../engine/betting";
 import { buildPots } from "../engine/pots";
 import type { Card } from "../engine/cards";
-import { combineLogs, describeShown, positionNames } from "../engine/handLog";
+import { combineLogs, describeShown, positionNames, variantOf } from "../engine/handLog";
 import { icmEquities } from "../engine/icm";
 import { bestFive, describeHand, type HandRank } from "../engine/handRank";
 import { createRng, randomSeed } from "../engine/rng";
@@ -125,6 +125,7 @@ import { flightClock, flightLateReg, flightLevels, dayEndsPlan,
   requestTag,
   handGameAt,
   nextChooser,
+  autoCall,
   rotationIndex,
 } from "../game/tournament";
 import { trackFromLog } from "../bots/skillStats";
@@ -1192,6 +1193,50 @@ function Game({
   useEffect(() => {
     if (tour.options.dealersChoice && tour.heroPick !== heroPick) setTourState((t) => ({ ...t, heroPick }));
   }, [tour, heroPick]);
+  // Dealer's Choice: your results in each game from your recorded hands (Career Mode: your career's; a Quick
+  // Tournament: every hand you've recorded), so Auto and the recommendation lean to the games you do well in.
+  const [callRecords, setCallRecords] = useState<ReadonlyMap<string, GameRecord> | null>(null);
+  const dealersChoiceEvent = !!start.tour.options.dealersChoice;
+  useEffect(() => {
+    if (!dealersChoiceEvent) return;
+    let live = true;
+    const career = careerOf(HERO_PLAYER);
+    const keys = [...career.results.map(resultKey), ...(inWorld ? [] : loadSessions(HERO_PLAYER.id).map((x) => sessionHandsKey(x.id)))];
+    void Promise.all(keys.map((k) => loadEventHands(HERO_PLAYER.id, k))).then((lists) => {
+      if (!live) return;
+      const records = new Map<string, { hands: number; bbWon: number }>();
+      for (const rows of lists)
+        for (const r of rows) {
+          if (!r.bigBlind || r.log?.hand.bombPot) continue;
+          const key = r.log?.hand.variant ?? variantOf({ game: rowGame(r) });
+          const rec = records.get(key) ?? { hands: 0, bbWon: 0 };
+          rec.hands++;
+          rec.bbWon += (r.endStack - r.startStack) / r.bigBlind;
+          records.set(key, rec);
+        }
+      setCallRecords(records);
+    });
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dealersChoiceEvent]);
+  const heroPrefs = useMemo(
+    () => (callRecords && tour.options.rotation ? recordAffinities(normalizeRotation(tour.options.rotation, tour.options), callRecords, (g) => variantOf(g)) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [callRecords],
+  );
+  useEffect(() => {
+    const dc = tour.options.dealersChoice;
+    if (!dc || !heroPrefs) return;
+    const now = dc.prefs?.[HERO_PERSON] ?? null;
+    if (now && now.length === heroPrefs.length && now.every((x, i) => x === heroPrefs[i])) return;
+    setTourState((t) => {
+      const prefs = [...(t.options.dealersChoice?.prefs ?? [])];
+      prefs[HERO_PERSON] = heroPrefs;
+      return { ...t, options: { ...t.options, dealersChoice: { ...t.options.dealersChoice, prefs } } };
+    });
+  }, [tour, heroPrefs]);
   // The series time at your table: the background catcher brings the other events up to it.
   useEffect(() => {
     const w = worldKey ? currentWorld(worldKey) : null;
@@ -1523,6 +1568,14 @@ function Game({
       ? `${tableId}:${viewedTable.tableHands}`
       : null;
   const [answeredCall, setAnsweredCall] = useState<string | null>(null);
+  // The pop-up's highlighted game (-1 for Auto) before you confirm it; it starts on your last call.
+  const [callDraft, setCallDraft] = useState<number | null>(null);
+  const draftPick = callDraft ?? heroPick ?? -1;
+  const confirmCall = () => {
+    setHeroPick(draftPick < 0 ? undefined : draftPick);
+    setAnsweredCall(callKey);
+    setCallDraft(null);
+  };
   // The pop-up's games, by how they're bet, each group with your stack in its big blinds (its small limit in limit and stud).
   const callGroups = (() => {
     if (!callKey) return [];
@@ -1543,6 +1596,16 @@ function Game({
         return { label: grp.label, games, bb: bbText(games.map(({ g }) => blindsFor(level, kindOf(g), g.potLimit).bigBlind)) };
       })
       .filter((grp) => grp.games.length > 0);
+  })();
+  // What Auto would call for you now, and why: your results in it, or the spot.
+  const recommended = callKey && viewedTable ? autoCall(tour, viewedTable, HERO, currentLevel(session)) : null;
+  const recommendedWhy = (() => {
+    if (recommended === null) return "";
+    const g = choiceGames[recommended];
+    const rec = g && callRecords?.get(variantOf(g));
+    if (!rec || rec.hands < 50) return "for your stack and this table";
+    const bb100 = (100 * rec.bbWon) / rec.hands;
+    return `you're ${bb100 >= 0 ? "+" : ""}${bb100.toFixed(1)} BB/100 over ${rec.hands.toLocaleString()} hands${shrunkBb100(rec) < 0 ? ", but it suits your stack and this table" : ""}`;
   })();
   const askCall = callKey !== null && answeredCall !== callKey;
   const limitNow = !!hand.config.limit;
@@ -3234,7 +3297,7 @@ function Game({
                   </div>
                   <div className="call-options">
                     {grp.games.map(({ g, i }) => (
-                      <button key={g.code} className={heroPick === i ? "on" : ""} onClick={() => (setHeroPick(i), setAnsweredCall(callKey))}>
+                      <button key={g.code} className={draftPick === i ? "on" : ""} onClick={() => setCallDraft(i)} onDoubleClick={confirmCall}>
                         {mixGameName(g)}
                       </button>
                     ))}
@@ -3242,8 +3305,14 @@ function Game({
                 </div>
               ))}
               <div className="call-options call-auto">
-                <button className={heroPick === undefined ? "on" : ""} onClick={() => (setHeroPick(undefined), setAnsweredCall(callKey))}>
-                  Auto: what suits your spot
+                <button className={draftPick < 0 ? "on" : ""} onClick={() => setCallDraft(-1)} onDoubleClick={confirmCall}>
+                  Recommended: <b>{recommended !== null && choiceGames[recommended] ? mixGameName(choiceGames[recommended]!) : "what suits your spot"}</b>
+                  {recommendedWhy && <span className="call-why"> · {recommendedWhy}</span>}
+                </button>
+              </div>
+              <div className="call-confirm">
+                <button className="btn btn-raise" onClick={confirmCall}>
+                  Confirm: {mixGameName(choiceGames[draftPick < 0 ? (recommended ?? 0) : draftPick]!)}
                 </button>
               </div>
             </div>

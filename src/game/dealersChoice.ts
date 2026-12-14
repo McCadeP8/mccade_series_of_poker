@@ -228,3 +228,33 @@ export function withChoicePrefs<O extends { readonly rotation?: readonly (string
   const games = normalizeRotation(options.rotation as RotationEntry[], options);
   return { ...options, dealersChoice: { ...options.dealersChoice, prefs: people.map((p) => (p ? gameAffinities(p, games) : null)) } };
 }
+
+/** Your results in one game, from your recorded hands: hands dealt and big blinds won. */
+export interface GameRecord {
+  readonly hands: number;
+  readonly bbWon: number;
+}
+
+/** Hands before your own results count fully: fewer, and they're pulled toward break-even (a few hands say little). */
+export const RECORD_SHRINK = 400;
+/** Big blinds per 100 hands worth one point of taste (an expert's specialty is two). */
+export const RECORD_BB100_PER_POINT = 8;
+/** The most your results can move a game, either way. */
+export const RECORD_PULL_MAX = 1.5;
+
+/** Your results in a game as big blinds per 100 hands, pulled toward 0 for a small sample. */
+export function shrunkBb100(r: GameRecord | undefined): number {
+  if (!r || r.hands <= 0) return 0;
+  return ((100 * r.bbWon) / r.hands) * (r.hands / (r.hands + RECORD_SHRINK));
+}
+
+/**
+ * Your taste for each game, as the bots have theirs: how often it gets called,
+ * moved by how you've done in it (`records`, keyed by `variantOf`'s name).
+ */
+export function recordAffinities(games: readonly RotationGame[], records: ReadonlyMap<string, GameRecord>, keyOf: (g: RotationGame) => string): number[] {
+  return games.map((g) => {
+    const pull = Math.max(-RECORD_PULL_MAX, Math.min(RECORD_PULL_MAX, shrunkBb100(records.get(keyOf(g))) / RECORD_BB100_PER_POINT));
+    return Math.round(((POPULARITY[g.code] ?? 0) + pull) * 100) / 100;
+  });
+}

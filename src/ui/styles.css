@@ -870,6 +870,9 @@ body {
 .call-options button:hover { background: rgba(255, 255, 255, 0.1); border-color: rgba(255, 255, 255, 0.3); }
 .call-options button.on { border-color: #e8c25a; color: #fff; background: rgba(232, 194, 90, 0.14); }
 .call-auto { grid-template-columns: 1fr; }
+.call-why { color: #9fb0cc; font-size: 12px; }
+.call-confirm { display: flex; justify-content: flex-end; margin-top: 4px; }
+.call-confirm .btn { margin: 0; }
 .money-floor { display: grid; justify-items: center; line-height: 1.05; }
 .money-floor b { font-size: 34px; font-weight: 900; color: #fff; font-variant-numeric: tabular-nums; }
 .money-floor span { font-size: 12px; text-transform: uppercase; letter-spacing: 0.12em; color: #9fb1cf; }

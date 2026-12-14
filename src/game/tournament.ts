@@ -1349,18 +1349,37 @@ function pickFor(t: Tournament, table: TableState, button: number, order: readon
   const games = normalizeRotation(o.rotation!, o);
   const bigBlind = Math.max(1, blindsFor(level, "nl").bigBlind);
   const others = order.map((c) => table.chairs[c]!).filter((id) => id !== chooser);
-  const bb = (id: number) => t.players[id]!.stack / bigBlind;
-  const spot: ChoiceSpot = {
-    stackBb: bb(chooser),
-    othersAvgBb: others.length ? others.reduce((s, id) => s + bb(id), 0) / others.length : 0,
-    othersMaxBb: others.length ? Math.max(...others.map(bb)) : 0,
-    players: order.length,
-    bubble: t.handForHand || nearBubble(t),
-  };
+  const spot = choiceSpot(t, chooser, others, bigBlind);
   const prefsOf = (id: number) => o.dealersChoice?.prefs?.[t.players[id]!.person] ?? null;
   const hero = t.players[chooser]!.isHero;
   const game = hero && t.heroPick !== undefined && t.heroPick < games.length ? t.heroPick : chooseGame(games, prefsOf(chooser), others.map(prefsOf), spot);
   return { game, left: Math.max(0, order.length - 1), hands: Math.max(1, order.length), chooser, chooserChair };
+}
+
+/** Where a caller stands: their stack and the others' in big blinds (the level's no-limit one), players dealt in, the bubble. */
+function choiceSpot(t: Tournament, chooser: number, others: readonly number[], bigBlind: number): ChoiceSpot {
+  const bb = (id: number) => t.players[id]!.stack / bigBlind;
+  return {
+    stackBb: bb(chooser),
+    othersAvgBb: others.length ? others.reduce((s, id) => s + bb(id), 0) / others.length : 0,
+    othersMaxBb: others.length ? Math.max(...others.map(bb)) : 0,
+    players: others.length + 1,
+    bubble: t.handForHand || nearBubble(t),
+  };
+}
+
+/**
+ * The game Auto would call for `chooser` at this table as things stand (the
+ * players with chips now, the level's no-limit big blind): what the Your Call
+ * pop-up recommends.
+ */
+export function autoCall(t: Tournament, table: TableState, chooser: number, level: BlindLevel): number {
+  const o = t.options;
+  const games = normalizeRotation(o.rotation ?? [], o);
+  const others = table.chairs.filter((id): id is number => id !== null && id !== chooser && t.players[id]!.stack > 0);
+  const spot = choiceSpot(t, chooser, others, Math.max(1, blindsFor(level, "nl").bigBlind));
+  const prefsOf = (id: number) => o.dealersChoice?.prefs?.[t.players[id]!.person] ?? null;
+  return chooseGame(games, prefsOf(chooser), others.map(prefsOf), spot);
 }
 
 /** Near the money: the players left are within a fifth of the places paid (and not yet in them). */
