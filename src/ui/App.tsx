@@ -1514,6 +1514,37 @@ function Game({
   const mixNext = mixedEvent && viewedTable && !choiceEvent ? rotationNext(tour.options, rotationIndex(viewedTable) - 1) : null;
   const mixPlace = choice ? { hand: choice.hands - choice.left, per: choice.hands } : mixNow && viewedTable ? rotationPosition(tour.options, rotationIndex(viewedTable) - 1) : null;
   const choiceGames = choiceEvent ? normalizeRotation(tour.options.rotation!, tour.options) : [];
+  // Dealer's Choice: your turn to call is up next (this orbit's last hand is over). The next deal waits for your pick.
+  const callKey =
+    choice && result && viewedTable && !heroOut && tableOf(tour, HERO) === tableId && choice.left === 0 && (() => {
+      const next = nextChooser(viewedTable);
+      return next !== null && isYou(next);
+    })()
+      ? `${tableId}:${viewedTable.tableHands}`
+      : null;
+  const [answeredCall, setAnsweredCall] = useState<string | null>(null);
+  // The pop-up's games, by how they're bet, each group with your stack in its big blinds (its small limit in limit and stud).
+  const callGroups = (() => {
+    if (!callKey) return [];
+    const level = currentLevel(session);
+    const stack = session.players[HERO]?.stack ?? 0;
+    const bbText = (bbs: number[]) => {
+      const counts = [...new Set(bbs.map((bb) => (bb > 0 ? stack / bb : 0)).map((n) => (n < 10 ? Math.round(n * 10) / 10 : Math.round(n))))].sort((a, b) => a - b);
+      return counts.length === 0 ? "" : counts.length === 1 ? `${counts[0]} BB` : `${counts[0]}–${counts[counts.length - 1]} BB`;
+    };
+    const groups: { label: string; kinds: readonly string[] }[] = [
+      { label: "Limit flop & draw", kinds: ["limit"] },
+      { label: "Stud", kinds: ["stud"] },
+      { label: "Pot-limit & no-limit", kinds: ["pl", "nl", "draw"] },
+    ];
+    return groups
+      .map((grp) => {
+        const games = choiceGames.map((g, i) => ({ g, i })).filter(({ g }) => grp.kinds.includes(kindOf(g)));
+        return { label: grp.label, games, bb: bbText(games.map(({ g }) => blindsFor(level, kindOf(g), g.potLimit).bigBlind)) };
+      })
+      .filter((grp) => grp.games.length > 0);
+  })();
+  const askCall = callKey !== null && answeredCall !== callKey;
   const limitNow = !!hand.config.limit;
   const handsLeft = handsLeftAtLevel(session);
   const playerCount = session.players.length;
@@ -1711,7 +1742,7 @@ function Game({
 
   // A finished hand stays up for a moment, then the next one is dealt by itself.
   useEffect(() => {
-    if (!result || runningOut || sessionOver || heroOut || moment || paused) return;
+    if (!result || runningOut || sessionOver || heroOut || moment || paused || askCall) return;
     // While the result is on show, the background catches the other tables up to your clock,
     // makes the moves and table breaks, and gets your table ready to deal (waiting on the others if it must).
     let cancelled = false;
@@ -1747,7 +1778,7 @@ function Game({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [session, result, runningOut, sessionOver, heroOut, moment, tour, paused]);
+  }, [session, result, runningOut, sessionOver, heroOut, moment, tour, paused, askCall]);
 
   // User Stats: a Quick Tournament or Quick Game, kept by profile with its hands (Career Mode keeps its own results).
   // Saved every few hands, when a Quick Tournament ends, when you leave the table and when the page closes.
@@ -3186,6 +3217,35 @@ function Game({
             </p>
             <div className="playing-out-bar">
               <div style={{ width: `${Math.min(100, Math.round((100 * (flightWait.flights.levelClockMs - flightWait.flights.startMs)) / Math.max(1, flightWait.flights.dayEndMs - flightWait.flights.startMs)))}%` }} />
+            </div>
+          </div>
+        </div>
+      )}
+      {askCall && !runningOut && !moment && viewing === null && (
+        <div className="card-backdrop">
+          <div className="player-card moment call-card" role="dialog" aria-label="Your call">
+            <div className="moment-title">Your Call</div>
+            <p className="moment-text">It's your turn to pick the game. You call it for the next orbit, {choice!.hands} hands.</p>
+            <div className="call-pick">
+              {callGroups.map((grp) => (
+                <div key={grp.label} className="call-group">
+                  <div className="call-group-label">
+                    {grp.label} <span>{grp.bb}</span>
+                  </div>
+                  <div className="call-options">
+                    {grp.games.map(({ g, i }) => (
+                      <button key={g.code} className={heroPick === i ? "on" : ""} onClick={() => (setHeroPick(i), setAnsweredCall(callKey))}>
+                        {mixGameName(g)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+              <div className="call-options call-auto">
+                <button className={heroPick === undefined ? "on" : ""} onClick={() => (setHeroPick(undefined), setAnsweredCall(callKey))}>
+                  Auto: what suits your spot
+                </button>
+              </div>
             </div>
           </div>
         </div>

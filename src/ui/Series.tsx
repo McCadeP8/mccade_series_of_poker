@@ -598,6 +598,18 @@ const EventTile = memo(EventTileView, (a, b) => {
   return a.world.clock >= a.times.from === b.world.clock >= b.times.from;
 });
 
+/** One of your entries' finish: "Entry 1: 24th out of 250 ($10,000)". */
+function EntryFinish({ y, of, soFar = false }: { y: FinalSummary["yours"][number]; of: number; soFar?: boolean }) {
+  const extras = [y.prize ? money(y.prize) : "", y.bounties ? `${money(y.bounties)} in bounties` : ""].filter(Boolean);
+  return (
+    <span className={y.prize ? "finish-up" : ""}>
+      Entry {y.entry}: {ordinal(y.place)} out of {count(of)}
+      {soFar ? " so far" : ""}
+      {extras.length ? ` (${extras.join(", ")})` : ""}
+    </span>
+  );
+}
+
 function EventTileView({
   e,
   times,
@@ -776,21 +788,22 @@ function EventTileView({
       {mine > 0 && (
         <div className="series-yours">
           {final ? (
-            final.yours.map((y) => (
-              <span key={y.entry} className={y.prize ? "finish-up" : ""}>
-                Entry {y.entry}: {ordinal(y.place)}
-                {y.prize ? `, won ${money(y.prize)}` : ""}
-                {y.bounties ? `, ${money(y.bounties)} in bounties` : ""}
-              </span>
-            ))
-          ) : heroSeated ? (
-            <button className="btn btn-raise series-return" onClick={onReturn}>
-              Back to your table →
-            </button>
+            final.yours.map((y) => <EntryFinish key={y.entry} y={y} of={final.entries} />)
           ) : (
-            <span>
-              You're out (entry {mine}){regOpen && left > 0 ? `: ${buyInsLeft}` : ""}.
-            </span>
+            <>
+              {/* Entries already out: the place counts the field so far while registration is open, and the prize waits for it to close. */}
+              {tour &&
+                heroFinishes(tour)
+                  .filter((y) => tour.bustOrder.includes(tour.players.findIndex((p) => p.person === HERO && p.entry === y.entry)))
+                  .map((y) => <EntryFinish key={y.entry} y={tour.registrationOpen ? { entry: y.entry, place: y.place, prize: 0, ...(y.bounties ? { bounties: y.bounties } : {}) } : y} of={live?.entries ?? tour.players.length} soFar={tour.registrationOpen} />)}
+              {heroSeated ? (
+                <button className="btn btn-raise series-return" onClick={onReturn}>
+                  Back to your table →
+                </button>
+              ) : (
+                regOpen && left > 0 && <span>{buyInsLeft[0]!.toUpperCase() + buyInsLeft.slice(1)}.</span>
+              )}
+            </>
           )}
         </div>
       )}
