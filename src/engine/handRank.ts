@@ -137,6 +137,29 @@ export function rankHand(cards: readonly Card[]): HandRank {
   return makeRank(0, topRanks(rankMask, 5));
 }
 
+/**
+ * Short Deck (6 to ace, 36 cards): the best five of five to seven cards, as
+ * `rankHand` names them, scored the short-deck way: a flush beats a full house,
+ * and A-6-7-8-9 is a straight (the lowest, its high card the nine).
+ */
+export function rankShortDeck(cards: readonly Card[]): HandRank {
+  let r = rankHand(cards);
+  const low = (1 << 14) | (1 << 6) | (1 << 7) | (1 << 8) | (1 << 9);
+  const bySuit = [0, 0, 0, 0];
+  let mask = 0;
+  for (const c of cards) {
+    bySuit[SUIT_INDEX[c.suit]]! |= 1 << c.rank;
+    mask |= 1 << c.rank;
+  }
+  if (r.category < 8 && bySuit.some((m) => (m & low) === low)) r = makeRank(8, [9]);
+  else if (r.category < 4 && (mask & low) === low) r = makeRank(4, [9]);
+  // A flush outranks a full house: swap the two categories in the score.
+  const order = r.category === 5 ? 6 : r.category === 6 ? 5 : r.category;
+  let score = order;
+  for (let i = 0; i < 5; i++) score = score * 15 + (r.tiebreak[i] ?? 0);
+  return { ...r, score };
+}
+
 const RANK_NAMES = [
   "", "", "two", "three", "four", "five", "six", "seven",
   "eight", "nine", "ten", "jack", "queen", "king", "ace",

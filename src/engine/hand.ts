@@ -16,7 +16,8 @@ import {
   type Street,
 } from "./betting";
 import { createDeck, deal, shuffle, type Card } from "./cards";
-import { holeCardCount, isDrawGame, type GameKind } from "./games";
+import { rankHand } from "./handRank";
+import { dealtCardCount, fusionCards, isDrawGame, type GameKind } from "./games";
 import { resolveHand, type HandResult } from "./pots";
 import { drawRounds, type DrawGame } from "./draw";
 import { createRng } from "./rng";
@@ -60,6 +61,8 @@ function dealBoard(betting: BettingState, board: readonly Card[], deck: readonly
   let target = BOARD_CARDS[betting.street];
   // When betting ends early with players all-in, the rest of the board runs out.
   if (betting.status === "showdown") target = 5;
+  // Crazy Pineapple and Watermelon's discards: the next card waits until everyone has thrown one away.
+  if (betting.drawing?.length) target = Math.min(target, betting.street === "river" ? 4 : 3);
   if (betting.status === "uncontested") target = board.length;
   const remaining = deck.slice();
   const dealt = deal(remaining, Math.max(0, target - board.length));
@@ -72,13 +75,20 @@ function dealBoard(betting: BettingState, board: readonly Card[], deck: readonly
 export function dealHand(config: HandConfig): Hand {
   if (isStud(config.game)) return dealStud(config);
   if (isDrawGame(config.game)) config = { ...config, draws: drawRounds(config.game as DrawGame) };
+  // The Hold'em variants' rules, from the game (so a logged hand replays with them).
+  if (config.game === "shortDeck") config = { ...config, buttonBlind: true, anteType: "each", deadSmallBlind: undefined };
+  if (config.game === "swap") config = { ...config, swaps: true };
+  if (config.game === "pineapple") config = { ...config, discardAfter: ["flop"] };
+  if (config.game === "watermelon") config = { ...config, discardAfter: ["flop", "turn"] };
   const betting = startBetting(config);
-  const deck = shuffle(createDeck(), createRng(config.seed));
+  // Short Deck: the 2s to 5s are taken out.
+  const fresh = config.game === "shortDeck" ? createDeck().filter((c) => c.rank >= 6) : createDeck();
+  const deck = shuffle(fresh, createRng(config.seed));
   const seatCount = config.stacks.length;
 
   // One card at a time, starting with the small blind, once round the table for each card.
   const holeCards: Card[][] = config.stacks.map(() => []);
-  for (let round = 0; round < holeCardCount(config.game); round++) {
+  for (let round = 0; round < dealtCardCount(config.game); round++) {
     for (let offset = 0; offset < seatCount; offset++) {
       const first = betting.smallBlindSeat >= 0 ? betting.smallBlindSeat : (betting.button + 1) % seatCount;
       const seat = (first + offset) % seatCount;
@@ -92,11 +102,62 @@ export function dealHand(config: HandConfig): Hand {
 
 /** Applies the action of the player to act, dealing the next street when a round ends. */
 export function actInHand(hand: Hand, action: Action): Hand {
-  if (action.type === "draw" || hand.betting.drawing?.length) return drawInHand(hand, action.type === "draw" ? action.discard : []);
+  if (action.type === "draw" || hand.betting.drawing?.length) {
+    // Crazy Pineapple and Watermelon's discards are exactly one card (a timed-out player throws away the card that helps least).
+    if (discards(hand.config.game) && hand.betting.drawing?.length) {
+      const seat = hand.betting.toAct!;
+      const asked = action.type === "draw" ? action.discard : [];
+      action = { type: "draw", discard: asked.length === 1 && asked[0]! < hand.holeCards[seat]!.length ? asked : [pineappleDiscard(hand.holeCards[seat]!, hand.board)] };
+    }
+    const drawn = drawInHand(hand, action.type === "draw" ? action.discard : []);
+    if (isDrawGame(hand.config.game)) return drawn;
+    // Swap Hold'em and Crazy Pineapple: the board (and Fusion's cards) carry on once the swap or discard is done.
+    return dealtAfter({ ...drawn, ...dealBoard(drawn.betting, drawn.board, drawn.deck, drawn.board2) });
+  }
   const betting = applyAction(hand.betting, action);
   if (isDrawGame(hand.config.game)) return { ...hand, betting };
   if (isStud(hand.config.game)) return studDealt(hand, betting);
-  return { ...hand, betting, ...dealBoard(betting, hand.board, hand.deck, hand.board2) };
+  return dealtAfter({ ...hand, betting, ...dealBoard(betting, hand.board, hand.deck, hand.board2) });
+}
+
+/**
+ * Fusion: once the flop's betting is over everyone still in gets a third hole
+ * card, once the turn's a fourth (all of them at once when the hand runs out
+ * all in), dealt from the button's left after the board card.
+ */
+function dealtAfter(hand: Hand): Hand {
+  if (hand.config.game !== "fusion") return hand;
+  const { betting } = hand;
+  const want = betting.status === "showdown" ? 4 : betting.status === "uncontested" ? 0 : fusionCards(betting.street);
+  const count = betting.players.length;
+  const order = Array.from({ length: count }, (_, i) => (betting.button + 1 + i) % count).filter((s) => !betting.players[s]!.folded);
+  if (order.every((s) => hand.holeCards[s]!.length >= want)) return hand;
+  const deck = hand.deck.slice();
+  const holeCards = hand.holeCards.map((h) => h.slice());
+  for (let n = 3; n <= want; n++) for (const seat of order) if (holeCards[seat]!.length < n) holeCards[seat]!.push(...deal(deck, 1));
+  return { ...hand, holeCards, deck };
+}
+
+/** Crazy Pineapple and Watermelon: games where everyone throws a card away after a street's betting. */
+export const discards = (game: GameKind | undefined) => game === "pineapple" || game === "watermelon";
+
+/** Crazy Pineapple and Watermelon: the card to throw away, by the hand the rest make with the board (the kicker the pair doesn't need, the off-suit card). */
+export function pineappleDiscard(hole: readonly Card[], board: readonly Card[]): number {
+  let best = 0;
+  let bestScore = -Infinity;
+  hole.forEach((_, i) => {
+    const kept = hole.filter((__, j) => j !== i);
+    const made = board.length >= 3 ? rankHand([...kept, ...board]).score : 0;
+    // Before a flop (only for a hand that never saw one): pairs, then suited, then high cards.
+    const [a, b] = kept as [Card, Card];
+    const shape = (a.rank === b.rank ? 100 : 0) + (a.suit === b.suit ? 10 : 0) + (Math.abs(a.rank - b.rank) <= 2 ? 4 : 0) + (a.rank + b.rank) / 10;
+    const score = made * 1000 + shape;
+    if (score > bestScore) {
+      bestScore = score;
+      best = i;
+    }
+  });
+  return best;
 }
 
 /**
@@ -120,6 +181,12 @@ function drawInHand(hand: Hand, discard: readonly number[]): Hand {
     muck = [];
   }
   const holeCards = hand.holeCards.map((h) => h.slice());
+  // Crazy Pineapple and Watermelon: the card goes, and nothing comes back.
+  if (discards(hand.config.game)) {
+    const thrown = discard.map((i) => hole[i]!);
+    holeCards[seat] = hole.filter((_, i) => !discard.includes(i));
+    return { ...hand, betting, holeCards, muck: [...muck, ...thrown] };
+  }
   const thrown: Card[] = [];
   for (const i of [...discard].sort((a, b) => a - b)) {
     thrown.push(hole[i]!);

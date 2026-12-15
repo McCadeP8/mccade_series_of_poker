@@ -9,9 +9,12 @@
  * Continue sits on top when an event is saved.
  */
 import { Rules } from "./Rules";
+import { BlackjackStats } from "./BlackjackStats";
+import type { BlackjackSetup } from "./Blackjack";
+import { ENTRY, FIELD, PRIZE_POOL } from "../blackjack/tournament";
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { EventDef } from "../events/library";
-import { PLAYABLE_GAMES, rulesOf } from "../events/library";
+import { isLocalEvent, PLAYABLE_GAMES, rulesOf } from "../events/library";
 import { levelLengthMs, levelStartMs } from "../game/session";
 import type { SavedGame } from "./App";
 import type { Player } from "../players/createPlayer";
@@ -38,7 +41,7 @@ const FAMILY: Record<string, string> = {
   HORSE: "Mixed", TORSE: "Mixed", "O8/STUD8": "Mixed", "MIXED OMAHA": "Mixed", "NLH/PLO": "Mixed", "PLO/NLH": "Mixed", "8-GAME": "Mixed", "9-GAME": "Mixed", PPC: "Mixed", "BIG BET MIX": "Mixed",
   "DEALERS CHOICE": "Mixed", "PICK YOUR PLO": "Mixed",
 };
-const FAMILIES = ["All", "Hold'em", "Omaha", "Stud", "Draw", "Mixed"] as const;
+const FAMILIES = ["All", "Hold'em", "Omaha", "Stud", "Draw", "Mixed", "Casino"] as const;
 const PRICES = [
   { label: "Any buy-in", ok: () => true },
   { label: "Under $1,500", ok: (b: number) => b < 1500 },
@@ -191,9 +194,12 @@ let profileChosen = false;
 
 export function Menu({
   events,
+  localEvents = [],
   calendar,
   onStart,
   onQuickGame,
+  onBlackjack,
+  onBlackjackTournament,
   saved,
   onContinue,
   initialScreen = "title",
@@ -205,14 +211,20 @@ export function Menu({
   /** The player pool (for your scouting report); null while it loads. */
   pool?: readonly Player[] | null;
   /** Back from an event: open on the schedule (for the last player) rather than the title. */
-  initialScreen?: "title" | "events";
+  initialScreen?: "title" | "events" | "quick";
   events: readonly EventDef[];
+  /** Quick Tournament's local events (a casino down the road): not in the series. */
+  localEvents?: readonly EventDef[];
   /** Every event in the sheet, for the schedule (dated or not, playable or not). */
   calendar: readonly CalendarEvent[];
   /** Quick Tournament: `quick` plays outside the career (no buy-in, no result). */
   onStart: (profile: Profile, event: EventDef, entryMs: number, quick: boolean) => void;
   /** Quick Game: sit down at an endless table of the game you chose, against opponents of the quality you chose. */
   onQuickGame?: (profile: Profile, game: QuickGameDef, setup: QuickGameSetup, quality: Quality) => void;
+  /** Blackjack (Quick Game): sit down at a Blackjack table. */
+  onBlackjack?: (profile: Profile, setup: BlackjackSetup) => void;
+  /** The Blackjack Tournament (Quick Tournament). */
+  onBlackjackTournament?: (profile: Profile) => void;
   /** An event in progress (saved at the end of your last hand). */
   saved?: SavedGame | null;
   onContinue?: (saved: SavedGame) => void;
@@ -226,7 +238,7 @@ export function Menu({
   const [profiles, setProfiles] = useState<Profile[]>(loadProfiles);
   const [chosen, setChosen] = useState<Profile | null>(() => profiles.find((p) => p.id === lastProfileId()) ?? null);
   // The game opens on Choose your profile; once one is chosen, the main menu.
-  const [screen, setScreen] = useState<Screen>(initialScreen === "events" && chosen ? "events" : profileChosen && chosen ? "title" : "profiles");
+  const [screen, setScreen] = useState<Screen>((initialScreen === "events" || initialScreen === "quick") && chosen ? initialScreen : profileChosen && chosen ? "title" : "profiles");
   const [rulesOpen, setRulesOpen] = useState(false);
 
   // Keyboard, as a game menu: arrow keys move between the main menu's choices; Escape goes back a screen.
@@ -376,12 +388,14 @@ export function Menu({
       {screen === "quick" && (
         <QuickTournament
           events={events.filter(quickPlayable)}
+          localEvents={localEvents.filter(quickPlayable)}
           chosen={chosen}
           onPick={(e) => {
             setEntering(e);
             setQuickMode(true);
             setScreen("entry");
           }}
+          onBlackjack={() => onBlackjackTournament?.(chosen ?? DEFAULT_PROFILE)}
           onBack={() => setScreen("title")}
         />
       )}
@@ -401,6 +415,7 @@ export function Menu({
           games={quickGames(events)}
           chosen={chosen ?? DEFAULT_PROFILE}
           onPlay={(game, setup, q) => onQuickGame?.(chosen ?? DEFAULT_PROFILE, game, setup, q)}
+          onBlackjack={(setup) => onBlackjack?.(chosen ?? DEFAULT_PROFILE, setup)}
           onBack={() => setScreen("title")}
         />
       )}
@@ -570,6 +585,18 @@ const TABLE_SWATCHES: readonly { readonly name: string; readonly felt: string }[
   { name: "black", felt: "#1c1e24" },
 ];
 const QUICK_GAME_KEY = "mcsop.quickGame";
+/** Blackjack's players at the table (and, `.on`, whether Blackjack was the last Quick Game picked). */
+const BLACKJACK_KEY = "mcsop.blackjack.players";
+/** The Fun games' rules in a line, under the table summary. */
+const FUN_RULES: Record<string, string> = {
+  SHORTDECK: "The 2s to 5s are out. Everyone antes, only the button posts a blind. A flush beats a full house; A-6-7-8-9 is a straight.",
+  PINEAPPLE: "Three hole cards. After the flop's betting, everyone throws one away.",
+  WATERMELON: "Four hole cards. Throw one away after the flop's betting and another after the turn's: Hold'em by the river.",
+  FUSION: "Starts as Hold'em: a third hole card after the flop's betting, a fourth after the turn's. The river is Omaha (exactly two).",
+  SWAP: "On your turn, on any street, swap your left card, your right card or both for new ones: each once a hand.",
+  SHOWTIME: "Folded hands go face up, not into the muck, for everyone still in to see.",
+  "NLH DB": "No-Limit Hold'em on two boards: each pot split, half to the best hand on each.",
+};
 type QuickGameChoice = QuickGameSetup & { readonly quality: Quality };
 const cap = (s: string) => s[0]!.toUpperCase() + s.slice(1);
 
@@ -597,22 +624,37 @@ function QuickGameScreen({
   games,
   chosen,
   onPlay,
+  onBlackjack,
   onBack,
 }: {
   games: readonly QuickGameDef[];
   chosen: Profile;
   onPlay: (game: QuickGameDef, setup: QuickGameSetup, quality: Quality) => void;
+  onBlackjack?: (setup: BlackjackSetup) => void;
   onBack: () => void;
 }) {
   const [choice, setChoice] = useState<QuickGameChoice>(() => lastQuickGame(games));
   const game = games.find((g) => g.code === choice.code) ?? games[0]!;
   const set = (change: Partial<QuickGameChoice>) => setChoice((c) => ({ ...c, ...change }));
-  const pickGame = (g: QuickGameDef) => set({ code: g.code, seats: g.seats });
+  /** Blackjack picked (it's no poker game: its own settings). */
+  const [bj, setBj] = useState(() => localStorage.getItem(BLACKJACK_KEY) !== null && localStorage.getItem(`${BLACKJACK_KEY}.on`) === "1");
+  const [bjPlayers, setBjPlayers] = useState(() => Math.max(1, Math.min(7, Number(localStorage.getItem(BLACKJACK_KEY)) || 5)));
+  const [bjStats, setBjStats] = useState(false);
+  const pickBlackjack = (on: boolean) => {
+    setBj(on);
+    localStorage.setItem(`${BLACKJACK_KEY}.on`, on ? "1" : "0");
+  };
+  const pickGame = (g: QuickGameDef) => {
+    pickBlackjack(false);
+    set({ code: g.code, seats: g.seats });
+  };
   const stakes =
     game.family === "Stud"
       ? `Ante ${game.level.ante} · bring-in ${game.level.smallBlind} · limits ${game.level.bigBlind}/${game.level.bigBlind * 2}`
       : game.code === "PLO BOMB POT"
         ? `Everyone antes ${game.level.ante} · flop with no betting · two boards`
+        : game.code === "SHORTDECK"
+        ? `Everyone antes ${game.level.ante} · button blind ${game.level.bigBlind} · 6 to ace`
         : `Blinds ${game.level.smallBlind}/${game.level.bigBlind}${rulesOf(game.code).doubleBoard ? " · two boards" : ""}${rulesOf(game.code).limit ? ` · limits ${game.level.bigBlind}/${game.level.bigBlind * 2}` : ""}${hasOptionalAnte(game) && choice.antes ? ` · big blind ante ${game.level.ante}` : ""}`;
   const start = () => {
     try {
@@ -635,21 +677,103 @@ function QuickGameScreen({
       <section className="qg-section">
         <h3>Game</h3>
         <div className="qg-families">
-          {(["Hold'em", "Omaha", "Stud", "Draw"] as const).map((family) => (
+          {(["Hold'em", "Omaha", "Stud", "Draw", "Fun"] as const).map((family) => (
             <div key={family} className={`qg-family family-${family.replace("'", "").toLowerCase()}`}>
               <div className="qg-family-name">{family}</div>
               {games
                 .filter((g) => g.family === family)
                 .map((g) => (
-                  <button key={g.code} className={`qg-game${g.code === game.code ? " on" : ""}`} onClick={() => pickGame(g)} aria-pressed={g.code === game.code}>
+                  <button key={g.code} className={`qg-game${!bj && g.code === game.code ? " on" : ""}`} onClick={() => pickGame(g)} aria-pressed={!bj && g.code === game.code}>
                     {g.name}
                   </button>
                 ))}
             </div>
           ))}
+          <div className="qg-family family-casino">
+            <div className="qg-family-name">Casino</div>
+            <button className={`qg-game${bj ? " on" : ""}`} onClick={() => pickBlackjack(true)} aria-pressed={bj}>
+              Blackjack
+            </button>
+          </div>
         </div>
       </section>
 
+      {bj ? (
+        <>
+          <div className="qg-settings">
+            <section className="qg-section">
+              <h3>Players at the table</h3>
+              <div className="quick-chips" role="radiogroup" aria-label="Players at the table">
+                {[1, 2, 3, 4, 5, 6, 7].map((n) => (
+                  <button
+                    key={n}
+                    role="radio"
+                    aria-checked={bjPlayers === n}
+                    className={bjPlayers === n ? "on" : ""}
+                    onClick={() => {
+                      setBjPlayers(n);
+                      localStorage.setItem(BLACKJACK_KEY, String(n));
+                    }}
+                  >
+                    {n === 1 ? "1 · just you" : n}
+                  </button>
+                ))}
+              </div>
+            </section>
+            <section className="qg-section">
+              <h3>Table colour</h3>
+              <div className="qg-swatches" role="radiogroup" aria-label="Table colour">
+                <button role="radio" aria-checked={choice.tableColor === null} className={`qg-swatch qg-swatch-random${choice.tableColor === null ? " on" : ""}`} onClick={() => set({ tableColor: null })} title="Random">
+                  ?
+                </button>
+                {TABLE_SWATCHES.map((s) => (
+                  <button
+                    key={s.name}
+                    role="radio"
+                    aria-checked={choice.tableColor === s.name}
+                    aria-label={cap(s.name)}
+                    title={cap(s.name)}
+                    className={`qg-swatch${choice.tableColor === s.name ? " on" : ""}`}
+                    style={{ background: s.felt }}
+                    onClick={() => set({ tableColor: s.name })}
+                  />
+                ))}
+              </div>
+            </section>
+          </div>
+          <div className="qg-summary">
+            <div className="qg-rules">
+              One deck · dealer stands on all 17s · blackjack pays 3 to 2 · double any two cards (after splits too) · split as often as you like · surrender · 5-card Charlie. Computer players play the book, and slip on close calls.
+            </div>
+            <b>Blackjack</b>, {bjPlayers === 1 ? "just you and the dealer" : `${bjPlayers} players`} · 100 bets every hand, one bet a hand
+          </div>
+          <button
+            className="menu-big-button"
+            onClick={() => {
+              try {
+                localStorage.setItem(QUICK_GAME_KEY, JSON.stringify(choice));
+              } catch {
+                /* this visit only */
+              }
+              onBlackjack?.({ players: bjPlayers, tableColor: choice.tableColor });
+            }}
+            autoFocus
+          >
+            Sit down
+          </button>
+          <button className="menu-back" onClick={() => setBjStats(true)}>
+            Your Blackjack stats
+          </button>
+          {bjStats && (
+            <div className="card-backdrop" onClick={() => setBjStats(false)}>
+              <div className="bj-stats-modal" onClick={(e) => e.stopPropagation()}>
+                <BlackjackStats profileId={chosen.id} name={fullName(chosen)} onClose={() => setBjStats(false)} />
+              </div>
+            </div>
+          )}
+        </>
+      ) : (
+      <>
       <div className="qg-settings">
         <section className="qg-section">
           <h3>Players at the table</h3>
@@ -720,11 +844,14 @@ function QuickGameScreen({
       </div>
 
       <div className="qg-summary">
+        {FUN_RULES[game.code] && <div className="qg-rules">{FUN_RULES[game.code]}</div>}
         <b>{game.name}</b>, {choice.seats === 2 ? "heads-up" : `${choice.seats}-handed`} · {stakes} · everyone back to {choice.bigBlinds} big blinds before every hand
       </div>
       <button className="menu-big-button" onClick={start} autoFocus>
         Sit down
       </button>
+      </>
+      )}
       <button className="menu-back" onClick={onBack}>
         ← Main menu
       </button>
@@ -734,13 +861,17 @@ function QuickGameScreen({
 
 function QuickTournament({
   events,
+  localEvents,
   chosen,
   onPick,
+  onBlackjack,
   onBack,
 }: {
   events: readonly EventDef[];
+  localEvents: readonly EventDef[];
   chosen: Profile | null;
   onPick: (e: EventDef) => void;
+  onBlackjack?: () => void;
   onBack: () => void;
 }) {
   const [family, setFamily] = useState<(typeof FAMILIES)[number]>("All");
@@ -748,7 +879,9 @@ function QuickTournament({
   const [search, setSearch] = useState("");
   const who = chosen ?? DEFAULT_PROFILE;
   const q = search.trim().toLowerCase();
-  const shown = events.filter(
+  // The Blackjack Tournament: a casino game, $100 to enter.
+  const blackjack = (family === "All" || family === "Casino") && PRICES[price]!.ok(ENTRY) && (!q || "blackjack tournament casino".includes(q));
+  const shown = [...localEvents, ...events].filter(
     (e) =>
       (family === "All" || FAMILY[e.game] === family) &&
       PRICES[price]!.ok(e.buyIn) &&
@@ -780,15 +913,28 @@ function QuickTournament({
         <input className="quick-search" placeholder="Search events or #number" value={search} onChange={(ev) => setSearch(ev.target.value)} aria-label="Search events" />
       </div>
       <div className="quick-count">
-        {shown.length} {shown.length === 1 ? "event" : "events"}
+        {shown.length + (blackjack ? 1 : 0)} {shown.length + (blackjack ? 1 : 0) === 1 ? "event" : "events"}
       </div>
       <div className="quick-grid">
+        {blackjack && (
+          <button className="quick-tile quick-tile-local family-casino" onClick={onBlackjack}>
+            <span className="quick-tile-top">
+              <span className="quick-tile-num">Casino</span>
+              <span className="quick-tile-family">Blackjack</span>
+            </span>
+            <span className="quick-tile-buyin">{money(ENTRY)}</span>
+            <span className="quick-tile-name">Blackjack Tournament</span>
+            <span className="quick-tile-meta">
+              {FIELD.toLocaleString("en-US")} entries · 10 rounds · {money(PRIZE_POOL)} in prizes
+            </span>
+          </button>
+        )}
         {shown.map((e) => {
           const name = e.name.replace(/^\$[\d,]+\s*/, "");
           return (
-            <button key={e.number} className={`quick-tile family-${(FAMILY[e.game] ?? "other").replace("'", "").toLowerCase()}`} onClick={() => onPick(e)}>
+            <button key={e.number} className={`quick-tile${isLocalEvent(e) ? " quick-tile-local" : ""} family-${(FAMILY[e.game] ?? "other").replace("'", "").toLowerCase()}`} onClick={() => onPick(e)}>
               <span className="quick-tile-top">
-                <span className="quick-tile-num">#{e.number}</span>
+                <span className="quick-tile-num">{isLocalEvent(e) ? "Local" : `#${e.number}`}</span>
                 <span className="quick-tile-family">{FAMILY[e.game] ?? ""}</span>
               </span>
               <span className="quick-tile-buyin">{money(e.buyIn)}</span>
@@ -799,7 +945,7 @@ function QuickTournament({
             </button>
           );
         })}
-        {!shown.length && <div className="quick-none">No events match. Try another game or buy-in.</div>}
+        {!shown.length && !blackjack && <div className="quick-none">No events match. Try another game or buy-in.</div>}
       </div>
       <button className="menu-back" onClick={onBack}>
         ← Main menu

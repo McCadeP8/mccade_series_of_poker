@@ -17,11 +17,14 @@ import type { EventDef } from "../events/library";
 import eventsCsv from "../../data/events/events.csv?raw";
 import structuresCsv from "../../data/events/structures.csv?raw";
 import headsUpCsv from "../../data/events/heads_up.csv?raw";
+import localEventsCsv from "../../data/events/local_events.csv?raw";
+import localStructuresCsv from "../../data/events/local_structures.csv?raw";
 import { gridHoleCards, sortDrawCards, sortHoleCards, sortStudCards } from "./sortCards";
 import { bestHighFive, describeLow, isDrawGame } from "../engine/games";
+import { discards } from "../engine/hand";
 import { acesHigh, describeDraw, DRAW_NAMES, drawRounds, drawStreetName, isSplitDraw, type DrawGame } from "../engine/draw";
 import { isStud, isStudLow, isUpCard } from "../engine/stud";
-import { eventOptions as libraryEventOptions, isTagTeam, parseCsv, PLAYABLE_GAMES, readLibrary } from "../events/library";
+import { eventOptions as libraryEventOptions, isLocalEvent, isTagTeam, parseCsv, PLAYABLE_GAMES, readLibrary } from "../events/library";
 import { estimatedCashLevel } from "../events/cashing";
 import { quickGameOptions, type QuickGameDef, type QuickGameSetup } from "../events/quickGames";
 import { recordAffinities, shrunkBb100, withChoicePrefs, type GameRecord } from "../game/dealersChoice";
@@ -44,6 +47,9 @@ import type { Player } from "../players/createPlayer";
 import { isExpertIn, playSkills, SPECIALTY_NAMES, specialtyOf } from "../players/expertise";
 import type { GameKind } from "../engine/games";
 import { countryCode } from "../players/names";
+import { CardView, RANK_LABEL, SUIT_SYMBOL } from "./CardView";
+import { Blackjack, type BlackjackSetup } from "./Blackjack";
+import { BlackjackTournament } from "./BlackjackTournament";
 import { PlayerCard, STATS } from "./PlayerCard";
 import { FinishScreen } from "./FinishScreen";
 import { Structure, tiers } from "./Structure";
@@ -249,7 +255,7 @@ function handLogLines(session: Session, withResult = true): LogLine[] {
   // "Hand 1.14 · 0:42:10–0:43:55": table 1's 14th hand, dealt and ended on the tournament clock.
   const times = session.handStartMs !== undefined ? ` · ${clockText(session.handStartMs)}${session.result ? `–${clockText(session.clockMs)}` : ""}` : "";
   const lines: LogLine[] = [{ key: `h${n}`, text: `Hand ${session.handLabel ?? n}${times}`, kind: "hand", hand: n }];
-  const positions = positionNames(hand.betting.players.length, hand.betting.button);
+  const positions = positionNames(hand.betting.players.length, hand.betting.button, hand.config.game === "shortDeck");
   const nameOf = (seat: number) => session.players[session.seats[seat]!]!.name;
   // Stud has no blinds or fixed positions: who acts first goes by the cards.
   const who = (seat: number) => (isStud(hand.config.game) ? nameOf(seat) : `${positions[seat]} ${nameOf(seat)}`);
@@ -264,7 +270,7 @@ function handLogLines(session: Session, withResult = true): LogLine[] {
       lines.push({ key: `${n}s${index}`, text: streetName(street), kind: "street" });
     }
     const took = session.turnMs[index];
-    lines.push({ key: `${n}a${index}`, text: `${who(record.seat)}: ${actionText(record)}`, took: took ? `${(took / 1000).toFixed(1)}s` : undefined });
+    lines.push({ key: `${n}a${index}`, text: `${who(record.seat)}: ${actionText(record, hand.config.game)}`, took: took ? `${(took / 1000).toFixed(1)}s` : undefined });
   });
   const result = withResult ? session.result : null;
   if (result) {
@@ -394,6 +400,12 @@ const FIXED_FIELD = (() => {
 const BIG = new URLSearchParams(window.location.search).get("event") === "1000";
 /** The event library (`data/events`): McCade's event and structure sheets. */
 const LIBRARY = readLibrary(eventsCsv, structuresCsv, headsUpCsv);
+/** Quick Tournament's local events (`data/events/local_*.csv`, numbered from 1001): played for fun, never on the series schedule. */
+const LOCAL = readLibrary(localEventsCsv, localStructuresCsv);
+/** Every event you can sit down in: the series', then the local ones. */
+const ALL_EVENTS: readonly EventDef[] = [...LIBRARY.events, ...LOCAL.events];
+/** "Event #12 · name" for a series event; a local event is just its name. */
+const eventTitle = (e: EventDef) => (isLocalEvent(e) ? e.name : `Event #${e.number} · ${e.name}`);
 /** Every event in the sheet for the schedule: the library's details where it has them, "coming soon" otherwise. */
 const CALENDAR: CalendarEvent[] = parseCsv(eventsCsv)
   .map((row) => Number(row.event))
@@ -407,7 +419,7 @@ const CALENDAR: CalendarEvent[] = parseCsv(eventsCsv)
 /** ?event=2 plays event #2 from the library (any number but 1000, which is the big test event). */
 let LIBRARY_EVENT = (() => {
   const n = Number(new URLSearchParams(window.location.search).get("event"));
-  return n === 1000 ? null : (LIBRARY.events.find((e) => e.number === n) ?? null);
+  return n === 1000 ? null : (ALL_EVENTS.find((e) => e.number === n) ?? null);
 })();
 
 /** Who you play as and which event: set by the menu before the table opens. */
@@ -503,7 +515,7 @@ export interface SavedGame {
 export async function loadSavedGame(): Promise<SavedGame | null> {
   const saved = await readSave<SavedGame>();
   if (!saved || saved.version !== 1 || !saved.tour) return null;
-  if (saved.eventNumber !== null && !LIBRARY.events.some((e) => e.number === saved.eventNumber)) return null;
+  if (saved.eventNumber !== null && !ALL_EVENTS.some((e) => e.number === saved.eventNumber)) return null;
   return saved;
 }
 
@@ -515,6 +527,7 @@ export const SKIP_MENU = (() => {
   const params = new URLSearchParams(window.location.search);
   return ["event", "field", "autopilot", "seed", "days", "flights", "max", "table", "quality", "bank", "sounds"].some((k) => params.has(k));
 })();
+if (LOCAL.problems.length > 0) console.warn(`Local events: ${LOCAL.problems.join("\n")}`);
 if (LIBRARY.problems.length > 0) console.warn(`Event library: ${LIBRARY.problems.length} problems\n${LIBRARY.problems.join("\n")}`);
 /** ?days=2,2 sets how many levels each day plays (testing; Day 1 must last until late registration closes). */
 /** The event table colours, each one colour throughout. Every final table is the championship gold instead. */
@@ -627,23 +640,8 @@ function saveHandLog(session: Session): void {
   URL.revokeObjectURL(link.href);
 }
 
-const SUIT_SYMBOL ={ c: "♣", d: "♦", h: "♥", s: "♠" } as const;
-const RANK_LABEL: Record<number, string> = { 10: "10", 11: "J", 12: "Q", 13: "K", 14: "A" };
 
-function CardView({ card, small, className = "", style }: { card?: Card; small?: boolean; className?: string; style?: CSSProperties }) {
-  const size = small ? " card-small" : "";
-  const extra = className ? ` ${className}` : "";
-  if (!card) return <span className={`card card-back${size}${extra}`} style={style} aria-label="Face-down card" />;
-  const rank = RANK_LABEL[card.rank] ?? String(card.rank);
-  return (
-    <span className={`card suit-${card.suit}${size}${extra}`} style={style} aria-label={`${rank} of ${card.suit}`}>
-      <span className="card-rank">{rank}</span>
-      <span className="card-suit">{SUIT_SYMBOL[card.suit]}</span>
-    </span>
-  );
-}
-
-function actionText(record: ActionRecord): string {
+function actionText(record: ActionRecord, game?: GameKind): string {
   const allIn = record.allIn ? ", all-in" : "";
   switch (record.type) {
     case "fold":
@@ -660,6 +658,9 @@ function actionText(record: ActionRecord): string {
     case "bringIn":
       return `Bring-in ${chips(record.amount)}${allIn}`;
     case "draw":
+      // Swap Hold'em's swaps and Pineapple's (and Watermelon's) discards are draws too.
+      if (game === "swap") return record.drew === 2 ? "Swaps both cards" : `Swaps the ${record.discard === 1 ? "left" : "right"} card`;
+      if (discards(game)) return "Throws a card away";
       return record.drew ? `Draws ${record.drew}` : "Stands pat";
   }
 }
@@ -779,6 +780,10 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   /** On the menu, or at the table (each start gets a fresh table). */
   const [playing, setPlaying] = useState<number | null>(SKIP_MENU ? 1 : null);
+  /** At a Blackjack table (Quick Game): who, and the table chosen. */
+  /** In the Blackjack Tournament: who. */
+  const [bjTournament, setBjTournament] = useState<Profile | null>(null);
+  const [blackjack, setBlackjack] = useState<{ readonly profile: Profile; readonly setup: BlackjackSetup } | null>(null);
   /** Continuing a saved event: its save, until the table has it. */
   const [resume, setResume] = useState<SavedGame | null>(null);
   /** The saved event offered on the title screen (read again each time the menu opens). */
@@ -786,7 +791,7 @@ export function App() {
   /** Registering from the live series: the table the world has ready. */
   const [worldStart, setWorldStart] = useState<WorldStart | null>(null);
   /** Where the menu opens: the title, or the schedule when you come back from an event. */
-  const [menuAt, setMenuAt] = useState<"title" | "events">("title");
+  const [menuAt, setMenuAt] = useState<"title" | "events" | "quick">("title");
   useEffect(() => {
     if (playing !== null) return;
     let live = true;
@@ -798,10 +803,38 @@ export function App() {
   useEffect(() => {
     loadPlayerPool().then(setPool, (e: unknown) => setError(String(e)));
   }, []);
+  // The Blackjack Tournament (Quick Tournament).
+  if (bjTournament)
+    return (
+      <BlackjackTournament
+        hero={{ name: fullName(bjTournament), country: bjTournament.country, colors: { main: bjTournament.primary, accent: bjTournament.secondary } }}
+        pool={pool}
+        profileId={bjTournament.id}
+        onQuit={() => {
+          setMenuAt("quick");
+          setBjTournament(null);
+        }}
+      />
+    );
+  // Blackjack (Quick Game): its own table, outside the poker game.
+  if (blackjack)
+    return (
+      <Blackjack
+        hero={{ name: fullName(blackjack.profile), country: blackjack.profile.country, colors: { main: blackjack.profile.primary, accent: blackjack.profile.secondary } }}
+        pool={pool}
+        setup={blackjack.setup}
+        profileId={blackjack.profile.id}
+        onQuit={() => {
+          setMenuAt("title");
+          setBlackjack(null);
+        }}
+      />
+    );
   if (playing === null)
     return (
       <Menu
         events={LIBRARY.events}
+        localEvents={LOCAL.events}
         calendar={CALENDAR}
         initialScreen={menuAt}
         pool={pool}
@@ -812,6 +845,14 @@ export function App() {
           setResume(null);
           setPlaying(Date.now());
         }}
+        onBlackjackTournament={(profile) => {
+          setBjTournament(profile);
+          setPlaying(null);
+        }}
+        onBlackjack={(profile, setup) => {
+          setBlackjack({ profile, setup });
+          setPlaying(null);
+        }}
         onQuickGame={(profile, game, setup, quality) => {
           chooseQuickGame(profile, game, setup);
           QUALITY = quality;
@@ -820,7 +861,7 @@ export function App() {
           setPlaying(Date.now());
         }}
         onContinue={(saved) => {
-          chooseHero(saved.profile, LIBRARY.events.find((e) => e.number === saved.eventNumber) ?? null, saved.entryMs, saved.quick === true);
+          chooseHero(saved.profile, ALL_EVENTS.find((e) => e.number === saved.eventNumber) ?? null, saved.entryMs, saved.quick === true);
           QUALITY = saved.quality;
           setWorldStart(null);
           setResume(saved);
@@ -1638,6 +1679,12 @@ function Game({
   // turn, then the river, each after a longer wait.
   const stud = isStud(hand.config.game);
   const draw = isDrawGame(hand.config.game);
+  // Quick Game's Hold'em variants: Pineapple and Watermelon throw cards away, Swap Hold'em swaps them,
+  // Showtime turns folded hands face up, Short Deck has one blind (the button's) and antes from everyone.
+  const discarding = discards(hand.config.game);
+  const swapGame = hand.config.game === "swap";
+  const showtime = QUICK_GAME?.game.code === "SHOWTIME";
+  const shortDeck = hand.config.game === "shortDeck";
   const runoutFrom = useMemo(() => {
     // Stud has no board to run out: the cards to come are dealt to the players at once. Draw games have no board at all.
     if (!result || betting.status !== "showdown" || stud || draw) return null;
@@ -2554,7 +2601,7 @@ function Game({
       <header className="top-bar">
         <div className="top-title">
           <h1>McCade's Series of Poker</h1>
-          {LIBRARY_EVENT && <span className="event-name">Event #{LIBRARY_EVENT.number} · {LIBRARY_EVENT.name}</span>}
+          {LIBRARY_EVENT && <span className="event-name">{eventTitle(LIBRARY_EVENT)}</span>}
           {QUICK_GAME && <span className="event-name">Quick Game · {QUICK_GAME.game.name}</span>}
         </div>
         <div className="tournament-info">
@@ -2570,6 +2617,8 @@ function Game({
             {mixNow ? `${mixGameName(mixNow)} · ` : draw && `${DRAW_NAMES[hand.config.game as DrawGame]} · `}
             {options.bombPot
               ? `Bomb pot · Ante ${plain(blinds.ante)} each · Two boards`
+              : shortDeck
+              ? `Ante ${plain(blinds.ante)} each · Button blind ${plain(blinds.bigBlind)}`
               : stud
               ? `Ante ${plain(blinds.ante)} · Bring-in ${plain(blinds.smallBlind)} · Limits ${plain(blinds.bigBlind)}/${plain(blinds.bigBlind * 2)}`
               : `Blinds ${plain(blinds.smallBlind)}/${plain(blinds.bigBlind)} · ${limitNow ? `Limits ${plain(blinds.bigBlind)}/${plain(blinds.bigBlind * 2)}` : `Ante ${plain(blinds.ante)}`}`}
@@ -2722,6 +2771,8 @@ function Game({
             <div className="level-clock-blinds">
               {options.bombPot
                 ? `ante ${plain(blinds.ante)} each`
+                : shortDeck
+                ? `button ${plain(blinds.bigBlind)} · ante ${plain(blinds.ante)} each`
                 : stud
                 ? `${plain(blinds.bigBlind)} / ${plain(blinds.bigBlind * 2)} · ante ${plain(blinds.ante)} · bring-in ${plain(blinds.smallBlind)}`
                 : `${plain(blinds.smallBlind)} / ${plain(blinds.bigBlind)} · ${limitNow ? `limits ${plain(blinds.bigBlind)} / ${plain(blinds.bigBlind * 2)}` : `ante ${plain(blinds.ante)}`}`}
@@ -2842,7 +2893,8 @@ function Game({
             const stack = shownResult || !state ? player.stack : state.stack + refundOf(handSeat);
             const action = dealtIn ? lastAction.get(handSeat) : undefined;
             // Cards are tabled at a showdown, and as soon as an all-in runout starts.
-            const reveal = dealtIn && (tableSeat === HERO || ((showdown || runningOut) && !state!.folded));
+            // Showtime: a folded hand goes face up for everyone.
+            const reveal = dealtIn && (tableSeat === HERO || ((showdown || runningOut) && !state!.folded) || (showtime && state!.folded));
             const holeCount = hand.holeCards[handSeat]?.length ?? 2;
             // Omaha's four or five cards go out faster, so a deal takes about as long as Hold'em's two.
             const dealStep = (DEAL_STEP * 2) / holeCount;
@@ -2949,7 +3001,7 @@ function Game({
                 : rank
                 ? `${describeHand(rank)}${result!.lows?.[handSeat] ? ` · ${describeLow(result!.lows[handSeat]!)}` : ""}`
                 : action
-                  ? actionText(action)
+                  ? actionText(action, hand.config.game)
                   : stack === 0 && dealtIn
                     ? "All-in"
                     : " ";
@@ -3006,7 +3058,7 @@ function Game({
                         const n = session.seats.length;
                         const order = round * n + ((handSeat - session.seats.indexOf(session.button) - 1 + n) % n);
                         // Draw games: a card thrown away is replaced by a new one dealt in from the middle.
-                        const swaps = draw ? swapsAt(handSeat, round) : 0;
+                        const swaps = draw || swapGame ? swapsAt(handSeat, round) : 0;
                         const style = {
                           "--dx": `${table.cx - seatPoint.x}px`,
                           "--dy": `${table.cy - seatPoint.y}px`,
@@ -3017,7 +3069,7 @@ function Game({
                             key={`${session.handNumber}-${round}-${swaps}`}
                             card={reveal ? hand.holeCards[handSeat]![round] : undefined}
                             small={tableSeat !== HERO}
-                            className={(state!.folded ? "deal-in muck" : "deal-in") + highlight(reveal ? hand.holeCards[handSeat]![round] : undefined, tableSeat)}
+                            className={(state!.folded ? (showtime ? "deal-in showtime-folded" : "deal-in muck") : "deal-in") + highlight(reveal ? hand.holeCards[handSeat]![round] : undefined, tableSeat)}
                             style={style}
                           />
                         );
@@ -3057,6 +3109,21 @@ function Game({
                               style={{ translate: `calc(${shift} * var(--sort-step, calc(100% + 4px))) ${idle ? "10px" : "0px"}`, zIndex: round + shift, transitionDelay: (betting.drawsDone ?? 0) > 0 ? `${SORT_AFTER_BOARD_MS}ms` : "0ms" }}
                             >
                               {slot}
+                            </span>
+                          );
+                        }
+                        if (tableSeat === HERO && canDraw && discarding) {
+                          // Crazy Pineapple and Watermelon: click the card to throw away.
+                          const chosen = pickedNow.includes(round);
+                          return (
+                            <span
+                              key={`${session.handNumber}-${round}`}
+                              className={`draw-slot${chosen ? " draw-chosen" : ""}`}
+                              style={{ cursor: "pointer" }}
+                              onClick={() => setPicked({ key: pickKey, cards: chosen ? [] : [round] })}
+                              title={chosen ? "Keep this card" : "Throw this card away"}
+                            >
+                              {card}
                             </span>
                           );
                         }
@@ -3565,11 +3632,11 @@ function Game({
       )}
       {showRules && (
         <Rules
-          start={ruleIdFor(mixNow ?? tour.options)}
+          start={QUICK_GAME?.game.code === "SHOWTIME" ? "showtime" : ruleIdFor(mixNow ?? tour.options)}
           here={
             tour.options.rotation?.length
               ? [...new Set([...normalizeRotation(tour.options.rotation, tour.options).map(ruleIdFor), tour.options.dealersChoice ? "dealersChoice" : "mixed"])]
-              : [ruleIdFor(tour.options)]
+              : [QUICK_GAME?.game.code === "SHOWTIME" ? "showtime" : ruleIdFor(tour.options)]
           }
           onClose={() => setShowRules(false)}
         />
@@ -3666,7 +3733,7 @@ function Game({
             event={
               LIBRARY_EVENT
                 ? {
-                    title: `Event #${LIBRARY_EVENT.number} · ${LIBRARY_EVENT.name}`,
+                    title: eventTitle(LIBRARY_EVENT),
                     status: `${dayLabel}Level ${session.levelIndex + 1} · ${stud ? `Limits ${plain(blinds.bigBlind)}/${plain(blinds.bigBlind * 2)}` : `Blinds ${plain(blinds.smallBlind)}/${plain(blinds.bigBlind)}`}`,
                   }
                 : undefined
@@ -3856,7 +3923,18 @@ function Game({
             onTag={() => setTourState(requestTag(tour, HERO))}
           />
         )}
-        {canDraw && heroHandSeat >= 0 && (
+        {canDraw && heroHandSeat >= 0 && discarding && (
+          // Crazy Pineapple and Watermelon: one card goes, nothing comes back.
+          <div className="action-bar draw-bar">
+            <div className="action-buttons">
+              <button className="btn btn-call" disabled={pickedNow.length !== 1} onClick={() => act(session, { type: "draw", discard: pickedNow.slice(0, 1) })}>
+                Throw away
+              </button>
+            </div>
+            <span className="draw-hint">Click the card you want to throw away.</span>
+          </div>
+        )}
+        {canDraw && heroHandSeat >= 0 && !discarding && (
           // Your draw: the cards you've clicked go, as many new ones come.
           <div className="action-bar draw-bar">
             <div className="action-buttons">
@@ -3868,6 +3946,16 @@ function Game({
             <span className="draw-hint">
               {betting.draws === 1 ? "The only draw." : `Draw ${(betting.drawsDone ?? 0) + 1} of ${betting.draws}.`} Click the cards you want to throw away.
             </span>
+          </div>
+        )}
+        {heroToAct && legal && !legal.draw && heroHandSeat >= 0 && !!legal.canSwap?.length && (
+          // Swap Hold'em: throw a card away for a new one before you act (each place once a hand).
+          <div className="swap-bar">
+            {legal.canSwap.map((i) => (
+              <button key={i} className="btn btn-swap" onClick={() => act(session, { type: "draw", discard: [i] })}>
+                Swap {i === 0 ? "left" : "right"} card
+              </button>
+            ))}
           </div>
         )}
         {heroToAct && legal && !legal.draw && heroHandSeat >= 0 && (

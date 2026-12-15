@@ -138,6 +138,7 @@ const BOMB_POT_SKILLS: readonly SkillName[] = ["foldToBets", "aggression", "bluf
 export const GAME_WEIGHT: Record<StatGame, number> = {
   holdem: 1, omahaBomb: 0.5, omaha: 0.5, omaha8: 0.5, omaha5: 0.5, bigO: 0.5, stud: 0.5, stud8: 0.5, razz: 0.5, draw27: 0.5, triple27: 0.5, tripleA5: 0.5, badugi: 0.5,
   studHL: 0.5, razz27: 0.5, draw5: 0.5, badeucy: 0.5, badacey: 0.5,
+  shortDeck: 0.5, pineapple: 0.5, fusion: 0.5, swap: 0.5, watermelon: 0.5,
 };
 
 /**

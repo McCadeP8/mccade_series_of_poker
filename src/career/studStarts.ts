@@ -196,12 +196,14 @@ function handClassOf(cards: readonly Card[]): string {
 /** The games the career page knows, by the hand log's name for them. */
 export const VARIANT_GAME: Record<string, GameKind> = {
   NLHE: "holdem", LHE: "holdem", PLHE: "holdem", STUDHL: "studHL", RAZZ27: "razz27", PL27TD: "triple27", "5CD": "draw5", BADEUCY: "badeucy", BADACEY: "badacey", PLO: "omaha", PLO8: "omaha8", LO: "omaha", O8: "omaha8", PLO5: "omaha5", BIGO: "bigO", STUD: "stud", STUD8: "stud8", RAZZ: "razz", "27SD": "draw27", "27TD": "triple27", A5TD: "tripleA5", BADUGI: "badugi",
+  SHORTDECK: "shortDeck", PINEAPPLE: "pineapple", FUSION: "fusion", SWAP: "swap", WATERMELON: "watermelon",
 };
 
 /** Names for each game on the career page. */
 export const GAME_NAMES: Record<GameKind, string> = {
   holdem: "Hold'em", omaha: "Omaha", omaha8: "Omaha Hi-Lo", omaha5: "5-card PLO", bigO: "Big O", stud: "Stud", stud8: "Stud Hi-Lo", razz: "Razz", draw27: "2-7 Single Draw", triple27: "2-7 Triple Draw", tripleA5: "A-5 Triple Draw", badugi: "Badugi",
   studHL: "Stud Hi-Lo Regular", razz27: "2-7 Razz", draw5: "Five-Card Double Draw", badeucy: "Badeucy", badacey: "Badacey",
+  shortDeck: "Short Deck", pineapple: "Crazy Pineapple", fusion: "Pot-Limit Fusion", swap: "Swap Hold'em", watermelon: "Watermelon",
 };
 
 /** Names for each game in the analytics, a PLO bomb pot apart from PLO. */

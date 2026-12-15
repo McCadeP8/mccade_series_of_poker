@@ -6,7 +6,7 @@
  */
 import type { GameKind } from "../engine/games";
 
-export type RuleFamily = "Basics" | "Hold'em" | "Omaha" | "Stud" | "Draw" | "Mixed";
+export type RuleFamily = "Basics" | "Hold'em" | "Omaha" | "Stud" | "Draw" | "Mixed" | "Fun" | "Casino";
 
 export interface RuleSection {
   readonly title: string;
@@ -566,15 +566,229 @@ export const RULES: readonly RuleTopic[] = [
       },
     ],
   },
+
+  // ------------------------------------------------------------------ fun (Quick Game only)
+  {
+    id: "shortDeck",
+    name: "Short Deck Hold'em",
+    family: "Fun",
+    short: "Hold'em with the 2s to 5s taken out: 36 cards, antes and a button blind.",
+    nuts: "As Ks Qs Js Ts",
+    sections: [
+      {
+        title: "The deck and the deal",
+        text: [
+          "Every 2, 3, 4 and 5 is out of the deck, leaving 36 cards: six to ace in each suit. The deal is Hold'em's: two cards each, then the flop, the turn and the river.",
+        ],
+      },
+      {
+        title: "Antes and the button blind",
+        text: [
+          "Every player puts in an ante, and only the player on the button posts a blind. There's no small or big blind.",
+          "Before the flop the action starts with the player on the button's left, and the button acts last (with the option to raise, like a big blind). After the flop it goes as in Hold'em, starting left of the button.",
+        ],
+      },
+      {
+        title: "Hand rankings",
+        text: [
+          "- A flush beats a full house. With only nine cards of each suit, flushes are harder to make. [Ah Jh 9h 7h 6h] beats [Kc Kd Ks 9c 9d]",
+          "- A-6-7-8-9 is a straight, the lowest one (the ace plays low, filling in for the missing 5). A-K-Q-J-T is still the highest. [9s 8h 7c 6d As]",
+          "- Everything else ranks as in Hold'em.",
+        ],
+      },
+    ],
+  },
+  {
+    id: "pineapple",
+    name: "Crazy Pineapple",
+    family: "Fun",
+    short: "Hold'em with three hole cards: throw one away after the flop's betting.",
+    nuts: "As Ks Qs Js Ts",
+    sections: [
+      {
+        title: "How a hand goes",
+        text: [
+          "Each player gets three cards face down, and there's a round of betting as in Hold'em. Then the flop comes and there's another round of betting.",
+          "Once the flop's betting is over, everyone still in throws one of their three cards away, in turn from the button's left. Nothing comes back: from the turn on it's Hold'em with two cards each.",
+          "If players are all-in early, the discard still happens once the flop is out, before the turn is dealt.",
+        ],
+      },
+      {
+        title: "Winning",
+        text: ["As in Hold'em: the best five of your two cards and the five on the board. " + HIGH_RANKS],
+      },
+    ],
+  },
+  {
+    id: "watermelon",
+    name: "Watermelon",
+    family: "Fun",
+    short: "Fusion backwards: start with four hole cards, throw one away after the flop's betting and one after the turn's.",
+    nuts: "As Ks Qs Js Ts",
+    sections: [
+      {
+        title: "How a hand goes",
+        text: [
+          "Each player gets four cards face down. There's a round of betting before the flop and another on the flop, as in Hold'em.",
+          "Once the flop's betting is over, everyone still in throws one card away (nothing comes back), leaving three. The turn comes, there's a round of betting, and everyone throws another one away, leaving two.",
+          "The river is plain Hold'em: two cards each, five on the board.",
+        ],
+      },
+      {
+        title: "Winning",
+        text: ["The best five of your two cards and the board, using both, one or none of your own, as in Hold'em. " + HIGH_RANKS],
+      },
+    ],
+  },
+  {
+    id: "fusion",
+    name: "Pot-Limit Fusion",
+    family: "Fun",
+    short: "Starts as Hold'em, finishes as Omaha: a third hole card after the flop, a fourth after the turn.",
+    nuts: "As Ks Qs Js Ts",
+    sections: [
+      {
+        title: "How a hand goes",
+        text: [
+          "Each player gets two cards, and the pre-flop and flop betting go as in Hold'em.",
+          "Once the flop's betting is over, everyone still in gets a third hole card with the turn. Once the turn's betting is over, they get a fourth with the river. By the river it's Omaha.",
+          "All the betting is pot-limit.",
+        ],
+      },
+      {
+        title: "Winning",
+        text: ["At the showdown it's Omaha's rule: your best five cards use exactly two of your four hole cards and exactly three from the board. " + HIGH_RANKS],
+      },
+    ],
+  },
+  {
+    id: "swap",
+    name: "Swap Hold'em",
+    family: "Fun",
+    short: "Hold'em where you can swap either hole card for a new one, once each per hand.",
+    nuts: "As Ks Qs Js Ts",
+    sections: [
+      {
+        title: "Swapping",
+        text: [
+          "It's No-Limit Hold'em, except that on your turn, on any street (pre-flop, flop, turn or river), you can throw your left card away for a new one from the deck, your right card, or both.",
+          "Each of the two places can be swapped once a hand. A swap doesn't use your turn: you still check, bet, call, raise or fold after it. Everyone sees that you swapped, but not what you threw away or what you got.",
+        ],
+      },
+      {
+        title: "Winning",
+        text: ["As in Hold'em: the best five of your two cards and the five on the board. " + HIGH_RANKS],
+      },
+    ],
+  },
+  {
+    id: "showtime",
+    name: "Showtime Hold'em",
+    family: "Fun",
+    short: "Hold'em where folded hands go face up, for everyone still in to see.",
+    nuts: "As Ks Qs Js Ts",
+    sections: [
+      {
+        title: "Folding face up",
+        text: [
+          "It's No-Limit Hold'em, except that a folded hand isn't mucked: it's turned face up in front of the player, so everyone still in the hand can see those cards are gone.",
+          "Everything else (the deal, the betting, the showdown) is Hold'em's.",
+        ],
+      },
+    ],
+  },
+  {
+    id: "holdemDoubleBoard",
+    name: "Double Board Hold'em",
+    family: "Fun",
+    short: "No-Limit Hold'em on two boards, each pot split in half: one half for each board.",
+    nuts: "As Ks Qs Js Ts",
+    sections: [
+      {
+        title: "Two boards",
+        text: [
+          "Two separate boards are dealt (two flops, turns and rivers), and the betting goes as one hand of No-Limit Hold'em.",
+          "At the showdown each pot is split in half: one half to the best hand on the top board, one to the best on the bottom. Your hand on each board is the best five of your two cards and that board. Win both and you scoop.",
+        ],
+      },
+    ],
+  },
+  // ------------------------------------------------------------------ casino
+  {
+    id: "blackjack",
+    name: "Blackjack",
+    family: "Casino",
+    short: "Beat the dealer: get closer to 21 than the dealer without going over. One deck, and the rules are the player's friends.",
+    nuts: "As Kh",
+    sections: [
+      {
+        title: "The table",
+        text: [
+          "Up to seven players play against the house; the dealer deals and plays the house's hand, and never sits in a seat. In Quick Game everyone sits with 100 bets before every round and bets exactly one.",
+          "One deck, shuffled again when fewer than 20 cards are left. The 1st button moves one player to the left each round, and that player is dealt to and acts first.",
+        ],
+      },
+      {
+        title: "Counting a hand",
+        text: [
+          "Cards 2 to 10 count their number, jacks, queens and kings count 10, and an ace counts 11 or 1, whichever is better. A hand with an ace counted as 11 is soft (ace-6 is soft 17); one without is hard.",
+          "An ace and a ten-card as your first two cards is a blackjack, and beats any other 21.",
+        ],
+      },
+      {
+        title: "The deal",
+        text: [
+          "Everyone gets two cards face up; the dealer gets one face up and one face down (the hole card).",
+          "If the dealer shows an ace, each player may take insurance first: a side bet of up to half the bet that the hole card is a ten. It pays 2 to 1. With a blackjack of your own it's even money: take it and you're paid 1 to 1 whatever the dealer has.",
+          "If the dealer shows an ace or a ten, the dealer checks the hole card. With a blackjack, the dealer turns it over at once and the round is over: everyone loses one bet, except a player with a blackjack too (a push).",
+        ],
+      },
+      {
+        title: "Your play",
+        text: [
+          "Hit: take another card. Stand: keep what you have. Go over 21 and you bust and lose at once, even if the dealer busts afterwards.",
+          "Double down: on any first two cards (and after splitting), double your bet and take exactly one more card.",
+          "Split: two cards of the same value (any two tens count) become two hands, a second bet on the new one, each drawing its own second card. Split again as often as you like, aces included, and play each hand out (split aces can be hit too).",
+          "Surrender: on your first two cards, give up half your bet and keep the other half (after the dealer has checked for blackjack).",
+          "5-card Charlie: five cards without busting wins at once, paid 1 to 1.",
+        ],
+      },
+      {
+        title: "The dealer and the payouts",
+        text: [
+          "When everyone has played, the dealer turns over the hole card and draws to 16 and stands on every 17, soft 17 included. The dealer has no choices.",
+          "Beat the dealer's total (or stand while the dealer busts) and you win 1 to 1. A tie is a push: your bet comes back. A blackjack pays 3 to 2 (a hand made after a split is just 21).",
+        ],
+      },
+      {
+        title: "The book",
+        text: [
+          "For every hand against every dealer up card there is one best play: basic strategy, the book. With these rules the book loses only a few cents per $100 bet. The computer players play it, and now and then slip on the close calls (16 against a 10, soft 18 against a 9, a pair of 9s against a 7). Turn on Show the book play to see it as you play, and your Blackjack stats show every time you left it.",
+          "The book never takes insurance: it is a losing bet unless you count cards.",
+        ],
+      },
+      {
+        title: "The Blackjack Tournament",
+        text: [
+          "A Quick Tournament: 10,122 players at $100 each, ten rounds at tables of seven. Every round you start again with the round's chips (1,000 in round 1, up to 10,000 at the final table) and bet any multiple of the round's minimum, up to all your chips: there's no max.",
+          "A round is 29 hands. The 1st button moves a seat every hand, so in a full table everyone bets first four times in the first 28. On those hands the bets go down in order from the button, everyone seeing the bets before theirs; then the hand is dealt and played out, player by player in the same order, and the dealer plays and settles before the next hand.",
+          "Hand 29 is played in the dark: everyone bets and plays without seeing anyone else's bet or cards, and it's all shown once the dealer is done.",
+          "You're out of the round when you can't make the minimum bet. The top three at each table go on (or the last three with chips, if a table gets down to three), plus a few wildcards so the next round's tables fill: the 4th places with the most chips.",
+          "Ties for 3rd place, for the last wildcard, or for any place at the final table are settled by sudden death: the tied players play one more hand, each starting from the tied chips, with blind bets and in the dark. Most chips after it wins; level again, they play again.",
+          "Everyone knocked out from round 3 on is paid, more each round, and the final table plays for 1st to 7th. You don't need to win your table, just finish in the top three: late in a round, bet for the standings, not the cards.",
+        ],
+      },
+    ],
+  },
 ];
 
-export const RULE_FAMILIES: readonly RuleFamily[] = ["Basics", "Hold'em", "Omaha", "Stud", "Draw", "Mixed"];
+export const RULE_FAMILIES: readonly RuleFamily[] = ["Basics", "Hold'em", "Omaha", "Stud", "Draw", "Mixed", "Fun", "Casino"];
 
 /** The page for the game being dealt (one of the rule topic ids). */
 export function ruleIdFor(g: { game?: GameKind; doubleBoard?: boolean; bombPot?: boolean } | null | undefined): string {
   if (!g) return "holdem";
   if (g.bombPot) return "bombPot";
-  if (g.doubleBoard) return "doubleBoard";
+  if (g.doubleBoard) return (g.game ?? "holdem") === "holdem" ? "holdemDoubleBoard" : "doubleBoard";
   const game = g.game ?? "holdem";
   return RULES.some((r) => r.id === game) ? game : "holdem";
 }

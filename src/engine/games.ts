@@ -5,7 +5,7 @@
  * high, high-low 8 or better, and Razz.
  */
 import type { Card } from "./cards";
-import { bestFive, rankHand, scoreFive, type HandRank } from "./handRank";
+import { bestFive, rankHand, rankShortDeck, scoreFive, type HandRank } from "./handRank";
 
 /**
  * holdem: two hole cards. omaha: four, high hand only. omaha8: four, the pot
@@ -21,7 +21,25 @@ import { bestFive, rankHand, scoreFive, type HandRank } from "./handRank";
 export type GameKind =
   | "holdem" | "omaha" | "omaha8" | "omaha5" | "bigO"
   | "stud" | "stud8" | "studHL" | "razz" | "razz27"
-  | "draw27" | "triple27" | "tripleA5" | "badugi" | "draw5" | "badeucy" | "badacey";
+  | "draw27" | "triple27" | "tripleA5" | "badugi" | "draw5" | "badeucy" | "badacey"
+  | "shortDeck" | "pineapple" | "fusion" | "swap" | "watermelon";
+
+/**
+ * Quick Game's Hold'em variants:
+ * - shortDeck: Short Deck Hold'em. The 2s to 5s are out (36 cards); everyone
+ *   antes and only the button posts a blind; a flush beats a full house, and
+ *   A-6-7-8-9 is the lowest straight.
+ * - pineapple: Crazy Pineapple. Three hole cards; everyone still in throws one
+ *   away after the flop's betting.
+ * - fusion: Pot-Limit Fusion. Two hole cards, a third after the flop's betting
+ *   and a fourth after the turn's: by the river it's Omaha (exactly two).
+ * - watermelon: Fusion backwards. Four hole cards; everyone still in throws
+ *   one away after the flop's betting and another after the turn's, so the
+ *   river is Hold'em (any of the two, or none).
+ * - swap: Swap Hold'em. On your turn, on any street, you may throw away your
+ *   left card, your right card or both for new ones: each place once a hand.
+ */
+export const isHoldemVariant = (game: GameKind = "holdem") => game === "shortDeck" || game === "pineapple" || game === "fusion" || game === "swap" || game === "watermelon";
 
 /** The draw games (`draw.ts`): no board, cards swapped between betting rounds. */
 export const isDrawGame = (game: GameKind = "holdem") =>
@@ -32,14 +50,23 @@ export const isStudGame = (game: GameKind = "holdem") => game === "stud" || game
 
 /** Cards a player holds at the end: two in Hold'em, four or five in Omaha, seven in Stud, five in the draw games but Badugi's four. */
 export const holeCardCount = (game: GameKind = "holdem") =>
-  game === "holdem" ? 2
+  game === "holdem" || game === "shortDeck" || game === "pineapple" || game === "swap" || game === "watermelon" ? 2
+  : game === "fusion" ? 4
   : game === "omaha5" || game === "bigO" || (isDrawGame(game) && game !== "badugi") ? 5
   : isStudGame(game) ? 7
   : 4;
+/** Cards each player is dealt before the first betting round (Crazy Pineapple deals three; Fusion two, the rest later). */
+export const dealtCardCount = (game: GameKind = "holdem") => (game === "pineapple" ? 3 : game === "watermelon" ? 4 : game === "fusion" ? 2 : holeCardCount(game));
+/** Fusion: hole cards each player holds on a street (two to the flop, three on the turn, four on the river). */
+export const fusionCards = (street: string) => (street === "river" ? 4 : street === "turn" ? 3 : 2);
+
 /** Split high and low: the Omaha and Stud hi-lo games (the draw games that split, Badeucy and Badacey, are `isSplitDraw` in `draw.ts`). */
 export const isHiLo = (game: GameKind = "holdem") => game === "omaha8" || game === "bigO" || game === "stud8" || game === "studHL";
 /** The Omaha games (exactly two hole cards in every hand). */
 export const isOmaha = (game: GameKind = "holdem") => game === "omaha" || game === "omaha8" || game === "omaha5" || game === "bigO";
+
+/** Exactly two hole cards in the hand: the Omaha games, and Fusion once a third card is in. */
+const usesTwo = (game: GameKind, hole: readonly Card[]) => isOmaha(game) || (game === "fusion" && hole.length > 2);
 
 function pairs<T>(xs: readonly T[], k: number): T[][] {
   if (k === 0) return [[]];
@@ -59,7 +86,8 @@ export function omahaFives(hole: readonly Card[], board: readonly Card[]): Card[
 
 /** The best high hand: from all the cards in Hold'em, from two hole and three board cards in Omaha. */
 export function rankHigh(game: GameKind, hole: readonly Card[], board: readonly Card[]): HandRank {
-  if (!isOmaha(game) || board.length < 3) return rankHand([...hole, ...board]);
+  if (game === "shortDeck") return rankShortDeck([...hole, ...board]);
+  if (!usesTwo(game, hole) || board.length < 3) return rankHand([...hole, ...board]);
   // Every two hole cards with every three board cards, in one reused array (this runs a lot in bots' estimates).
   let best: HandRank | null = null;
   const five: Card[] = new Array(5);
@@ -84,7 +112,12 @@ export function rankHigh(game: GameKind, hole: readonly Card[], board: readonly 
 
 /** The five cards of the best high hand, laid out as a dealer reads them. */
 export function bestHighFive(game: GameKind, hole: readonly Card[], board: readonly Card[]): Card[] {
-  if (!isOmaha(game)) return bestFive([...hole, ...board]);
+  if (game === "shortDeck") {
+    const all = [...hole, ...board];
+    const best = rankShortDeck(all);
+    return bestFive(all.length > 5 ? anyFives(all).find((f) => rankShortDeck(f).score === best.score)! : all);
+  }
+  if (!usesTwo(game, hole)) return bestFive([...hole, ...board]);
   const best = rankHigh(game, hole, board);
   const five = omahaFives(hole, board).find((f) => rankHand(f).score === best.score)!;
   return bestFive(five);

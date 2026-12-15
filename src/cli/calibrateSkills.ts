@@ -39,6 +39,11 @@ const SETUP: Record<GameKind, { seats: number; limit: boolean; potLimit?: boolea
   draw5: { seats: 6, limit: false, potLimit: true },
   badeucy: { seats: 6, limit: true },
   badacey: { seats: 6, limit: true },
+  shortDeck: { seats: 6, limit: false },
+  pineapple: { seats: 8, limit: false },
+  fusion: { seats: 8, limit: false, potLimit: true },
+  swap: { seats: 8, limit: false },
+  watermelon: { seats: 8, limit: false },
 };
 const setup = SETUP[GAME ?? "holdem"];
 

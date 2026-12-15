@@ -25,7 +25,7 @@ import {
 import { cardToString } from "./cards";
 import { actInHand, dealHand, finishHand, type Hand, type HandConfig } from "./hand";
 import { describeHand, type HandRank } from "./handRank";
-import { describeLow, isHiLo, type GameKind, type LowHand } from "./games";
+import { describeLow, isHiLo, isHoldemVariant, type GameKind, type LowHand } from "./games";
 import { strengthNow } from "./handStrength";
 import { isStud, studStrength } from "./stud";
 import { describeBadugi, describeDraw, drawStrength, isDraw, isSplitDraw } from "./draw";
@@ -190,7 +190,12 @@ export interface HandLogMeta {
 }
 
 /** Position names by seat, for example ["BTN", "SB", "BB", "UTG", "HJ", "CO"]. */
-export function positionNames(seatCount: number, button: number): string[] {
+export function positionNames(seatCount: number, button: number, buttonBlind = false): string[] {
+  // A button blind (Short Deck): no blinds but the button's, so every seat from its left is UTG on round to the cutoff.
+  if (buttonBlind && seatCount > 2) {
+    const wider = positionNames(seatCount + 2, 0).filter((n) => n !== "SB" && n !== "BB");
+    return Array.from({ length: seatCount }, (_, seat) => wider[(seat - button + seatCount) % seatCount]!);
+  }
   const names = new Array<string>(seatCount).fill("");
   if (seatCount === 2) {
     names[button] = "BTN/SB";
@@ -230,7 +235,7 @@ export function buildHandLog(hand: Hand, result: HandResult, meta: HandLogMeta):
   const { config, betting } = hand;
   const { handId } = meta;
   const seatCount = config.stacks.length;
-  const positions = positionNames(seatCount, config.button);
+  const positions = positionNames(seatCount, config.button, !!config.buttonBlind);
   const anteType: AnteType = (config.ante ?? 0) > 0 ? (config.anteType ?? "bigBlind") : "none";
 
   // Walk the betting again from the start to capture the state around each action.
@@ -240,7 +245,8 @@ export function buildHandLog(hand: Hand, result: HandResult, meta: HandLogMeta):
   const stud = isStud(config.game);
   const draw = isDraw(config.game);
   // Stud and draw games replay through the hand (the cards decide who acts first, and draws change them).
-  let replay = stud || draw ? dealHand(config) : null;
+  // So do the Hold'em variants whose cards change in the hand (swaps, Crazy Pineapple's discard, Fusion's extra cards).
+  let replay = stud || draw || isHoldemVariant(config.game) ? dealHand(config) : null;
   const dealtCards = replay && draw ? replay.holeCards.map((h) => h.map(cardToString).join(" ")) : null;
   let state = replay ? replay.betting : startBetting(config);
   betting.log.forEach((record, actionIndex) => {
@@ -279,7 +285,7 @@ export function buildHandLog(hand: Hand, result: HandResult, meta: HandLogMeta):
         ? drawStrength(config.game as never, replay!.holeCards[record.seat]!)
         : stud
         ? studStrength(config.game!, hand.holeCards[record.seat]!.slice(0, STUD_CARDS[record.street]))
-        : strengthNow(hand.holeCards[record.seat]!, hand.board.slice(0, BOARD_CARDS[record.street])),
+        : strengthNow((replay ?? hand).holeCards[record.seat]!, hand.board.slice(0, BOARD_CARDS[record.street])),
     });
   });
 
@@ -370,7 +376,8 @@ export function describeShown(game: GameKind, rank: HandRank | null | undefined,
 export type Variant =
   | "NLHE" | "LHE" | "PLHE" | "PLO" | "PLO8" | "LO" | "O8" | "PLO5" | "BIGO"
   | "STUD" | "STUD8" | "STUDHL" | "RAZZ" | "RAZZ27"
-  | "27SD" | "27TD" | "PL27TD" | "A5TD" | "BADUGI" | "5CD" | "BADEUCY" | "BADACEY";
+  | "27SD" | "27TD" | "PL27TD" | "A5TD" | "BADUGI" | "5CD" | "BADEUCY" | "BADACEY"
+  | "SHORTDECK" | "PINEAPPLE" | "FUSION" | "SWAP" | "WATERMELON";
 const VARIANTS: Record<Variant, Pick<HandConfig, "game" | "limit" | "potLimit">> = {
   NLHE: {},
   LHE: { limit: true },
@@ -394,6 +401,11 @@ const VARIANTS: Record<Variant, Pick<HandConfig, "game" | "limit" | "potLimit">>
   "5CD": { game: "draw5", potLimit: true },
   BADEUCY: { game: "badeucy", limit: true },
   BADACEY: { game: "badacey", limit: true },
+  SHORTDECK: { game: "shortDeck" },
+  PINEAPPLE: { game: "pineapple" },
+  FUSION: { game: "fusion", potLimit: true },
+  SWAP: { game: "swap" },
+  WATERMELON: { game: "watermelon" },
 };
 /** A hand's game, as the log names it. */
 export function variantOf(config: Pick<HandConfig, "game" | "limit" | "potLimit">): Variant {

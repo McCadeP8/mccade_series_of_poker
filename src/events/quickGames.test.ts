@@ -16,8 +16,9 @@ describe("Quick Game's games", () => {
     expect(a5.maxSeats).toBe(6);
     expect(a5.level.bigBlind).toBe(library.events.find((e) => e.game === "TRIPLE DRAW MIX")!.levels[0]!.bigBlind);
   });
-  it("has 25 games", () => {
-    expect(games).toHaveLength(25);
+  it("has 32 games: 25 from the series and 7 Fun ones", () => {
+    expect(games).toHaveLength(32);
+    expect(games.filter((g) => g.family === "Fun")).toHaveLength(7);
   });
   it("deals double-board PLO, 4- and 5-card: PLO's blinds and betting, two boards, no bomb pot", () => {
     for (const [code, from, game] of [["PLO DB", "PLO", "omaha"], ["PLO5 DB", "PLO5", "omaha5"]] as const) {

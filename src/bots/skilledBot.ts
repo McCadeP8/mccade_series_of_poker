@@ -8,8 +8,10 @@
  */
 import type { Action, LegalActions } from "../engine/betting";
 import type { Card } from "../engine/cards";
-import { isDrawGame, isHiLo, type GameKind } from "../engine/games";
-import { estimateEquity, estimateEquityVsRanges, strengthNow } from "../engine/handStrength";
+import { isDrawGame, isHiLo, isHoldemVariant, type GameKind } from "../engine/games";
+import { estimateEquity, estimateEquityVsRanges, preflopStrength, strengthNow } from "../engine/handStrength";
+import { pineappleDiscard } from "../engine/hand";
+import { rankHand } from "../engine/handRank";
 import { beatenShare, holdsTheNuts, madeStrength, omahaPercentile } from "../engine/omahaStrength";
 import { icmCallNeed } from "../engine/icm";
 import type { Rng } from "../engine/rng";
@@ -414,6 +416,15 @@ export function chooseSkilledAction(
   rng: Rng,
   context: SkilledBotContext = {},
 ): Action {
+  // Quick Game's Hold'em variants: a discard or swap when it's due, then played as the Hold'em (or Omaha) hand it looks like.
+  if (isHoldemVariant(view.game)) {
+    if (legal.draw) return { type: "draw", discard: [pineappleDiscard(view.holeCards, view.board)] };
+    // A swap only when the bot is staying in cheaply (nothing to call, or a big blind before the flop): nobody swaps just to fold.
+    const cheap = legal.callAmount <= (view.board.length === 0 ? view.betting.bigBlind : 0);
+    const swap = legal.canSwap?.length && cheap ? swapChoice(view, legal.canSwap, rng) : null;
+    if (swap) return swap;
+    return chooseSkilledAction(classicView(view), { ...legal, canSwap: undefined }, baseSkills, rng, context);
+  }
   // Stud games have their own play (`studBot.ts`).
   if (isStud(view.game)) {
     // Stud: skills as played (pulled toward good Stud play by Accuracy, bent by tilt), and the
@@ -474,6 +485,50 @@ export function chooseSkilledAction(
     if (mistake) return mistake;
   }
   return preflop ? preflopAction(ctx) : postflopAction(ctx);
+}
+
+/**
+ * A Hold'em variant as the bot plays it: Short Deck and Swap Hold'em as
+ * Hold'em; Fusion's four cards as Omaha; any other hand of more than two cards
+ * (Pineapple and Watermelon before their discards, Fusion's three on the turn)
+ * as its best two.
+ */
+function classicView(view: BotView): BotView {
+  const hole = view.holeCards;
+  if (view.game === "fusion" && hole.length === 4) return { ...view, game: "omaha" };
+  if (hole.length <= 2) return { ...view, game: "holdem" };
+  let best: Card[] = [hole[0]!, hole[1]!];
+  let bestScore = -Infinity;
+  for (let i = 0; i < hole.length; i++)
+    for (let j = i + 1; j < hole.length; j++) {
+      const two = [hole[i]!, hole[j]!];
+      const score = view.board.length >= 3 ? rankHand([...two, ...view.board]).score : preflopStrength(two);
+      if (score > bestScore) {
+        bestScore = score;
+        best = two;
+      }
+    }
+  return { ...view, game: "holdem", holeCards: best };
+}
+
+/**
+ * Swap Hold'em: throw away a card that isn't doing anything (when it costs
+ * little to stay in). Before the flop a weak hand swaps its low card; after it, a hand that's still nothing swaps the
+ * card that plays least (about half the time on each street).
+ */
+function swapChoice(view: BotView, canSwap: readonly number[], rng: Rng): Action | null {
+  const hole = view.holeCards;
+  if (hole.length !== 2 || hole[0]!.rank === hole[1]!.rank || view.board.length >= 5) return null;
+  const low = hole[0]!.rank < hole[1]!.rank ? 0 : 1;
+  if (view.board.length === 0) {
+    if (preflopStrength(hole) > 0.4 || hole[low]!.rank >= 10 || rng() < 0.4) return null;
+  } else {
+    // Something made with the hole cards (more than a pair the board shows everyone) is kept.
+    const made = rankHand([...hole, ...view.board]).category;
+    const boardPair = new Set(view.board.map((c) => c.rank)).size < view.board.length;
+    if (made >= 2 || (made === 1 && !boardPair) || rng() < 0.5) return null;
+  }
+  return canSwap.includes(low) ? { type: "draw", discard: [low] } : null;
 }
 
 /**

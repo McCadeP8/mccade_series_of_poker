@@ -19,7 +19,7 @@ export interface QuickGameDef {
   /** The sheet's game code ("NLH", "27TD"...). */
   readonly code: string;
   readonly name: string;
-  readonly family: "Hold'em" | "Omaha" | "Stud" | "Draw";
+  readonly family: "Hold'em" | "Omaha" | "Stud" | "Draw" | "Fun";
   /** Players at the table: the series' usual, and how many the game can deal to. */
   readonly seats: number;
   readonly maxSeats: number;
@@ -54,7 +54,21 @@ const GAMES: readonly { code: string; name: string; family: QuickGameDef["family
   { code: "BADEUCY", name: "Badeucy", family: "Draw", max: 6, levelFrom: "BADUGI" },
   { code: "BADACEY", name: "Badacey", family: "Draw", max: 6, levelFrom: "BADUGI" },
   { code: "5CD", name: "Pot-Limit Five-Card Double Draw High", family: "Draw", max: 6, levelFrom: "27NL" },
+  // Fun: Hold'em variants dealt only here, at No-Limit Hold'em's level (Fusion at Pot-Limit Omaha's).
+  { code: "SHORTDECK", name: "Short Deck Hold'em", family: "Fun", max: 8, levelFrom: "NLH" },
+  { code: "PINEAPPLE", name: "Crazy Pineapple", family: "Fun", max: 9, levelFrom: "NLH" },
+  { code: "WATERMELON", name: "Watermelon", family: "Fun", max: 9, levelFrom: "NLH" },
+  { code: "FUSION", name: "Pot-Limit Fusion", family: "Fun", max: 9, levelFrom: "PLO" },
+  { code: "SWAP", name: "Swap Hold'em", family: "Fun", max: 9, levelFrom: "NLH" },
+  { code: "SHOWTIME", name: "Showtime Hold'em", family: "Fun", max: 10, levelFrom: "NLH" },
+  { code: "NLH DB", name: "Double Board Hold'em", family: "Fun", max: 10, levelFrom: "NLH" },
 ];
+
+/**
+ * Short Deck's level: everyone antes and the button posts one blind. From
+ * Hold'em's level, the button blind is its big blind and the ante half of it.
+ */
+const shortDeckLevel = (l: BlindLevel): BlindLevel => ({ smallBlind: 0, bigBlind: l.bigBlind, ante: Math.max(1, Math.round(l.bigBlind / 2)) });
 
 /**
  * Every game a Quick Game can deal: each playable game in the sheet, once.
@@ -65,7 +79,8 @@ export function quickGames(events: readonly EventDef[]): QuickGameDef[] {
     if (!PLAYABLE_GAMES.has(g.code)) return [];
     const first = events.find((e) => e.game === (g.levelFrom ?? g.code) && e.levels.length > 0);
     if (!first) return [];
-    const { ms: _ms, estimated: _estimated, ...level } = first.levels[0]!;
+    const { ms: _ms, estimated: _estimated, ...first1 } = first.levels[0]!;
+    const level = g.code === "SHORTDECK" ? shortDeckLevel(first1) : first1;
     return [{ code: g.code, name: g.name, family: g.family, seats: Math.min(first.tableMax, g.max), maxSeats: g.max, level }];
   });
 }
@@ -83,7 +98,7 @@ export interface QuickGameSetup {
 }
 
 /** Whether a game has an ante you could turn off (a bomb pot is nothing but antes). */
-export const hasOptionalAnte = (g: QuickGameDef) => g.level.ante > 0 && g.code !== "PLO BOMB POT";
+export const hasOptionalAnte = (g: QuickGameDef) => g.level.ante > 0 && g.code !== "PLO BOMB POT" && g.code !== "SHORTDECK";
 
 /** The table for a Quick Game: one table of `seats`, one level for ever, everyone reset every hand. */
 export function quickGameOptions(g: QuickGameDef, s: QuickGameSetup): Omit<TournamentOptions, "seed" | "names" | "heroId"> {

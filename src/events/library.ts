@@ -136,9 +136,11 @@ export interface Library {
 }
 
 /** Games the engine can play today. */
-export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU", "NLH TAG TEAM", "LHE", "PLO", "PLO BOMB POT", "PLO DB", "PLO5 DB", "PLO8", "O8", "BIG O", "PLO5", "STUD", "STUD8", "RAZZ", "BADUGI", "27NL", "27TD", "A5TD", "TRIPLE DRAW MIX", "PLH", "LO", "PL27TD", "STUDHL", "RAZZ27", "5CD", "BADEUCY", "BADACEY", "HORSE", "TORSE", "O8/STUD8", "MIXED OMAHA", "NLH/PLO", "PLO/NLH", "8-GAME", "9-GAME", "PPC", "BIG BET MIX", "DEALERS CHOICE", "PICK YOUR PLO"]);
+export const PLAYABLE_GAMES = new Set(["NLH", "NLH HU", "NLH TAG TEAM", "LHE", "PLO", "PLO BOMB POT", "PLO DB", "PLO5 DB", "PLO8", "O8", "BIG O", "PLO5", "STUD", "STUD8", "RAZZ", "BADUGI", "27NL", "27TD", "A5TD", "TRIPLE DRAW MIX", "PLH", "LO", "PL27TD", "STUDHL", "RAZZ27", "5CD", "BADEUCY", "BADACEY", "HORSE", "TORSE", "O8/STUD8", "MIXED OMAHA", "NLH/PLO", "PLO/NLH", "8-GAME", "9-GAME", "PPC", "BIG BET MIX", "DEALERS CHOICE", "PICK YOUR PLO", "SHORTDECK", "PINEAPPLE", "WATERMELON", "FUSION", "SWAP", "SHOWTIME", "NLH DB"]);
 
 /** Tag Team events: two players to an entry, one stack, one seat (`src/game/tagTeam.ts`). */
+/** A local event (Quick Tournament only, `data/events/local_events.csv`): numbered from 1001, never in the series. */
+export const isLocalEvent = (e: Pick<EventDef, "number">) => e.number > 1000;
 export const isTagTeam = (e: Pick<EventDef, "game">) => e.game === "NLH TAG TEAM";
 
 /**
@@ -218,6 +220,14 @@ const SINGLE_GAME_RULES: Record<string, Pick<TournamentOptions, "limit" | "potLi
   "5CD": { game: "draw5", potLimit: true },
   BADEUCY: { game: "badeucy", limit: true },
   BADACEY: { game: "badacey", limit: true },
+  // Quick Game's Hold'em variants (no event deals them). Showtime is Hold'em, shown differently (folded hands face up).
+  SHORTDECK: { game: "shortDeck" },
+  PINEAPPLE: { game: "pineapple" },
+  WATERMELON: { game: "watermelon" },
+  FUSION: { game: "fusion", potLimit: true },
+  SWAP: { game: "swap" },
+  SHOWTIME: {},
+  "NLH DB": { doubleBoard: true },
 };
 
 /** Every game code's rules: the single games, then the mixed events'. */

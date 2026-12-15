@@ -92,6 +92,25 @@ export interface HandSetup {
    * Single Draw bets preflop and river.
    */
   readonly draws?: 1 | 2 | 3;
+  /**
+   * Button blind (Short Deck): no small blind; the button posts the one blind
+   * (`bigBlind`) and acts last before the flop, the player on its left first.
+   * `smallBlindSeat` is -1 and `bigBlindSeat` is the button.
+   */
+  readonly buttonBlind?: boolean;
+  /**
+   * Swap Hold'em: on their turn, on any street, a player may throw away hole
+   * card 0 or 1 for a new one (`{ type: "draw", discard: [i] }`), each place
+   * once a hand. A swap isn't their action: they still act after it.
+   */
+  readonly swaps?: boolean;
+  /**
+   * Crazy Pineapple and Watermelon: once these streets' betting is over
+   * (Pineapple the flop; Watermelon the flop and the turn), everyone still in
+   * (all-in players too) throws one hole card away, in turn from the button's
+   * left, before the next card is dealt: a draw with nothing drawn back.
+   */
+  readonly discardAfter?: readonly Street[];
 }
 
 /** A bet and three raises a street (the big blind counts as the bet before the flop). */
@@ -189,6 +208,18 @@ export interface BettingState {
   readonly drawing?: readonly number[];
   /** Draw games: draws finished so far. */
   readonly drawsDone?: number;
+  /** Swap Hold'em (see `HandSetup.swaps`). */
+  readonly swaps?: boolean;
+  /** Crazy Pineapple and Watermelon (see `HandSetup.discardAfter`); `discardedOn`: the streets whose discard has begun. */
+  readonly discardAfter?: readonly Street[];
+  readonly discardedOn?: readonly Street[];
+}
+
+/** Swap Hold'em: the places (0 left, 1 right) this seat may still swap. */
+export function swapsLeft(state: Pick<BettingState, "swaps" | "log">, seat: number): number[] {
+  if (!state.swaps) return [];
+  const used = state.log.reduce((m, r) => (r.seat === seat && r.type === "draw" ? m | (r.discard ?? 0) : m), 0);
+  return [0, 1].filter((i) => !(used & (1 << i)));
 }
 
 /**
@@ -225,6 +256,8 @@ export interface LegalActions {
   readonly maxRaiseTo: number;
   /** Draw games: it's a draw, not a bet. The only action is `{ type: "draw" }` (a fold or check stands pat). */
   readonly draw?: true;
+  /** Swap Hold'em: the hole-card places this player may still swap before acting (see `HandSetup.swaps`). */
+  readonly canSwap?: readonly number[];
 }
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -295,7 +328,12 @@ function settle(state: Draft, fromSeat: number): void {
     const streetIndex = streets.indexOf(state.street);
     // Draw games draw before every later street, even with nobody left to bet (all-in hands still draw).
     const drawNext = !!state.draws && streetIndex < streets.length - 1;
-    if (!drawNext && (streetIndex === streets.length - 1 || state.players.filter(canAct).length <= 1)) {
+    // Crazy Pineapple and Watermelon: each discard comes after its street's betting, even with nobody left to bet
+    // (all in before the flop: the flop comes, then the discard, and so on).
+    const pending = (state.discardAfter ?? []).filter((s) => !state.discardedOn?.includes(s));
+    const discardNext = pending.includes(state.street);
+    const discardAhead = pending.some((s) => streets.indexOf(s) > streetIndex);
+    if (!drawNext && !discardNext && !discardAhead && (streetIndex === streets.length - 1 || state.players.filter(canAct).length <= 1)) {
       state.status = "showdown";
       state.toAct = null;
       return;
@@ -313,7 +351,8 @@ function settle(state: Draft, fromSeat: number): void {
       player.committed = 0;
       player.actedAtBet = null;
     }
-    if (drawNext) {
+    if (drawNext || discardNext) {
+      if (discardNext) state.discardedOn = [...(state.discardedOn ?? []), STREETS[streetIndex]!];
       // Everyone still in draws, from the button's left.
       const count = state.players.length;
       state.drawing = Array.from({ length: count }, (_, i) => (state.button + 1 + i) % count).filter((s) => !state.players[s]!.folded);
@@ -348,8 +387,8 @@ export function startHand(setup: HandSetup): BettingState {
 
   // Heads-up, the button posts the small blind and acts first before the flop.
   const deadSmall = setup.deadSmallBlind === true && count > 2;
-  const smallBlindSeat = count === 2 ? button : deadSmall ? -1 : (button + 1) % count;
-  const bigBlindSeat = deadSmall ? (button + 1) % count : (smallBlindSeat + 1) % count;
+  const smallBlindSeat = setup.buttonBlind ? -1 : count === 2 ? button : deadSmall ? -1 : (button + 1) % count;
+  const bigBlindSeat = setup.buttonBlind ? button : deadSmall ? (button + 1) % count : (smallBlindSeat + 1) % count;
 
   const state: Draft = {
     players: stacks.map((stack, seat) => ({
@@ -376,6 +415,8 @@ export function startHand(setup: HandSetup): BettingState {
     ...(setup.limit ? { limit: true, bets: 1, limitBase: bigBlind } : {}),
     ...(setup.potLimit && !setup.limit ? { potLimit: true } : {}),
     ...(setup.draws ? { draws: setup.draws, drawsDone: 0 } : {}),
+    ...(setup.swaps ? { swaps: true } : {}),
+    ...(setup.discardAfter?.length ? { discardAfter: setup.discardAfter } : {}),
   };
 
   const bigBlindPlayer = state.players[bigBlindSeat]!;
@@ -515,6 +556,13 @@ function potForRaise(state: BettingState): number {
 
 /** What the player to act may do, or null when nobody is to act. */
 export function legalActions(state: BettingState): LegalActions | null {
+  const legal = legalBets(state);
+  if (!legal || legal.draw || !state.swaps) return legal;
+  const canSwap = swapsLeft(state, legal.seat);
+  return canSwap.length ? { ...legal, canSwap } : legal;
+}
+
+function legalBets(state: BettingState): LegalActions | null {
   if (state.status !== "betting" || state.toAct === null) return null;
   if (isDrawing(state)) return { seat: state.drawing![0]!, canFold: true, canCheck: false, callAmount: 0, canRaise: false, minRaiseTo: 0, maxRaiseTo: 0, draw: true };
   const player = state.players[state.toAct]!;
@@ -595,11 +643,28 @@ function applyDraw(state: BettingState, action: Action): BettingState {
   return next;
 }
 
+/** Swap Hold'em: the player to act throws away hole cards (the hand layer deals the new ones); still their turn. */
+function applySwap(state: BettingState, discard: readonly number[]): BettingState {
+  const seat = state.toAct!;
+  const left = swapsLeft(state, seat);
+  if (discard.length === 0 || new Set(discard).size !== discard.length || discard.some((i) => !left.includes(i))) throw new Error(`Seat ${seat} can't swap cards ${discard.join(", ")}`);
+  return {
+    ...state,
+    log: [
+      ...state.log,
+      { seat, street: state.street, type: "draw", amount: 0, to: state.players[seat]!.committed, allIn: false, drew: discard.length, discard: discard.reduce((m, i) => m | (1 << i), 0) },
+    ],
+  };
+}
+
 /** Applies the action of the player to act. Throws if the action is not legal. */
 export function applyAction(state: BettingState, action: Action): BettingState {
   // In a draw, anything but a draw (a timed-out fold or check) stands pat.
   if (isDrawing(state)) return applyDraw(state, action.type === "draw" ? action : { type: "draw", discard: [] });
-  if (action.type === "draw") throw new Error("Nobody is drawing");
+  if (action.type === "draw") {
+    if (state.swaps && state.status === "betting" && state.toAct !== null) return applySwap(state, action.discard);
+    throw new Error("Nobody is drawing");
+  }
   const legal = legalActions(state);
   if (!legal) throw new Error("No player is to act");
 
