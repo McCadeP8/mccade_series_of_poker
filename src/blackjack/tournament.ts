@@ -169,10 +169,13 @@ export const betCap = (chips: number, min: number) => Math.floor(chips / min) * 
 
 /**
  * A computer player's bet. Mostly their usual size (more after a loss for a
- * chaser, after a win for a presser); late in the round, if they watch the
- * standings, a bet for the standings instead: small to protect a safe lead,
- * the same as the player behind to stay ahead, or enough to pass the player
- * they're chasing.
+ * chaser, after a win for a presser); in the last six hands, if they watch
+ * the standings, a bet for the standings instead. Ahead: the minimum when
+ * the lead is safe, a bet close to the chaser's (ahead whether both win or
+ * both lose), and on the last hand in the dark enough to cover the chaser
+ * going all in. Behind: enough to pass even if the leader wins too, or the
+ * minimum when the leader has bet big and a loss would drop them behind;
+ * all in on the last hand.
  */
 export function chooseBet(s: BjtStyle, v: BetView, rng: Rng): number {
   const { min, scale } = v;
@@ -181,18 +184,39 @@ export function chooseBet(s: BjtStyle, v: BetView, rng: Rng): number {
   const fit = (x: number, up = false) => Math.max(min, Math.min(cap, (up ? Math.ceil(x / min) : Math.round(x / min)) * min));
   if (v.handsLeft <= 6 && rng() < s.awareness) {
     const ranked = [...v.others].sort((a, b) => b.chips - a.chips);
+    // The one to stay ahead of, or to pass: the first player outside the places, counting yourself in.
     const rival = ranked[v.places - 1];
-    if (!rival) return min; // through already
+    if (!rival || rival.chips === 0) return min; // through already
     const lead = v.chips - rival.chips;
+    const last = v.handsLeft === 1;
     if (lead > 0) {
-      // What the rival could win back: all their chips on one hand (twice, doubled), or about a big bet a hand.
-      const threat = v.handsLeft === 1 ? rival.chips * 2 : Math.min(rival.chips, scale) * (1 + v.handsLeft * 0.5);
+      if (last) {
+        // In the dark, assume they bet everything. Out of reach even if they double up: the minimum.
+        if (v.chips - min > rival.chips * 2) return min;
+        // Otherwise cover it: still ahead if you both win (and if they lose all in, they're out).
+        return fit(rival.chips * 2 - v.chips + min, true);
+      }
+      if (rival.bet !== null) {
+        // Their bet is down: bet close enough to it that you stay ahead whether you both win or both lose
+        // (the same dealer settles both hands, so that's what usually happens).
+        return fit(Math.max(min, rival.bet - lead + min), true);
+      }
+      // They bet after you: what they could win back in the hands left, at about a big bet a hand.
+      const threat = Math.min(rival.chips, scale) * (1 + v.handsLeft * 0.5);
       if (lead > threat) return min;
-      if (rival.bet !== null) return fit(rival.bet);
-      return fit(Math.min(rival.chips, Math.max(lead, scale)) * (0.5 + rng() * 0.5));
+      // Keep it small and don't hand them a swing: never more than half your lead.
+      return fit(Math.max(min, Math.min(s.base * scale, lead / 2)));
+    }
+    // Behind (or level).
+    // The last hand, in the dark: everything. Only passing them counts, and the bigger the bet the more a win passes by.
+    if (last) return cap;
+    if (rival.bet !== null && v.handsLeft <= 3) {
+      // They've bet big: go low. If they lose it, a minimum bet has you past them win or lose.
+      if (rival.bet >= scale && rival.chips - rival.bet < v.chips - min) return min;
+      // Otherwise bet to pass them even if they win theirs too.
+      return fit(rival.chips + rival.bet - v.chips + min, true);
     }
     const need = rival.chips - v.chips + min;
-    if (v.handsLeft === 1) return need <= cap ? fit(need, true) : cap;
     return fit(Math.max(need / Math.max(1, v.handsLeft - 1), s.base * scale), true);
   }
   let share = s.base * (1 + (rng() * 2 - 1) * s.swing);

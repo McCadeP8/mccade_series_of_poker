@@ -16,9 +16,22 @@ describe("hand values", () => {
 });
 
 describe("a round", () => {
+  it("doubles a blackjack as an 11", () => {
+    // A K against 9 7; doubled, the 9 makes 20 (the ace counts 1); the dealer busts and it pays 1 to 1 on twice the bet.
+    let r = one("As 9d Kc 7h 9c Th");
+    r = play(r, "double");
+    const h = r.seats[0]!.hands[0]!;
+    expect(h.cards).toHaveLength(3);
+    expect(handValue(h.cards).total).toBe(20);
+    expect(h.outcome).toBe("win");
+    expect(netOf(r, 0)).toBe(200);
+  });
+
   it("pays a blackjack 3 to 2", () => {
-    // Player A K, dealer 9 7.
-    const r = one("As 9d Kc 7h");
+    // Player A K, dealer 9 7: the blackjack may be doubled, so it waits for the player.
+    let r = one("As 9d Kc 7h");
+    expect(legalMoves(r)).toEqual(["stand", "double"]);
+    r = play(r, "stand");
     expect(r.phase).toBe("done");
     expect(r.seats[0]!.hands[0]!.outcome).toBe("blackjack");
     expect(netOf(r, 0)).toBe(150);
@@ -66,6 +79,19 @@ describe("a round", () => {
     expect(r.seats[0]!.hands).toHaveLength(3);
     expect(legalMoves(r)).toContain("double");
     expect(legalMoves(r)).not.toContain("surrender");
+  });
+
+  it("a split's second hand gets its second card only when its turn comes", () => {
+    // 8 8 against a 6; the split brings a 3 to the first hand, the second waits on its 8.
+    let r = one("8s 6d 8d Tc 3h 5c 9h");
+    r = play(r, "split");
+    expect(r.seats[0]!.hands.map((h) => h.cards.length)).toEqual([2, 1]);
+    r = play(r, "hit"); // 8 3 + 5
+    expect(r.seats[0]!.hands[1]!.cards).toHaveLength(1);
+    r = play(r, "stand");
+    // Now the second hand: its second card is dealt.
+    expect(r.turn).toEqual({ seat: 0, hand: 1 });
+    expect(r.seats[0]!.hands[1]!.cards.map((c) => c.rank)).toEqual([8, 9]);
   });
 
   it("splits aces again and hits them", () => {

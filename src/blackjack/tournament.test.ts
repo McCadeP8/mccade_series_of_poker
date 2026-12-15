@@ -104,16 +104,31 @@ describe("bets", () => {
     }
   });
 
-  it("on the last hand: behind goes for it, a safe leader bets the minimum", () => {
+  it("on the last hand: behind goes all in, a safe leader bets the minimum, a close one covers", () => {
     const sharp = { ...steady, awareness: 1 };
     const rng = createRng(4);
     const others = [{ chips: 1500, bet: null }, { chips: 1300, bet: null }, { chips: 1200, bet: null }, { chips: 400, bet: null }];
-    // 3rd place among the others has 1,200: from 1,000 you need 210 to pass on an even-money win.
-    expect(chooseBet(sharp, { chips: 1000, min: 10, scale: 500, handsLeft: 1, others, lastNet: 0, places: 3 }, rng)).toBe(210);
-    // Too far behind to pass with a win: all in.
-    expect(chooseBet(sharp, { chips: 590, min: 10, scale: 500, handsLeft: 1, others, lastNet: 0, places: 3 }, rng)).toBe(590);
+    // Behind the 1,200 that's 4th: all in.
+    expect(chooseBet(sharp, { chips: 1000, min: 10, scale: 500, handsLeft: 1, others, lastNet: 0, places: 3 }, rng)).toBe(1000);
     // Out of reach of 4th even if they double all they have: the minimum.
     expect(chooseBet(sharp, { chips: 4000, min: 10, scale: 500, handsLeft: 1, others, lastNet: 0, places: 3 }, rng)).toBe(10);
+    // Ahead, but they'd pass by doubling up: cover 2,400 if you both win.
+    expect(chooseBet(sharp, { chips: 2000, min: 10, scale: 500, handsLeft: 1, others, lastNet: 0, places: 3 }, rng)).toBe(410);
+  });
+
+  it("near the end: a leader bets near the chaser's bet, the chaser goes low against a big bet", () => {
+    const sharp = { ...steady, awareness: 1 };
+    const rng = createRng(4);
+    // You lead 4th (1,200, who has bet 300) by 300: bet 10 more than their bet less your lead.
+    const chased = [{ chips: 2000, bet: null }, { chips: 1800, bet: null }, { chips: 1200, bet: 300 }, { chips: 400, bet: null }];
+    expect(chooseBet(sharp, { chips: 1500, min: 10, scale: 500, handsLeft: 3, others: chased, lastNet: 0, places: 3 }, rng)).toBe(10);
+    expect(chooseBet(sharp, { chips: 1300, min: 10, scale: 500, handsLeft: 3, others: chased, lastNet: 0, places: 3 }, rng)).toBe(210);
+    // You're 4th, 100 behind a 3rd who has bet 600: if they lose it, the minimum has you past.
+    const leader = [{ chips: 3000, bet: null }, { chips: 2500, bet: null }, { chips: 1200, bet: 600 }, { chips: 400, bet: null }];
+    expect(chooseBet(sharp, { chips: 1100, min: 10, scale: 500, handsLeft: 2, others: leader, lastNet: 0, places: 3 }, rng)).toBe(10);
+    // They've bet small: bet to pass them even if they win theirs.
+    const small = [{ chips: 3000, bet: null }, { chips: 2500, bet: null }, { chips: 1200, bet: 50 }, { chips: 400, bet: null }];
+    expect(chooseBet(sharp, { chips: 1100, min: 10, scale: 500, handsLeft: 2, others: small, lastNet: 0, places: 3 }, rng)).toBe(160);
   });
 
   it("hide the others' bets on the hand in the dark", () => {

@@ -810,6 +810,7 @@ export function App() {
         hero={{ name: fullName(bjTournament), country: bjTournament.country, colors: { main: bjTournament.primary, accent: bjTournament.secondary } }}
         pool={pool}
         profileId={bjTournament.id}
+        notesKey={careerNotesKey(bjTournament.id, bjTournament.career?.startedAt)}
         onQuit={() => {
           setMenuAt("quick");
           setBjTournament(null);
@@ -824,6 +825,7 @@ export function App() {
         pool={pool}
         setup={blackjack.setup}
         profileId={blackjack.profile.id}
+        notesKey={careerNotesKey(blackjack.profile.id, blackjack.profile.career?.startedAt)}
         onQuit={() => {
           setMenuAt("title");
           setBlackjack(null);

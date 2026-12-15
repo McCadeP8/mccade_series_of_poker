@@ -165,7 +165,15 @@ export function PlayerCard({
   showSkills,
   onClose,
   note,
+  extra,
 }: {
+  /** Another game's numbers (Blackjack), shown like the poker stats: a heading, a line or two on how they play, and stat tiles. */
+  extra?: {
+    readonly title: string;
+    readonly sub?: string;
+    readonly lines?: readonly string[];
+    readonly tiles: readonly { readonly label: string; readonly value: string; readonly count?: string; readonly title?: string }[];
+  };
   /** Your notes on this opponent: the text and where changes go (saved as you type). */
   note?: { text: string; onChange: (text: string) => void };
   profile: CardProfile;
@@ -248,6 +256,32 @@ export function PlayerCard({
               ) : (
                 <p>The hand isn't in the log.</p>
               )}
+            </section>
+          )}
+          {extra && (
+            <section>
+              <h3 className="stats-head">
+                <span>
+                  {extra.title}
+                  {extra.sub && <small> · {extra.sub}</small>}
+                </span>
+              </h3>
+              {extra.lines && extra.lines.length > 0 && (
+                <ul className="player-card-lines">
+                  {extra.lines.map((l) => (
+                    <li key={l}>{l}</li>
+                  ))}
+                </ul>
+              )}
+              <div className="stat-grid">
+                {extra.tiles.map((t) => (
+                  <div className="stat" key={t.label} title={t.title}>
+                    <span className="stat-name">{t.label}</span>
+                    <span className="stat-value">{t.value}</span>
+                    <span className="stat-count">{t.count ?? ""}</span>
+                  </div>
+                ))}
+              </div>
             </section>
           )}
           {stats && summary && (

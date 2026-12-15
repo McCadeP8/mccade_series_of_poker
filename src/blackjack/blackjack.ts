@@ -9,7 +9,8 @@
  *   ace or a ten: when the dealer has it, you lose only your original bet.
  * - Blackjack pays 3 to 2. Insurance pays 2 to 1 (with a blackjack, insurance is
  *   even money).
- * - Double down on any first two cards, after splits too.
+ * - Double down on any first two cards, after splits too, and even on a
+ *   blackjack: give up the 3 to 2, the ace counts 1, and it's an 11 for one card.
  * - Split any pair (any two ten-value cards too) as often as you like; split
  *   aces can be split again and hit.
  * - Late surrender: give up half your bet on your first two cards (not after a split).
@@ -226,15 +227,32 @@ function peek(r: BjRound): BjRound {
   return nextTurn({ ...r, phase: "playing", turn: null });
 }
 
-/** The next hand still to play, or the dealer's turn. Naturals are done at once. */
+/** A blackjack that may still be doubled (as an 11): it waits for its player. Not after even money. */
+const canDoubleNatural = (h: BjHand, insurance: number, chips: number) => isNatural(h) && insurance === 0 && chips >= h.bet;
+
+/** The next hand still to play, or the dealer's turn. A 21 needs no decision; a blackjack only if it can be doubled. */
 function nextTurn(r: BjRound): BjRound {
   const d = draftOf(r);
-  // A blackjack (or a 21) needs no decision.
   for (const i of r.order)
-    d.seats[i] = { ...d.seats[i]!, hands: d.seats[i]!.hands.map((h) => (!h.done && handValue(h.cards).total >= 21 ? { ...h, done: true } : h)) };
+    d.seats[i] = {
+      ...d.seats[i]!,
+      hands: d.seats[i]!.hands.map((h) => (!h.done && handValue(h.cards).total >= 21 && !canDoubleNatural(h, d.seats[i]!.insurance, d.chips[i]!) ? { ...h, done: true } : h)),
+    };
   for (const i of r.order) {
-    const k = d.seats[i]!.hands.findIndex((h) => !h.done);
-    if (k >= 0) return finish(d, r.order, "playing", { seat: i, hand: k }, false);
+    for (;;) {
+      const hands = d.seats[i]!.hands;
+      const k = hands.findIndex((h) => !h.done);
+      if (k < 0) break;
+      const h = hands[k]!;
+      // A split hand waits on one card until its turn: its second card comes now.
+      if (h.cards.length === 1) {
+        const cards = [...h.cards, draw(d)];
+        const next = { ...h, cards, done: handValue(cards).total >= 21 };
+        d.seats[i] = { ...d.seats[i]!, hands: hands.map((x, j) => (j === k ? next : x)) };
+        if (next.done) continue;
+      }
+      return finish(d, r.order, "playing", { seat: i, hand: k }, false);
+    }
   }
   return dealerPlays(finish(d, r.order, "dealer", null, true));
 }
@@ -247,6 +265,8 @@ export function legalMoves(r: BjRound): BjAction[] {
   const seat = r.seats[r.turn.seat]!;
   const h = seat.hands[r.turn.hand]!;
   const chips = r.chips[r.turn.seat]!;
+  // A blackjack: take it, or double it as an 11.
+  if (isNatural(h)) return chips >= h.bet ? ["stand", "double"] : ["stand"];
   const moves: BjAction[] = ["hit", "stand"];
   if (h.cards.length === 2 && chips >= h.bet) moves.push("double");
   if (h.cards.length === 2 && tenValue(h.cards[0]!) === tenValue(h.cards[1]!) && chips >= h.bet) moves.push("split");
@@ -283,8 +303,9 @@ export function play(r: BjRound, move: BjAction): BjRound {
     case "split": {
       d.chips[seat]! -= h.bet;
       const [a, b] = h.cards as [Card, Card];
+      // The first hand gets its second card now; the second waits for its turn (see nextTurn).
       const first = { ...h, cards: [a, draw(d)], split: true };
-      const second = { ...h, cards: [b, draw(d)], split: true };
+      const second = { ...h, cards: [b], split: true };
       hands.splice(hand, 1, first, second);
       break;
     }
@@ -352,6 +373,8 @@ export function bookMove(hand: readonly Card[], up: Card, moves: readonly BjActi
   const can = (m: BjAction) => moves.includes(m);
   const u = tenValue(up); // 2..11
   const { total, soft } = handValue(hand);
+  // A blackjack's 3 to 2 is worth more than any double of it.
+  if (isBlackjack(hand)) return "stand";
   if (hand.length === 2) {
     // Late surrender: 16 against 9, 10 or an ace; 15 against a ten.
     if (can("surrender") && !soft && tenValue(hand[0]!) !== tenValue(hand[1]!) && ((total === 16 && u >= 9) || (total === 15 && u === 10))) return "surrender";
@@ -423,6 +446,7 @@ export function isCloseCall(hand: readonly Card[], up: Card, book: BjAction): bo
  */
 export function botMove(hand: readonly Card[], up: Card, moves: readonly BjAction[], mistakes: number, rng: Rng): BjAction {
   const book = bookMove(hand, up, moves);
+  if (isBlackjack(hand)) return book;
   const rate = isCloseCall(hand, up, book) ? mistakes : mistakes * 0.1;
   if (rng() >= rate) return book;
   const { total, soft } = handValue(hand);

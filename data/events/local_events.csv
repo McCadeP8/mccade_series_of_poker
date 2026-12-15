@@ -1,2 +1,2 @@
 event,name,game,buy_in,table_max,starting_stack,prizes,expected_entries,places_paid,rebuys,days,late_reg_close_level,flights,day_start,start_time
-1001,$125 Local Casino No-Limit Hold'em,NLH,125,9,20000,8000,80,10,1,Winner,8,1,,19:00
+1001,$125 Local Casino No-Limit Hold'em,NLH,125,9,1000,8000,80,10,1,Winner,8,1,,19:00

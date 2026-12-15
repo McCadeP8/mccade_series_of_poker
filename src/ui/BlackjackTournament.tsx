@@ -6,7 +6,7 @@
  * come back.
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { bookMove, insuranceMax, isBlackjack, legalMoves, netOf, play, decideInsurance, type BjAction, type BjRound } from "../blackjack/blackjack";
+import { bookMove, handValue, insuranceMax, isBlackjack, legalMoves, netOf, play, decideInsurance, type BjAction, type BjRound } from "../blackjack/blackjack";
 import {
   activeSeats,
   afterHand,
@@ -60,9 +60,13 @@ import {
 import { createRng, randomSeed } from "../engine/rng";
 import type { Player } from "../players/createPlayer";
 import { countryCode } from "../players/names";
-import { BjFelt, money, type FeltSeat } from "./BjFelt";
+import { BjFelt, BjTopBar, drawForFirst, drawMs, money, settleMs, totalText, useDealt, useDoubleFlips, type FeltSeat } from "./BjFelt";
+import { BjPlayerCard } from "./BjPlayerCard";
+import { addRound, NO_STATS, type SeatStats } from "../blackjack/seatStats";
 import { Rules } from "./Rules";
 
+/** A blackjack's choices: take it, or double it as an 11. */
+const NATURAL_NAME: Partial<Record<BjAction, string>> = { stand: "Take 3 to 2", double: "Double as 11" };
 const MOVE_NAME: Record<BjAction, string> = { hit: "Hit", stand: "Stand", double: "Double", split: "Split", surrender: "Surrender" };
 const KEYS: Record<string, BjAction> = { h: "hit", s: "stand", d: "double", p: "split", r: "surrender" };
 const COLORS = ["blue", "green", "red", "purple", "yellow", "white", "black"];
@@ -117,7 +121,7 @@ function useFieldRound(save: BjtSave | null, entrants: Entrant[] | null, active:
   return { round, tables, heroTable, results: results.current.list, done: Math.min(done, others), others };
 }
 
-export function BlackjackTournament({ hero, pool, profileId, onQuit }: { hero: Hero; pool: readonly Player[] | null; profileId: string; onQuit: () => void }) {
+export function BlackjackTournament({ hero, pool, profileId, notesKey, onQuit }: { hero: Hero; pool: readonly Player[] | null; profileId: string; notesKey: string; onQuit: () => void }) {
   const [save, setSaveState] = useState<BjtSave | null>(() => loadSave(profileId));
   const setSave = (s: BjtSave | null) => {
     writeSave(profileId, s);
@@ -126,6 +130,19 @@ export function BlackjackTournament({ hero, pool, profileId, onQuit }: { hero: H
   const [started, setStarted] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [structureOpen, setStructureOpen] = useState(false);
+  const poolById = useMemo(() => new Map((pool ?? []).map((p) => [p.id, p])), [pool]);
+  const playerOf = (poolId: number) => (poolId === 0 ? undefined : poolById.get(poolId));
+  /** What each player at your table has done this round (for their player cards), by field number. */
+  const [tableStats, setTableStats] = useState<{ round: number; by: Record<number, SeatStats> }>({ round: 0, by: {} });
+  const statsFor = (round: number) => (tableStats.round === round ? tableStats.by : {});
+  const addStats = (round: number, ids: readonly (number | null)[], r: BjRound) =>
+    setTableStats((t) => {
+      const by = t.round === round ? { ...t.by } : {};
+      ids.forEach((id, seat) => {
+        if (id !== null && r.seats[seat]) by[id] = addRound(by[id] ?? NO_STATS, r, seat);
+      });
+      return { round, by };
+    });
   const color = useMemo(() => COLORS[Math.floor(Math.random() * COLORS.length)]!, []);
   const entrants = useMemo(() => (save && pool ? entrantsOf(pool, save.fieldIds, hero) : null), [save?.seed, pool]); // eslint-disable-line react-hooks/exhaustive-deps
   const playing = !!save && started && !!save.table && !save.out && !isOver(save.table);
@@ -238,18 +255,26 @@ export function BlackjackTournament({ hero, pool, profileId, onQuit }: { hero: H
   };
 
   const header = (
-    <header className="bj-top">
-      <div>
-        <h1>McCade's Series of Poker</h1>
-        <span className="event-name">Quick Tournament · Blackjack Tournament</span>
-      </div>
-      <div className="bj-top-info">
-        {save && roundNow(save) <= LAST_ROUND && <span>Round {roundNow(save)} of {LAST_ROUND}</span>}
-        <button className="top-button" onClick={() => setStructureOpen(true)}>Structure</button>
-        <button className="top-button" onClick={() => setRulesOpen(true)}>Rules</button>
-        <button className="top-button" onClick={leave}>Menu</button>
-      </div>
-    </header>
+    <BjTopBar
+      event="Quick Tournament · Blackjack Tournament"
+      info={
+        save && roundNow(save) <= LAST_ROUND ? (
+          <>
+            <span className="info-main">
+              Round {roundNow(save)} of {LAST_ROUND} · bets from {chipsText(BJT_ROUNDS[roundNow(save) - 1]!.min)}, no max
+            </span>
+            <span className="table-label">{(save.players[roundNow(save) - 1]?.length ?? FIELD).toLocaleString("en-US")} players this round</span>
+          </>
+        ) : (
+          <span className="info-main">{FIELD.toLocaleString("en-US")} players · $100 entry</span>
+        )
+      }
+      buttons={[
+        { icon: "☰", text: "Menu", onClick: leave, menu: true, title: "Back to the menu: your seat is saved" },
+        { icon: "📋", text: "Structure", onClick: () => setStructureOpen(true) },
+        { icon: "📖", text: "Rules", onClick: () => setRulesOpen(true), title: "How to play this game" },
+      ]}
+    />
   );
   const overlays = (
     <>
@@ -350,7 +375,7 @@ export function BlackjackTournament({ hero, pool, profileId, onQuit }: { hero: H
   if (save.tiebreak && entrants) {
     const { need, table: tieTable } = save.tiebreak;
     return (
-      <div className={`bj-room table-theme-${color}`}>
+      <div className={`app bj-room table-theme-${color}`}>
         {header}
         <HandPlay
           key={`tie.${need.key}`}
@@ -358,6 +383,10 @@ export function BlackjackTournament({ hero, pool, profileId, onQuit }: { hero: H
           entrants={entrants}
           tie={need}
           field={{ done: field.done, others: field.others, tableNo: field.heroTable + 1, tables: field.tables.length }}
+          stats={statsFor(roundNow(save))}
+          playerOf={playerOf}
+          notesKey={notesKey}
+          onRound={(r) => addStats(roundNow(save), tieTable.ids, r)}
           onDone={(played) =>
             setSave({ ...save, tiebreak: null, played: { ...(save.played ?? {}), [need.key]: tiebreakAfter(need, roundNow(save), entrants, played) } })
           }
@@ -410,13 +439,17 @@ export function BlackjackTournament({ hero, pool, profileId, onQuit }: { hero: H
   if (!entrants || !save.table) return <div className="loading">Shuffling up and dealing…</div>;
   const table = save.table;
   return (
-    <div className={`bj-room table-theme-${color}`}>
+    <div className={`app bj-room table-theme-${color}`}>
       {header}
       <HandPlay
         key={`${table.round}.${table.hand}`}
         table={table}
         entrants={entrants}
         field={{ done: field.done, others: field.others, tableNo: field.heroTable + 1, tables: field.tables.length }}
+        stats={statsFor(table.round)}
+        playerOf={playerOf}
+        notesKey={notesKey}
+        onRound={(r) => addStats(table.round, table.ids, r)}
         onDone={(next) => setSave({ ...save, table: next })}
       />
       {overlays}
@@ -431,13 +464,24 @@ function HandPlay({
   entrants,
   field,
   tie,
+  stats,
+  onRound,
+  playerOf,
+  notesKey,
   onDone,
 }: {
+  /** A pool player by id (for the player cards). */
+  playerOf: (poolId: number) => Player | undefined;
+  notesKey: string;
   table: TableState;
   entrants: readonly Entrant[];
   field: { done: number; others: number; tableNo: number; tables: number };
   /** A sudden-death hand: what it's for. */
   tie?: TieNeed;
+  /** What each player here has done this round, by field number. */
+  stats: Record<number, SeatStats>;
+  /** A hand finished (for the stats). */
+  onRound: (r: BjRound) => void;
   onDone: (next: TableState) => void;
 }) {
   const cfg = roundOf(table);
@@ -452,6 +496,7 @@ function HandPlay({
   const [bets, setBets] = useState<(number | null)[]>(() => table.ids.map(() => null));
   const [betAt, setBetAt] = useState(0);
   const [round, setRound] = useState<BjRound | null>(null);
+  const dealt = useDealt(round, table.hand);
   const [dealerShown, setDealerShown] = useState(2);
   const revealed = useRef<BjRound | null>(null);
   const [hint, setHint] = useState(() => localStorage.getItem("mcsop.bjHint") === "1");
@@ -462,8 +507,41 @@ function HandPlay({
     return Math.max(cfg.min, Math.min(cap, Math.round((last * cfg.scale) / cfg.min) * cfg.min || cfg.min));
   });
 
-  const bettingSeat = !round && betAt < order.length ? order[betAt]! : null;
-  const dealerDone = !!round && round.phase === "done" && revealed.current === round && dealerShown >= round.dealer.length;
+  // The round's first hand: a card each to draw for who bets and acts first.
+  const firstDraw = useMemo(
+    () => (table.hand === 1 && !tie ? drawForFirst(activeSeats(table), table.button, createRng(mix(table.round, table.button, 11))) : null),
+    [], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const [drawing, setDrawing] = useState(!!firstDraw);
+  useEffect(() => {
+    if (!firstDraw) return;
+    const t = window.setTimeout(() => setDrawing(false), drawMs(activeSeats(table).length));
+    return () => window.clearTimeout(t);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const [carded, setCarded] = useState<number | null>(null);
+
+  const bettingSeat = !round && !drawing && betAt < order.length ? order[betAt]! : null;
+  const dealerFinished = !!round && round.phase === "done" && revealed.current === round && dealerShown >= round.dealer.length;
+  // Doubled cards are turned over once the dealer is done (in the dark, with the rest of the hand in the reveal).
+  const { flipped, done: flipsDone } = useDoubleFlips(round, dealerFinished, secret, heroSeat, pace);
+  // The reveal of the hand in the dark: from last place up to the chip leader, each player's hand and bet
+  // turned over, a moment to take it in, then paid or swept, the standings moving as it goes.
+  const revealOrder = useMemo(() => (round && secret ? [...standings(table)].reverse().filter((x) => !!round.seats[x]) : []), [round]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [shownN, setShownN] = useState(0);
+  const [settledN, setSettledN] = useState(0);
+  useEffect(() => {
+    if (!secret || !dealerFinished || settledN >= revealOrder.length) return;
+    const turning = shownN === settledN;
+    const t = window.setTimeout(() => (turning ? setShownN((n) => n + 1) : setSettledN((n) => n + 1)), pace(turning ? (shownN === 0 ? 2600 : 1600) : 2300));
+    return () => window.clearTimeout(t);
+  }, [dealerFinished, shownN, settledN]); // eslint-disable-line react-hooks/exhaustive-deps
+  const revealDone = !secret || settledN >= revealOrder.length;
+  const revealing = secret && dealerFinished && !revealDone;
+  const dealerDone = dealerFinished && flipsDone && revealDone;
+  const revIdx = (seat: number) => revealOrder.indexOf(seat);
+  const turnedOver = (seat: number) => dealerFinished && revIdx(seat) >= 0 && revIdx(seat) < shownN;
+  const paidOut = (seat: number) => dealerFinished && revIdx(seat) >= 0 && revIdx(seat) < settledN;
+  const spotSeat = revealing && shownN > 0 ? revealOrder[shownN - 1]! : null;
 
   // The computer players bet in turn.
   useEffect(() => {
@@ -472,7 +550,7 @@ function HandPlay({
       const b = chooseBet(styles[bettingSeat]!, betView(table, bettingSeat, bets), rng.current);
       setBets((xs) => xs.map((x, i) => (i === bettingSeat ? b : x)));
       setBetAt((n) => n + 1);
-    }, pace(secret ? 250 : 420));
+    }, pace(secret ? 700 : 850 + rng.current() * 400));
     return () => window.clearTimeout(timer);
   }, [bettingSeat]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -481,32 +559,39 @@ function HandPlay({
     if (!round && betAt >= order.length) setRound(dealHand(table, bets));
   }, [betAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The computer players play in turn (quickly, in the dark, on the last hand).
+  // The computer players play in turn, about a second a choice, once the cards are out (quicker in the dark: there's nothing to see).
   useEffect(() => {
-    if (!round || !round.turn || round.turn.seat === heroSeat) return;
-    const timer = window.setTimeout(() => setRound(botStep(table, round, styles[round.turn!.seat]!, rng.current)), pace(secret ? 160 : round.phase === "insurance" ? 400 : 600 + rng.current() * 400));
+    if (!round || !round.turn || round.turn.seat === heroSeat || !dealt) return;
+    const timer = window.setTimeout(() => setRound(botStep(table, round, styles[round.turn!.seat]!, rng.current)), pace(secret ? 550 : 850 + rng.current() * 400));
     return () => window.clearTimeout(timer);
-  }, [round]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [round, dealt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The dealer turns the hole card over and draws, a card at a time.
   useEffect(() => {
-    if (round?.phase === "done" && revealed.current !== round) {
+    if (round?.phase === "done" && dealt && revealed.current !== round) {
       revealed.current = round;
       setDealerShown(1);
     }
-  }, [round]);
+  }, [round, dealt]);
   useEffect(() => {
     if (!round || round.phase !== "done" || revealed.current !== round || dealerShown >= round.dealer.length) return;
-    const timer = window.setTimeout(() => setDealerShown((n) => n + 1), pace(dealerShown < 2 ? 500 : 700));
+    // The dealer takes their time: a pause before the hole card, then each card drawn.
+    const timer = window.setTimeout(() => setDealerShown((n) => n + 1), pace(dealerShown < 2 ? 1800 : 1500));
     return () => window.clearTimeout(timer);
-  }, [round, dealerShown]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [round, dealerShown, dealt]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The hand's over: into the stats.
+  useEffect(() => {
+    if (dealerDone && round) onRound(round);
+  }, [dealerDone]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The hand's over: on to the next after a moment.
   const next = () => round && onDone(afterHand(table, round));
   useEffect(() => {
     // The hand in the dark waits for you, so the reveal can be taken in (unless you're out and watching).
     if (!dealerDone || (secret && heroIn)) return;
-    const timer = window.setTimeout(next, pace(1900));
+    // Long enough for the chips to be settled.
+    const timer = window.setTimeout(next, pace(settleMs(round!) + 700));
     return () => window.clearTimeout(timer);
   }, [dealerDone]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -518,9 +603,10 @@ function HandPlay({
     setBetAt((n) => n + 1);
   };
 
-  const heroTurn = !!round && round.turn?.seat === heroSeat;
+  const heroTurn = !!round && dealt && round.turn?.seat === heroSeat;
   const heroMoves = heroTurn && round!.phase === "playing" ? legalMoves(round!) : [];
   const heroHand = heroTurn && round!.phase === "playing" ? round!.seats[heroSeat]!.hands[round!.turn!.hand]! : null;
+  const natural = !!heroHand && !heroHand.split && isBlackjack(heroHand.cards);
   const book = heroHand ? bookMove(heroHand.cards, round!.dealer[0]!, heroMoves) : null;
   const heroPlay = (m: BjAction) => heroMoves.includes(m) && setRound(play(round!, m));
   const heroInsurance = (take: boolean) => heroTurn && round!.phase === "insurance" && setRound(decideInsurance(round!, take));
@@ -545,15 +631,17 @@ function HandPlay({
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  // Standings (chips before this hand's bets).
-  const ranking = standings(table);
+  // Standings (chips before this hand's bets); in the reveal, live: those turned over and paid at their new chips.
+  const before = standings(table);
+  const liveChips = (seat: number) => (secret && round && round.seats[seat] && paidOut(seat) ? round.chips[seat]! : table.chips[seat]!);
+  const ranking = secret && dealerFinished ? [...before].sort((a, b) => liveChips(b) - liveChips(a)) : before;
   const rankOf = (seat: number) => ranking.indexOf(seat) + 1;
   const seats: (FeltSeat | null)[] = table.ids.map((id, seat) => {
     if (id === null) return null;
     const e = entrants[id]!;
     const out = table.outOn[seat]! > 0;
-    const hidden = secret && seat !== heroSeat && !dealerDone;
-    const net = round && dealerDone && round.seats[seat] ? netOf(round, seat) : null;
+    const hidden = secret && seat !== heroSeat && !dealerDone && !turnedOver(seat);
+    const net = round && round.seats[seat] && (secret ? paidOut(seat) : dealerDone) ? netOf(round, seat) : null;
     const behind = round && round.seats[seat] && !hidden ? round.chips[seat]! : table.chips[seat]! - (bets[seat] && !hidden ? bets[seat]! : 0);
     const chip = round ? null : bets[seat] ? (secret && seat !== heroSeat ? "?" : bets[seat]!) : null;
     return {
@@ -568,73 +656,100 @@ function HandPlay({
       rank: out || tie ? undefined : rankOf(seat),
       out,
       title: e.style ? styleNote(e.style) : undefined,
+      settle: secret && round?.seats[seat] ? paidOut(seat) : undefined,
+      spotlight: spotSeat === seat,
     };
   });
 
-  const status = !heroIn
+  // The reveal, told as it goes.
+  const revealStatus = (() => {
+    if (!revealing || !round) return "";
+    const d = handValue(round.dealer).total;
+    const dealerSays = isBlackjack(round.dealer) ? "blackjack" : d > 21 ? `bust (${d})` : String(d);
+    if (spotSeat === null) return `The dealer has ${dealerSays}. Now the reveal: from last place up to the chip leader…`;
+    const e = entrants[table.ids[spotSeat]!]!;
+    const who = spotSeat === heroSeat ? "You" : e.name;
+    const mine = round.seats[spotSeat]!;
+    const bet = mine.hands.reduce((n, h) => n + h.bet, 0);
+    const hands = mine.hands.map((h) => (isBlackjack(h.cards) && !h.split ? "blackjack" : handValue(h.cards).total > 21 ? `bust (${handValue(h.cards).total})` : String(handValue(h.cards).total))).join(" and ");
+    if (!paidOut(spotSeat)) return `${who}: ${chipsText(bet)} on ${hands}${mine.hands.some((h) => h.doubled) ? ", doubled" : ""}…`;
+    const net = netOf(round, spotSeat);
+    const place = rankOf(spotSeat);
+    const through = table.round < LAST_ROUND && place <= placesOf(table);
+    return `${who} ${net > 0 ? `win${who === "You" ? "" : "s"} ${chipsText(net)}` : net < 0 ? `lose${who === "You" ? "" : "s"} ${chipsText(-net)}` : `push${who === "You" ? "" : "es"}`}: ${chipsText(round.chips[spotSeat]!)}, ${ordinal(place)}${through ? ", in the places for now" : ""}.`;
+  })();
+
+  const status = drawing
+    ? "Drawing for who acts first: a card each, highest goes first…"
+    : revealing
+    ? revealStatus
+    : !heroIn
     ? "You're out of this round: the table plays on."
-    : bettingSeat !== null
+    : round && !dealt
+      ? "Dealing…"
+      : heroTurn && round!.phase === "insurance"
+        ? isBlackjack(round!.seats[heroSeat]!.hands[0]!.cards)
+          ? "You have blackjack. Even money?"
+          : `The dealer shows an ace. Insurance (${chipsText(insuranceMax(round!, heroSeat))})?`
+        : heroHand
+          ? natural
+            ? "Blackjack! Take 3 to 2, or double down: the ace counts 1 and it's an 11 for one card."
+            : `Your hand: ${totalText(heroHand.cards)} against the dealer's ${totalText(round!.dealer.slice(0, 1))}`
+          : bettingSeat === heroSeat
+            ? secret
+              ? "Your bet, in the dark: nobody sees it till the end."
+              : "Your bet."
+            : bettingSeat !== null
       ? `${entrants[table.ids[bettingSeat]!]!.name} is betting…`
       : round && round.turn && secret
         ? "Everyone plays in the dark…"
         : round?.turn
           ? `${entrants[table.ids[round.turn.seat]!]!.name} is playing…`
-          : round && !dealerDone
+          : round && !dealerFinished
             ? "The dealer plays…"
-            : "";
+            : round && !dealerDone
+              ? "Turning over the doubled cards…"
+            : round && heroIn && round.seats[heroSeat]
+              ? (() => {
+                  const net = netOf(round, heroSeat);
+                  return net > 0 ? `You win ${chipsText(net)}.` : net < 0 ? `You lose ${chipsText(-net)}.` : "A push.";
+                })()
+              : "";
 
   return (
-    <div className="bjt-layout">
-      <main className="bj-main">
-        <BjFelt seats={seats} round={round} dealerShown={dealerShown} dealerDone={dealerDone} button={table.button} cardsLeft={round ? round.deck.length : table.shoe.deck.length} discards={round ? round.discards.length : table.shoe.discards.length} arc={tie ? "SUDDEN DEATH · BLIND BETS" : secret ? "THE LAST HAND · IN THE DARK" : "BLACKJACK PAYS 3 TO 2"} />
-        <footer className="bj-controls">
-          {bettingSeat === heroSeat ? (
-            <BetControls min={cfg.min} cap={cap} value={heroBet} onChange={setHeroBet} onBet={() => placeBet(heroBet)} secret={secret} />
-          ) : heroTurn && round!.phase === "insurance" ? (
-            <>
-              <span className="bj-ask">{isBlackjack(round!.seats[heroSeat]!.hands[0]!.cards) ? "You have blackjack. Even money?" : `The dealer shows an ace. Insurance (${chipsText(insuranceMax(round!, heroSeat))})?`}</span>
-              <button className="btn btn-call" onClick={() => heroInsurance(true)}>{isBlackjack(round!.seats[heroSeat]!.hands[0]!.cards) ? "Even money" : "Insurance"} (I)</button>
-              <button className="btn btn-fold" onClick={() => heroInsurance(false)}>No (N)</button>
-            </>
-          ) : heroMoves.length > 0 ? (
-            (["hit", "stand", "double", "split", "surrender"] as const).map((m) => (
-              <button key={m} className={`btn bj-move bj-${m}${hint && book === m ? " bj-book" : ""}`} disabled={!heroMoves.includes(m)} onClick={() => heroPlay(m)}>
-                {MOVE_NAME[m]} <kbd>{Object.keys(KEYS).find((k) => KEYS[k] === m)!.toUpperCase()}</kbd>
-              </button>
-            ))
-          ) : dealerDone ? (
-            <button className="btn btn-call bj-deal-button" onClick={next}>
-              {tie ? "See who goes on" : table.hand >= HANDS ? "End of the round" : "Next hand"} <kbd>Space</kbd>
-            </button>
-          ) : (
-            <span className="bj-ask">{status}</span>
-          )}
-          <label className="bj-hint-toggle">
-            <input
-              type="checkbox"
-              checked={hint}
-              onChange={(e) => {
-                setHint(e.target.checked);
-                localStorage.setItem("mcsop.bjHint", e.target.checked ? "1" : "0");
-              }}
-            />
-            Book play
-          </label>
-          <label className="bj-hint-toggle">
-            <input
-              type="checkbox"
-              checked={fast}
-              onChange={(e) => {
-                setFast(e.target.checked);
-                localStorage.setItem("mcsop.bjtFast", e.target.checked ? "1" : "0");
-              }}
-            />
-            Fast dealing
-          </label>
-        </footer>
-      </main>
-
-      <aside className="bjt-panel">
+    <>
+    <main className="layout">
+      <section className="table-area bj-area" aria-label="Blackjack table">
+        <BjFelt
+          seats={seats}
+          round={round}
+          dealKey={table.hand}
+          dealt={dealt}
+          dealerShown={dealerShown}
+          dealerDone={dealerDone}
+          button={drawing ? null : table.button}
+          cardsLeft={round ? round.deck.length : table.shoe.deck.length}
+          discards={round ? round.discards.length : table.shoe.discards.length}
+          label={tie ? "Sudden death" : table.round === LAST_ROUND ? "Final table" : `Table ${field.tableNo.toLocaleString("en-US")}`}
+          arc={secret && dealerFinished ? "The reveal" : tie ? "Sudden death · blind bets" : secret ? "The last hand · in the dark" : "Blackjack pays 3 to 2"}
+          amount={chipsText}
+          heroSeat={heroSeat}
+          onSeat={setCarded}
+          draw={round || bets.some((b) => b !== null) ? null : firstDraw}
+          flipped={flipped}
+        />
+        <div className="level-clock" aria-label="This hand">
+          <div className="level-clock-level">
+            Round {table.round} of {LAST_ROUND}
+          </div>
+          <div className="level-clock-time">{secret && dealerFinished ? "The reveal" : tie ? "Sudden death" : `Hand ${table.hand}`}</div>
+          <div className="level-clock-blinds">
+            {secret && dealerFinished ? `${settledN} of ${revealOrder.length} turned over` : tie ? "one hand, blind bets" : secret ? "in the dark · blind bets" : `of ${HANDS} · bets from ${chipsText(cfg.min)}`}
+          </div>
+          {!tie && !secret && <div className="level-clock-next">{HANDS - table.hand === 1 ? "The last hand, in the dark, is next" : `${HANDS - table.hand} hands left`}</div>}
+        </div>
+      </section>
+      <aside className="log bjt-panel">
         {tie && (
           <div className="bjt-tie">
             <div className="bjt-tie-head">Sudden death {tieFor(tie, table.round)}</div>
@@ -653,25 +768,32 @@ function HandPlay({
             Bets {chipsText(cfg.min)} and up, no max · {table.round === LAST_ROUND ? "the final table" : `top ${placesOf(table)} go on`}
           </div>
         </div>
+        {secret && dealerFinished && (
+          <div className="bjt-reveal">
+            <div className="bjt-reveal-head">The reveal</div>
+            {revealDone ? "Everyone's turned over." : `${settledN} of ${revealOrder.length} turned over, from last place up to the chip leader. The standings move as each is paid.`}
+          </div>
+        )}
         <ol className="bjt-standings">
           {ranking.map((seat, i) => {
             const id = table.ids[seat]!;
             const e = entrants[id]!;
             const out = table.outOn[seat]! > 0;
             const cut = table.round < LAST_ROUND && i === placesOf(table) - 1;
+            const pending = secret && dealerFinished && !!round?.seats[seat] && !paidOut(seat);
             return (
-              <li key={seat} className={`${id === 0 ? "me" : ""}${out ? " out" : ""}${cut ? " cut" : ""}`} title={e.style ? styleNote(e.style) : "You"}>
+              <li key={seat} className={`${id === 0 ? "me" : ""}${out ? " out" : ""}${cut ? " cut" : ""}${pending ? " pending" : ""}${spotSeat === seat ? " revealing" : ""}`} title={e.style ? styleNote(e.style) : "You"}>
                 <span className="bjt-place">{out ? "–" : i + 1}</span>
                 <span className="bjt-who">
                   <span className={`fi fi-${countryCode(e.country)} flag`} /> {e.name}
                   {e.style && <span className="bjt-style">{e.style.label}</span>}
                 </span>
-                <span className="bjt-chips">{out ? `out (hand ${table.outOn[seat]})` : chipsText(table.chips[seat]!)}</span>
+                <span className="bjt-chips">{out ? `out (hand ${table.outOn[seat]})` : liveChips(seat) === 0 && secret && dealerFinished ? "bust" : chipsText(liveChips(seat))}</span>
               </li>
             );
           })}
         </ol>
-        {heroIn && !tie && table.round < LAST_ROUND && <CutLine table={table} heroSeat={heroSeat} />}
+        {heroIn && !tie && !(secret && dealerFinished) && table.round < LAST_ROUND && <CutLine table={table} heroSeat={heroSeat} />}
         {!tie && <div className="bjt-field">
           Other tables: {field.done.toLocaleString("en-US")} of {field.others.toLocaleString("en-US")} done
           <Progress done={field.done} total={field.others} />
@@ -686,7 +808,99 @@ function HandPlay({
           </button>
         )}
       </aside>
-    </div>
+    </main>
+      {carded !== null && table.ids[carded] !== null && (() => {
+        const id = table.ids[carded]!;
+        const e = entrants[id]!;
+        const st = e.style;
+        return (
+          <BjPlayerCard
+            name={e.name}
+            country={e.country}
+            colors={e.colors}
+            player={playerOf(e.poolId)}
+            notesKey={notesKey}
+            lines={
+              st
+                ? [
+                    `${st.label}: ${styleNote(st).replace(/^[^:]*: /, "")}.`,
+                    `Usual bet: about ${Math.round(st.base * 100)}% of half the round's starting chips (${chipsText(Math.max(cfg.min, Math.round((st.base * cfg.scale) / cfg.min) * cfg.min))} this round).`,
+                    `Bets for the standings in the last six hands ${Math.round(st.awareness * 100)}% of the time.`,
+                    `Plays the book; gets about ${Math.round(st.mistakes * 100)}% of the close calls wrong.`,
+                  ]
+                : []
+            }
+            stats={stats[id] ?? NO_STATS}
+            scope={tie ? "This round" : `Round ${table.round}`}
+            amount={chipsText}
+            onClose={() => setCarded(null)}
+          />
+        );
+      })()}
+      <footer className="bottom-bar bj-bar">
+        <div className="status-block">
+          <div className={`status${revealing ? " bj-drama" : ""}`} role="status">{status}</div>
+          <div className="pot-info">
+            <span>
+              Your chips <strong>{heroIn ? chipsText(round && round.seats[heroSeat] ? round.chips[heroSeat]! : table.chips[heroSeat]! - (bets[heroSeat] ?? 0)) : "out"}</strong>
+            </span>
+            <span>
+              Min bet <strong>{chipsText(cfg.min)}</strong>
+            </span>
+          </div>
+        </div>
+        <div className="action-bar">
+          <div className="action-buttons">
+            {bettingSeat === heroSeat ? (
+              <BetControls min={cfg.min} cap={cap} value={heroBet} onChange={setHeroBet} onBet={() => placeBet(heroBet)} secret={secret} />
+            ) : heroTurn && round!.phase === "insurance" ? (
+              <>
+                <button className="btn btn-call" onClick={() => heroInsurance(true)}>
+                  {isBlackjack(round!.seats[heroSeat]!.hands[0]!.cards) ? "Even money" : "Insurance"} <kbd>I</kbd>
+                </button>
+                <button className="btn btn-fold" onClick={() => heroInsurance(false)}>
+                  No <kbd>N</kbd>
+                </button>
+              </>
+            ) : heroMoves.length > 0 ? (
+              (["hit", "stand", "double", "split", "surrender"] as const).map((m) => (
+                <button key={m} className={`btn bj-move bj-${m}${hint && book === m ? " bj-book" : ""}`} disabled={!heroMoves.includes(m)} onClick={() => heroPlay(m)}>
+                  {natural ? NATURAL_NAME[m] ?? MOVE_NAME[m] : MOVE_NAME[m]} <kbd>{Object.keys(KEYS).find((k) => KEYS[k] === m)!.toUpperCase()}</kbd>
+                </button>
+              ))
+            ) : dealerDone ? (
+              <button className="btn btn-call" onClick={next}>
+                {tie ? "See who goes on" : table.hand >= HANDS ? "End of the round" : "Next hand"} <kbd>Space</kbd>
+              </button>
+            ) : null}
+          </div>
+        </div>
+        <div className="bj-toggles">
+          <label className="bj-toggle">
+            <input
+              type="checkbox"
+              checked={hint}
+              onChange={(e) => {
+                setHint(e.target.checked);
+                localStorage.setItem("mcsop.bjHint", e.target.checked ? "1" : "0");
+              }}
+            />
+            Show the book play
+          </label>
+          <label className="bj-toggle">
+            <input
+              type="checkbox"
+              checked={fast}
+              onChange={(e) => {
+                setFast(e.target.checked);
+                localStorage.setItem("mcsop.bjtFast", e.target.checked ? "1" : "0");
+              }}
+            />
+            Fast dealing
+          </label>
+        </div>
+      </footer>
+    </>
   );
 }
 

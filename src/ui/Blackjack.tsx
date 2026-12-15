@@ -33,7 +33,9 @@ import { recordOf, saveRecord, type BjDecision } from "../blackjack/stats";
 import { createRng, randomSeed } from "../engine/rng";
 import type { Player } from "../players/createPlayer";
 import { countryCode } from "../players/names";
-import { BjFelt, money } from "./BjFelt";
+import { BjFelt, BjTopBar, drawForFirst, drawMs, money, OUTCOME_TEXT, totalText, useDealt, useDoubleFlips } from "./BjFelt";
+import { BjPlayerCard } from "./BjPlayerCard";
+import { addRound, NO_STATS, type SeatStats } from "../blackjack/seatStats";
 import { Rules } from "./Rules";
 import { BlackjackStats } from "./BlackjackStats";
 
@@ -55,11 +57,20 @@ interface Sitter {
   /** How often this player slips on a close call (0 for you: you make your own). */
   readonly mistakes: number;
   readonly colors: { readonly main: string; readonly accent: string };
+  /** The pool player (absent for you). */
+  readonly player?: Player;
 }
 
 /** Where players sit as the table fills: you in the middle, then out from you. */
 const FILL = [3, 2, 4, 1, 5, 0, 6];
 const COLORS = ["blue", "green", "red", "purple", "yellow", "white", "black"];
+/** Each computer player's choice, and each of the dealer's cards, takes about a second. */
+const THINK_MS = [850, 1250] as const;
+/** The dealer takes their time: a pause before turning the hole card over, then each card drawn. */
+const DEALER_FLIP_MS = 1800;
+const DEALER_MS = 1500;
+/** A blackjack's choices: take it, or double it as an 11. */
+const NATURAL_NAME: Partial<Record<BjAction, string>> = { stand: "Take 3 to 2", double: "Double as 11" };
 const MOVE_NAME: Record<BjAction, string> = { hit: "Hit", stand: "Stand", double: "Double", split: "Split", surrender: "Surrender" };
 const KEYS: Record<string, BjAction> = { h: "hit", s: "stand", d: "double", p: "split", r: "surrender" };
 
@@ -69,8 +80,11 @@ export function Blackjack({
   pool,
   setup,
   profileId,
+  notesKey,
   onQuit,
 }: {
+  /** Where your notes on players are kept. */
+  notesKey: string;
   hero: { readonly name: string; readonly country: string; readonly colors: { readonly main: string; readonly accent: string } };
   pool: readonly Player[] | null;
   setup: BlackjackSetup;
@@ -96,6 +110,7 @@ export function Blackjack({
         // A sharp player slips on about one close call in twelve, a loose one on nearly half.
         mistakes: 0.08 + (1 - accuracy) * 0.38,
         colors: p?.colors ?? { main: "#3f86e0", accent: "#6fa6ee" },
+        player: p,
       };
     });
     return out;
@@ -106,7 +121,17 @@ export function Blackjack({
   const rng = useRef(createRng(randomSeed()));
   const [shoe, setShoe] = useState<Shoe>(() => newShoe(randomSeed()));
   const [round, setRound] = useState<BjRound | null>(null);
-  const [button, setButton] = useState(occupied[0]!);
+  // Who acts first is drawn for when you sit down: a card each, highest goes first.
+  const [button, setButton] = useState(() => occupied[Math.floor(Math.random() * occupied.length)]!);
+  const firstDraw = useMemo(() => drawForFirst(occupied, button, Math.random), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const [drawing, setDrawing] = useState(true);
+  useEffect(() => {
+    const t = window.setTimeout(() => setDrawing(false), drawMs(occupied.length));
+    return () => window.clearTimeout(t);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  /** Every seat's results this sitting (for the player cards). */
+  const [seatStats, setSeatStats] = useState<SeatStats[]>(() => sitters.map(() => NO_STATS));
+  const [carded, setCarded] = useState<number | null>(null);
   /** Your decisions this round (for the stats). */
   const moves = useRef<BjDecision[]>([]);
   const insOffered = useRef(false);
@@ -116,11 +141,18 @@ export function Blackjack({
   const [rulesOpen, setRulesOpen] = useState(false);
   const [statsOpen, setStatsOpen] = useState(false);
   const [session, setSession] = useState({ rounds: 0, net: 0 });
+  /** The rounds played this sitting, latest first. */
+  const [log, setLog] = useState<{ n: number; dealer: string; hands: string; net: number }[]>([]);
+  const [dealNo, setDealNo] = useState(0);
+  const dealt = useDealt(round, dealNo);
   const recorded = useRef<BjRound | null>(null);
   /** The finished round whose dealer cards are being turned over. */
   const revealed = useRef<BjRound | null>(null);
 
-  const dealerDone = !!round && round.phase === "done" && revealed.current === round && dealerShown >= round.dealer.length;
+  const dealerFinished = !!round && round.phase === "done" && revealed.current === round && dealerShown >= round.dealer.length;
+  // Then the doubled cards are turned over, one at a time, before anyone is paid.
+  const { flipped, done: flipsDone } = useDoubleFlips(round, dealerFinished, false, heroSeat);
+  const dealerDone = dealerFinished && flipsDone;
 
   const dealRound = () => {
     // Everyone sits with 100 bets and bets one: the button moves one player on each round.
@@ -134,12 +166,13 @@ export function Blackjack({
     insOffered.current = r.phase === "insurance" || r.dealer[0]!.rank === 14;
     setButton(next);
     setShoe(base);
+    setDealNo((k) => k + 1);
     setRound(r);
   };
 
-  // The computer players act in turn, at a human pace.
+  // The computer players act in turn, about a second each, once the cards are out.
   useEffect(() => {
-    if (!round || !round.turn || round.turn.seat === heroSeat) return;
+    if (!round || !round.turn || round.turn.seat === heroSeat || !dealt) return;
     const who = sitters[round.turn.seat]!;
     const timer = window.setTimeout(
       () => {
@@ -149,35 +182,47 @@ export function Blackjack({
           setRound(play(round, botMove(h.cards, round.dealer[0]!, legalMoves(round), who.mistakes, rng.current)));
         }
       },
-      round.phase === "insurance" ? 450 : 650 + rng.current() * 500,
+      THINK_MS[0] + rng.current() * (THINK_MS[1] - THINK_MS[0]),
     );
     return () => window.clearTimeout(timer);
-  }, [round, heroSeat, sitters]);
+  }, [round, heroSeat, sitters, dealt]);
 
   // The round is over: the dealer turns the hole card over, then draws one card at a time.
   useEffect(() => {
-    if (round?.phase === "done" && revealed.current !== round) {
+    if (round?.phase === "done" && dealt && revealed.current !== round) {
       revealed.current = round;
       setDealerShown(1);
     }
-  }, [round]);
+  }, [round, dealt]);
   useEffect(() => {
-    if (!round || round.phase !== "done" || dealerShown >= round.dealer.length) return;
-    const timer = window.setTimeout(() => setDealerShown((n) => n + 1), dealerShown < 2 ? 500 : 750);
+    if (!round || round.phase !== "done" || revealed.current !== round || dealerShown >= round.dealer.length) return;
+    const timer = window.setTimeout(() => setDealerShown((n) => n + 1), dealerShown < 2 ? DEALER_FLIP_MS : DEALER_MS);
     return () => window.clearTimeout(timer);
-  }, [round, dealerShown]);
+  }, [round, dealerShown, dealt]);
 
   // Your round goes into the stats once the dealer is done.
   useEffect(() => {
     if (!round || !dealerDone || recorded.current === round || !round.seats[heroSeat]) return;
     recorded.current = round;
+    setSeatStats((xs) => xs.map((x, seat) => addRound(x, round, seat)));
     saveRecord(profileId, recordOf(round, heroSeat, UNIT, moves.current, insOffered.current));
     setSession((s) => ({ rounds: s.rounds + 1, net: s.net + netOf(round, heroSeat) / UNIT }));
+    const d = handValue(round.dealer).total;
+    setLog((l) => [
+      {
+        n: (l[0]?.n ?? 0) + 1,
+        dealer: isBlackjack(round.dealer) ? "blackjack" : d > 21 ? `bust (${d})` : String(d),
+        hands: round.seats[heroSeat]!.hands.map((h) => `${totalText(h.cards)} ${h.outcome ? OUTCOME_TEXT[h.outcome].toLowerCase() : ""}`.trim()).join(", "),
+        net: netOf(round, heroSeat),
+      },
+      ...l,
+    ].slice(0, 200));
   }, [round, dealerDone, heroSeat, profileId]);
 
-  const heroTurn = !!round && round.turn?.seat === heroSeat;
+  const heroTurn = !!round && dealt && round.turn?.seat === heroSeat;
   const heroMoves = heroTurn && round!.phase === "playing" ? legalMoves(round!) : [];
   const heroHand = heroTurn && round!.phase === "playing" ? round!.seats[heroSeat]!.hands[round!.turn!.hand]! : null;
+  const natural = !!heroHand && !heroHand.split && isBlackjack(heroHand.cards);
   const book = heroHand ? bookMove(heroHand.cards, round!.dealer[0]!, heroMoves) : null;
 
   const heroPlay = (m: BjAction) => {
@@ -203,7 +248,7 @@ export function Blackjack({
         return;
       }
       if (KEYS[k] && heroMoves.includes(KEYS[k]!)) heroPlay(KEYS[k]!);
-      else if ((k === " " || k === "enter") && (!round || dealerDone)) {
+      else if ((k === " " || k === "enter") && ((!round && !drawing) || dealerDone)) {
         e.preventDefault();
         dealRound();
       }
@@ -213,78 +258,177 @@ export function Blackjack({
   });
 
   const cardsLeft = round ? round.deck.length : shoe.deck.length;
+  const status = !round
+    ? drawing
+      ? "Drawing for who acts first: a card each, highest goes first…"
+      : `${button === heroSeat ? "You act" : `${sitters[button]!.name} acts`} first. Deal when you're ready.`
+    : !dealt
+      ? "Dealing…"
+      : heroTurn
+        ? round.phase === "insurance"
+          ? isBlackjack(round.seats[heroSeat]!.hands[0]!.cards)
+            ? "You have blackjack. Even money?"
+            : `The dealer shows an ace. Insurance (${money(insuranceMax(round, heroSeat))})?`
+          : natural
+            ? "Blackjack! Take 3 to 2, or double down: the ace counts 1 and it's an 11 for one card."
+            : `Your hand: ${totalText(heroHand!.cards)} against the dealer's ${totalText(round.dealer.slice(0, 1))}`
+        : round.turn
+          ? `${sitters[round.turn.seat]!.name} is ${round.phase === "insurance" ? "deciding on insurance" : "playing"}…`
+          : !dealerFinished
+            ? "The dealer plays…"
+            : !dealerDone
+              ? "Turning over the doubled cards…"
+            : (() => {
+                const net = round.seats[heroSeat] ? netOf(round, heroSeat) : 0;
+                return net > 0 ? `You win ${money(net)}.` : net < 0 ? `You lose ${money(-net)}.` : "A push: your bet comes back.";
+              })();
 
   return (
-    <div className={`bj-room table-theme-${color}`}>
-      <header className="bj-top">
-        <div>
-          <h1>McCade's Series of Poker</h1>
-          <span className="event-name">Quick Game · Blackjack</span>
-        </div>
-        <div className="bj-top-info">
-          <span>100 bets every hand · one bet ({money(UNIT)}) a hand</span>
-          <span className={session.net >= 0 ? "bj-up" : "bj-down"}>
-            This sitting: {session.rounds} {session.rounds === 1 ? "round" : "rounds"}, {session.net > 0 ? "+" : ""}
-            {session.net} {Math.abs(session.net) === 1 ? "bet" : "bets"}
-          </span>
-          <button className="top-button" onClick={() => setStatsOpen(true)}>Stats</button>
-          <button className="top-button" onClick={() => setRulesOpen(true)}>Rules</button>
-          <button className="top-button" onClick={onQuit}>Menu</button>
-        </div>
-      </header>
+    <div className={`app bj-room table-theme-${color}`}>
+      <BjTopBar
+        event="Quick Game · Blackjack"
+        info={
+          <>
+            <span className="info-main">One bet ({money(UNIT)}) a round · 100 bets every round</span>
+            <span>Round {Math.max(1, dealNo)}</span>
+            <span className="table-label">
+              This sitting: {session.net > 0 ? "+" : ""}
+              {session.net} {Math.abs(session.net) === 1 ? "bet" : "bets"}
+            </span>
+          </>
+        }
+        buttons={[
+          { icon: "📊", text: "Stats", onClick: () => setStatsOpen(true) },
+          { icon: "☰", text: "Menu", onClick: onQuit, menu: true, title: "Leave the table and go back to the menu" },
+          { icon: "📖", text: "Rules", onClick: () => setRulesOpen(true), title: "How to play this game" },
+        ]}
+      />
 
-      <main className="bj-main">
-        <BjFelt
-          seats={sitters.map((x, seat) => {
-            if (!x) return null;
-            const net = round && dealerDone ? netOf(round, seat) : null;
-            return { ...x, line: net === null ? money(STACK) : `${net > 0 ? "+" : ""}${money(net)}`, tone: net === null || net === 0 ? undefined : net > 0 ? "up" : "down", chip: round ? null : UNIT };
-          })}
-          round={round}
-          dealerShown={dealerShown}
-          dealerDone={dealerDone}
-          button={button}
-          cardsLeft={cardsLeft}
-          discards={round ? round.discards.length : shoe.discards.length}
-        />
+      <main className="layout">
+        <section className="table-area bj-area" aria-label="Blackjack table">
+          <BjFelt
+            seats={sitters.map((x, seat) => {
+              if (!x) return null;
+              const net = round && dealerDone ? netOf(round, seat) : null;
+              return { ...x, line: net === null ? money(STACK) : `${net > 0 ? "+" : ""}${money(net)}`, tone: net === null || net === 0 ? undefined : net > 0 ? "up" : "down", chip: round ? null : UNIT };
+            })}
+            round={round}
+            dealKey={dealNo}
+            dealt={dealt}
+            dealerShown={dealerShown}
+            dealerDone={dealerDone}
+            button={drawing && !round ? null : button}
+            cardsLeft={cardsLeft}
+            discards={round ? round.discards.length : shoe.discards.length}
+            label="Quick Game"
+            amount={money}
+            heroSeat={heroSeat}
+            onSeat={setCarded}
+            draw={round ? null : firstDraw}
+            flipped={flipped}
+          />
+          <div className="level-clock" aria-label="This round">
+            <div className="level-clock-level">Blackjack</div>
+            <div className="level-clock-time">Round {Math.max(1, dealNo)}</div>
+            <div className="level-clock-blinds">{money(UNIT)} a round · 3 to 2</div>
+            <div className="level-clock-next">
+              This sitting: {session.net > 0 ? "+" : ""}
+              {session.net} {Math.abs(session.net) === 1 ? "bet" : "bets"}
+            </div>
+          </div>
+        </section>
+        <aside className="log bj-log" aria-label="Round log">
+          <h2>Round log</h2>
+          <div className="log-lines">
+            {log.length === 0 && <div className="log-line">Nothing yet: deal the first round.</div>}
+            {log.map((x) => (
+              <div key={x.n} className="log-line">
+                <span>
+                  <span className="log-heading">Round {x.n}</span>
+                  <br />
+                  You {x.hands} · dealer {x.dealer}
+                </span>
+                <b className={x.net > 0 ? "bj-up" : x.net < 0 ? "bj-down" : ""}>{x.net > 0 ? "+" : ""}{money(x.net)}</b>
+              </div>
+            ))}
+          </div>
+        </aside>
       </main>
 
-      <footer className="bj-controls">
-        {heroTurn && round!.phase === "insurance" ? (
-          <>
-            <span className="bj-ask">{isBlackjack(round!.seats[heroSeat]!.hands[0]!.cards) ? "You have blackjack. Even money?" : `The dealer shows an ace. Insurance (${money(insuranceMax(round!, heroSeat))})?`}</span>
-            <button className="btn btn-call" onClick={() => heroInsurance(true)}>{isBlackjack(round!.seats[heroSeat]!.hands[0]!.cards) ? "Even money" : "Insurance"} (I)</button>
-            <button className="btn btn-fold" onClick={() => heroInsurance(false)}>No (N)</button>
-          </>
-        ) : heroMoves.length > 0 ? (
-          <>
-            {(["hit", "stand", "double", "split", "surrender"] as const).map((m) => (
-              <button key={m} className={`btn bj-move bj-${m}${hint && book === m ? " bj-book" : ""}`} disabled={!heroMoves.includes(m)} onClick={() => heroPlay(m)}>
-                {MOVE_NAME[m]} <kbd>{Object.keys(KEYS).find((k) => KEYS[k] === m)!.toUpperCase()}</kbd>
+      <footer className="bottom-bar bj-bar">
+        <div className="status-block">
+          <div className="status" role="status">{status}</div>
+          <div className="pot-info">
+            <span>
+              Bet <strong>{money(UNIT)}</strong>
+            </span>
+            <span>
+              Deck <strong>{cardsLeft} cards</strong>
+            </span>
+          </div>
+        </div>
+        <div className="action-bar">
+          <div className="action-buttons">
+            {heroTurn && round!.phase === "insurance" ? (
+              <>
+                <button className="btn btn-call" onClick={() => heroInsurance(true)}>
+                  {isBlackjack(round!.seats[heroSeat]!.hands[0]!.cards) ? "Even money" : "Insurance"} <kbd>I</kbd>
+                </button>
+                <button className="btn btn-fold" onClick={() => heroInsurance(false)}>
+                  No <kbd>N</kbd>
+                </button>
+              </>
+            ) : heroMoves.length > 0 ? (
+              (["hit", "stand", "double", "split", "surrender"] as const).map((m) => (
+                <button key={m} className={`btn bj-move bj-${m}${hint && book === m ? " bj-book" : ""}`} disabled={!heroMoves.includes(m)} onClick={() => heroPlay(m)}>
+                  {natural ? NATURAL_NAME[m] ?? MOVE_NAME[m] : MOVE_NAME[m]} <kbd>{Object.keys(KEYS).find((k) => KEYS[k] === m)!.toUpperCase()}</kbd>
+                </button>
+              ))
+            ) : (!round && !drawing) || dealerDone ? (
+              <button className="btn btn-call" onClick={dealRound} autoFocus>
+                {round ? "Next round" : "Deal"} <kbd>Space</kbd>
               </button>
-            ))}
-          </>
-        ) : !round || dealerDone ? (
-          <button className="btn btn-call bj-deal-button" onClick={dealRound} autoFocus>
-            {round ? "Next round" : "Deal"} <kbd>Space</kbd>
-          </button>
-        ) : (
-          <span className="bj-ask">{round.turn ? `${sitters[round.turn.seat]!.name} is playing…` : "The dealer plays…"}</span>
-        )}
-        <label className="bj-hint-toggle">
-          <input
-            type="checkbox"
-            checked={hint}
-            onChange={(e) => {
-              setHint(e.target.checked);
-              localStorage.setItem("mcsop.bjHint", e.target.checked ? "1" : "0");
-            }}
-          />
-          Show the book play
-        </label>
+            ) : null}
+          </div>
+        </div>
+        <div className="bj-toggles">
+          <label className="bj-toggle">
+            <input
+              type="checkbox"
+              checked={hint}
+              onChange={(e) => {
+                setHint(e.target.checked);
+                localStorage.setItem("mcsop.bjHint", e.target.checked ? "1" : "0");
+              }}
+            />
+            Show the book play
+          </label>
+        </div>
       </footer>
 
       {rulesOpen && <Rules start="blackjack" here={["blackjack"]} onClose={() => setRulesOpen(false)} />}
+      {carded !== null && sitters[carded] && (
+        <BjPlayerCard
+          name={sitters[carded]!.name}
+          country={sitters[carded]!.country}
+          colors={sitters[carded]!.colors}
+          player={sitters[carded]!.player}
+          notesKey={notesKey}
+          lines={
+            sitters[carded]!.hero
+              ? []
+              : [
+                  "Bets one unit a round, like everyone here.",
+                  "Plays the book (basic strategy) for this game.",
+                  `Gets about ${Math.round(sitters[carded]!.mistakes * 100)}% of the close calls wrong.`,
+                ]
+          }
+          stats={seatStats[carded]!}
+          scope="This sitting"
+          amount={money}
+          onClose={() => setCarded(null)}
+        />
+      )}
       {statsOpen && (
         <div className="card-backdrop" onClick={() => setStatsOpen(false)}>
           <div className="bj-stats-modal" onClick={(e) => e.stopPropagation()}>
