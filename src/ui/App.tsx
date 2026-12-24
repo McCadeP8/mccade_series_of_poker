@@ -6,7 +6,7 @@ import { loadEventHands, saveEventHands } from "../career/handStore";
 import { loadSessions, saveSession, sessionHandsKey } from "../career/userSessions";
 import { careerNotesKey, notesFor, noteOn, saveNote } from "./notes";
 import type { WorldStart } from "./Series";
-import { bankrollIn, loadWorld, settle, worldEvents } from "../series/store";
+import { bankrollIn, loadWorld, saveWorld, settle, worldEvents, type World } from "../series/store";
 import { highlightsFrom, mergeHighlights, type Highlights } from "../series/review";
 import { currentWorld, drawForTable, flushWorld, kick, openWorld, patchWorld, setHeroClock, startCatcher } from "../series/catcher";
 import { isStandIn, standIn, tableHorizon } from "../series/draw";
@@ -72,7 +72,8 @@ import { icmEquities } from "../engine/icm";
 import { bestFive, describeHand, type HandRank } from "../engine/handRank";
 import { createRng, randomSeed } from "../engine/rng";
 import { chipsFor, chipsForStack, chipsInBb, money } from "./chips";
-import { pointOnTable, seatAngle, tableGeometry, tableInsets } from "./tableGeometry";
+import { structureDays } from "../series/structureDays";
+import { buttonSpot, pointOnTable, seatAngle, tableGeometry, tableInsets } from "./tableGeometry";
 import {
   currentLevel,
   handsLeftAtLevel,
@@ -788,6 +789,8 @@ export function App() {
   const [resume, setResume] = useState<SavedGame | null>(null);
   /** The saved event offered on the title screen (read again each time the menu opens). */
   const [saved, setSaved] = useState<SavedGame | null>(null);
+  /** The save has been read since the menu opened. */
+  const [savedReady, setSavedReady] = useState(false);
   /** Registering from the live series: the table the world has ready. */
   const [worldStart, setWorldStart] = useState<WorldStart | null>(null);
   /** Where the menu opens: the title, or the schedule when you come back from an event. */
@@ -795,9 +798,25 @@ export function App() {
   useEffect(() => {
     if (playing !== null) return;
     let live = true;
-    void loadSavedGame().then((s) => live && setSaved(s));
+    void (async () => {
+      let s = await loadSavedGame();
+      // Knocked out, but never handed back (the page closed on "You're Out", say): do it now, so the schedule
+      // doesn't offer a table you're no longer at.
+      if (s && knockedOut(s)) {
+        const event = LIBRARY.events.find((e) => e.number === s!.eventNumber);
+        const key = careerNotesKey(s.profile.id, s.profile.career?.startedAt);
+        const stored = !!event && (await handBack(key, event, s));
+        if (stored) clearSave();
+        // (Not stored, but the series in memory has it: the save is kept to try again.)
+        if (stored || (event && currentWorld(key))) s = null;
+      }
+      if (!live) return;
+      setSaved(s);
+      setSavedReady(true);
+    })();
     return () => {
       live = false;
+      setSavedReady(false);
     };
   }, [playing]);
   useEffect(() => {
@@ -841,7 +860,13 @@ export function App() {
         initialScreen={menuAt}
         pool={pool}
         saved={saved}
+        savedReady={savedReady}
         onPlay={(profile, start) => {
+          // One seat is saved at a time: another profile's is given up to this one, and their event plays on without them.
+          if (saved && !saved.quick && saved.profile.id !== profile.id) {
+            const event = LIBRARY.events.find((e) => e.number === saved.eventNumber);
+            if (event) void handBack(careerNotesKey(saved.profile.id, saved.profile.career?.startedAt), event, saved, false);
+          }
           chooseHero(profile, start.event, 0);
           setWorldStart(start);
           setResume(null);
@@ -869,16 +894,18 @@ export function App() {
           setResume(saved);
           setPlaying(Date.now());
         }}
-        onStart={(profile, event, entryMs, quick) => {
+        onStart={async (profile, event, entryMs, quick) => {
           // A new event replaces any saved one: that seat is given up (its buy-in is not refunded).
           // (A saved quick tournament holds no career seat: it's just replaced.)
           const owner = saved && !saved.quick ? profileById(saved.profile.id) : null;
-          const leftOpen = owner?.career ? pendingOf(owner.career)[0] : undefined;
-          if (owner && leftOpen) {
-            const left = leftOpen;
+          const left = owner?.career && saved ? pendingOf(owner.career).find((a) => a.eventNumber === saved.eventNumber) : undefined;
+          if (owner && saved && left) {
             const what = `${left.eventName.replace(/\s*\(.*\)$/, "")}`;
             if (!window.confirm(`${fullName(owner)} still has a seat in ${what}. Starting a new event gives that seat up, and its buy-in is not refunded. Go ahead?`)) return;
-            updateCareer(owner.id, (c) => finishEvent(c, { place: null, fieldSize: 0, prize: 0, tableMax: 9 }));
+            // The series takes the event back: your seat folds until it's out, and that finish goes into the career.
+            const lib = LIBRARY.events.find((e) => e.number === saved.eventNumber);
+            const back = !!lib && (await handBack(careerNotesKey(owner.id, owner.career?.startedAt), lib, saved));
+            if (!back) updateCareer(owner.id, (c) => finishEvent(c, { eventNumber: left.eventNumber, place: null, fieldSize: 0, prize: 0, tableMax: 9 }));
           }
           clearSave();
           setSaved(null);
@@ -915,8 +942,9 @@ export function App() {
           ? (save) => {
               const event = LIBRARY_EVENT!;
               const key = careerNotesKey(HERO_PLAYER.id, HERO_PLAYER.career?.startedAt);
-              void handBack(key, event, save).then(() => {
-                clearSave();
+              void handBack(key, event, save).then(async (stored) => {
+                // Couldn't be stored: the save stays (as you left it), and is handed back again when the menu next opens.
+                if (stored || !knockedOut(save) || !(await writeSave(save))) clearSave();
                 setWorldStart(null);
                 setResume(null);
                 back();
@@ -948,22 +976,41 @@ interface GameStart {
  * (it plays on there), what you did so far (for re-entering and for your result),
  * and the series clock moves to where your table got to.
  */
-async function handBack(careerKey: string, event: EventDef, save: SavedGame): Promise<void> {
+/** `open`: false leaves whichever career's series is in memory alone (this one is changed in storage). True once it's stored. */
+async function handBack(careerKey: string, event: EventDef, save: SavedGame, open = true): Promise<boolean> {
   // Through the world in memory, where the catcher is working on the other events: only this event (and the clock) change.
-  if (!(await worldLoaded(careerKey))) return;
+  if (open && !(await worldLoaded(careerKey))) return false;
   const { tour, banks, highlights: _picked, ...hero } = save;
   const tourPlayers = tour.players.filter((p) => p.person === HERO_PERSON).map((p) => ({ id: p.id, entry: p.entry }));
-  patchWorld(careerKey, (world) => {
+  const change = (world: World): World => {
     const times = timesOf(event, world.season);
     const ev = world.events[event.number] ?? { number: event.number, seed: save.seed };
+    // Handed back already (only storing it had failed): the series has played on since.
+    if (ev.heroAlive === false) return world;
     // The review's highlights: the background's, the other tables' while you played, and your own hands.
     const yourHands = tour.tables.flatMap((x) => x.history).filter((h) => h.players.some((p) => p.isHero));
     const highlights = mergeHighlights(ev.highlights, highlightsFrom(yourHands, save.highlights));
     const next = settle({ ...ev, tour, banks: banks.slice(), hero: { ...hero, tourPlayers } as Record<string, unknown>, heroAlive: false, highlights });
     return { ...world, clock: times ? Math.max(world.clock, seriesTimeOf(tour, times)) : world.clock, events: { ...world.events, [event.number]: next } };
-  });
-  await flushWorld();
-  kick();
+  };
+  if (currentWorld(careerKey)) {
+    patchWorld(careerKey, change);
+    const stored = await flushWorld();
+    kick();
+    return stored;
+  }
+  const world = await loadWorld(careerKey);
+  return !!world && saveWorld(careerKey, change(world));
+}
+
+/** A career event's save where you're out, the hand over and no re-entry booked: there is no seat to come back to. */
+function knockedOut(s: SavedGame): boolean {
+  if (s.quick || s.eventNumber === null) return false;
+  const id = latestEntry(s.tour, HERO_PERSON);
+  if (id < 0 || s.tour.players[id]!.stack > 0 || pendingEntryMs(s.tour, HERO_PERSON) !== null) return false;
+  const at = tableOf(s.tour, id);
+  const table = at === null ? undefined : s.tour.tables[at];
+  return !table?.hand || !!table.result;
 }
 
 /** This career's series in memory (loading it if need be), with the catcher playing its other events on. */
@@ -2312,6 +2359,26 @@ function Game({
         return [{ seat: tableSeat, x: point.x, y: point.y, halfWidth }];
       });
 
+  // On a big screen: each player's plate and chips, for setting the dealer and blind buttons down in front of their player.
+  const seatSpots = phone
+    ? []
+    : seatedOrder.map((tableSeat) => {
+        const angle = playerAngle(tableSeat);
+        const seat = pointOnTable(table, angle, insets.seat);
+        // Cards over the plate (yours are bigger); see .seat in styles.css.
+        const halfHeight = tableSeat === HERO ? 84 : 67;
+        const chipsAt = pointOnTable(table, angle, insets.stack);
+        const handSeat = session.seats.indexOf(tableSeat);
+        const stack = shownResult || handSeat < 0 ? session.players[tableSeat]!.stack : betting.players[handSeat]!.stack + refundOf(handSeat);
+        const piles = !display.chipMode ? 0 : (display.bbMode ? chipsInBb(stack / currentBb, true) : chipsForStack(stack)).length;
+        // Chips in one row along the straight sides, in rows of two round the ends.
+        const across = onStraight(angle) ? piles : Math.min(2, piles);
+        const chipBox = display.chipMode
+          ? { ...chipsAt, halfWidth: (across * 29) / 2, halfHeight: (Math.ceil(piles / Math.max(1, across)) * 29) / 2 }
+          : { ...chipsAt, halfWidth: chips(stack).length * 4 + 9, halfHeight: 13 };
+        return { tableSeat, plate: { x: seat.x, y: seat.y + halfHeight - 34 }, boxes: [{ ...seat, halfWidth: 75, halfHeight: tableSeat === HERO ? 78 : halfHeight }, ...(stack > 0 ? [chipBox] : [])] };
+      });
+
   const newGame = () => {
     // A late registration is set up again from the lobby.
     if (HERO_ENTRY_MS > 0) return onRestart();
@@ -2935,7 +3002,7 @@ function Game({
                 }
               : seatOnTable;
             const stackPoint = pointOnTable(table, angle, insets.stack);
-            // The buttons sit just past the edge of the player's own bet: on the
+            // On a phone the buttons sit just past the edge of the player's own bet: on the
             // player's right if that is clear of every other bet, else on the left.
             const ownBet = betBoxes.find((box) => box.seat === tableSeat);
             const myBetInset = betInset(angle, ownBet?.halfWidth ?? 30);
@@ -2963,9 +3030,6 @@ function Game({
             const gap = ownHalf + discsHalf + 6;
             const right = angle - shiftFor(gap);
             const left = angle + shiftFor(gap);
-            // Right of the bet, else left. If neither is clear (two bets close together
-            // at a crowded table), the buttons sit on the betting line just behind the
-            // bet, between it and the player's chips, a little to the right.
             const rightPoint = pointOnTable(table, right, myBetInset);
             const leftPoint = pointOnTable(table, left, myBetInset);
             // On a phone the plate sits behind the bet, over the rail, so first try a little
@@ -2981,11 +3045,20 @@ function Game({
                 ]
               : [];
             // (If none is clear on a phone, the spot that covers least.)
-            const buttonPoint =
-              [rightPoint, leftPoint, ...phoneSpots].find(clearOfBets) ??
-              (phone
-                ? [rightPoint, leftPoint, ...phoneSpots].reduce((best, spot) => (covering(spot, true) < covering(best, true) ? spot : best))
-                : pointOnTable(table, angle - shiftFor(discsHalf + 4), myBetInset - 28));
+            // On a big screen they sit in front of the player, beside their chips (`buttonSpot`).
+            const buttonPoint = phone
+              ? ([rightPoint, leftPoint, ...phoneSpots].find(clearOfBets) ??
+                [rightPoint, leftPoint, ...phoneSpots].reduce((best, spot) => (covering(spot, true) < covering(best, true) ? spot : best)))
+              : markers.length === 0
+                ? stackPoint
+                : buttonSpot(
+                    table,
+                    angle,
+                    { halfWidth: discsHalf, halfHeight: discHalfHeight },
+                    seatSpots.find((s) => s.tableSeat === tableSeat)!.plate,
+                    seatSpots.filter((s) => s.tableSeat !== tableSeat).map((s) => s.plate),
+                    [...seatSpots.flatMap((s) => s.boxes), ...betBoxes.map((b) => ({ ...b, halfHeight: 13 })), ...centreBoxes],
+                  );
             if (phone && markers.length > 0) placedButtons.push({ ...buttonPoint, halfWidth: discsHalf });
             // Along the straight top and bottom there is room to lay chips in one row.
             const onStraightSide =
@@ -3248,7 +3321,7 @@ function Game({
                     <ChipStack amount={stack} asStack />
                   </div>
                 )}
-                {/* Dealer and blind buttons sit over the betting line, beside where the bet goes. */}
+                {/* Dealer and blind buttons: in front of the player, beside their chips (on a phone, beside the bet). */}
                 {markers.length > 0 && (
                   <div className="buttons" style={at(buttonPoint)}>
                     {markers.map((marker) => (
@@ -3656,6 +3729,11 @@ function Game({
           lateStack={tour.registrationOpen && !tour.bracket && (lateClose === undefined || session.clockMs < lateClose) ? tour.options.startingStack : undefined}
           buyIn={options.buyIn ?? 1}
           dayEnds={tour.bracket ? [] : dayEndsPlan(tour)}
+          days={structureDays(tour.options, tour.bracket ? [] : dayEndsPlan(tour), seriesTimes, {
+            tour,
+            // Yours: the flight you're in (your table's lane once Day 2 is in groups is found from it).
+            yours: tour.players[HERO]?.flight ?? null,
+          })}
           cashing={(() => {
             // When the money comes: where it did, or a guess from the structure (on the entries so far once registration has closed).
             if (tour.bracket || !LIBRARY_EVENT || !tour.payouts.length) return undefined;
@@ -3976,7 +4054,11 @@ function Game({
         {(sessionOver || heroOut) && !runningOut && (
           <>
             {finishClosed && <button className="btn btn-call" onClick={() => setFinishClosed(false)}>Result</button>}
-            <button className="btn btn-raise" onClick={newGame}>New game</button>
+            {inWorld ? (
+              <button className="btn btn-raise" onClick={() => onLeave!(buildSave())}>Back to the schedule</button>
+            ) : (
+              <button className="btn btn-raise" onClick={newGame}>New game</button>
+            )}
           </>
         )}
         <span className="seed">

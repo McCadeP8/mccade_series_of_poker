@@ -24,6 +24,8 @@ type Skills = Player["skills"];
 export interface FieldInit {
   readonly heroId: number;
   readonly field: readonly ({ readonly skills: Skills; readonly tempoId: number } | null)[];
+  /** You have no table in this event: any seat of yours checks and folds. */
+  readonly heroAway?: boolean;
 }
 
 export type Job =
@@ -88,7 +90,8 @@ export function offscreenDecider(init: FieldInit, banks: number[], rng: () => nu
     // Tag Team: whoever of the team is in the seat.
     const person = seatedPerson(t, id);
     // You are only played for when you've run out of time (sitting out); otherwise the table waits for you.
-    if (person === init.heroId) return (banks[id] ?? TIME_BANK_MS) <= 0 ? { action: passiveAction(legal), ms: 0 } : null;
+    // (`heroAway`: you've left the event for good, so your seat never holds the table up.)
+    if (person === init.heroId) return init.heroAway || (banks[id] ?? TIME_BANK_MS) <= 0 ? { action: passiveAction(legal), ms: 0 } : null;
     // (A seat whose player isn't drawn yet in the live series shouldn't come up; if it does, an average player plays it.)
     const player = init.field[person] ?? { skills: AVERAGE_SKILLS, tempoId: person };
     const bank = banks[id] ?? TIME_BANK_MS;

@@ -77,15 +77,40 @@ export async function loadWorld(careerKey: string): Promise<World | null> {
   }
 }
 
-let writing = 0;
-export async function saveWorld(careerKey: string, world: World): Promise<void> {
-  const mine = ++writing;
-  try {
-    const text = typeof CompressionStream === "undefined" ? encode(world) : await gzip(encode(world));
-    if (mine === writing && !(await bigSet(keyOf(careerKey), text))) console.warn("Couldn't save the series");
-  } catch (e) {
-    console.warn("Couldn't save the series", e);
-  }
+/** Each career's latest save under way: one that a newer save overtakes waits for the newer one. */
+const writing = new Map<string, Promise<boolean>>();
+
+/** Saves a series. True once it (or a newer state of it) is stored. */
+export function saveWorld(careerKey: string, world: World): Promise<boolean> {
+  const work = async (): Promise<boolean> => {
+    try {
+      const text = typeof CompressionStream === "undefined" ? encode(world) : await gzip(encode(world));
+      const newest = writing.get(careerKey);
+      if (newest && newest !== save) return await newest;
+      if (await bigSet(keyOf(careerKey), text)) return true;
+      console.warn("Couldn't save the series");
+    } catch (e) {
+      console.warn("Couldn't save the series", e);
+    }
+    return false;
+  };
+  // (Started a moment later, so `writing` points at this save before its work begins.)
+  const save: Promise<boolean> = Promise.resolve().then(work);
+  writing.set(careerKey, save);
+  return save;
+}
+
+/**
+ * Events marked as played at your table when you have no table: the seat was
+ * lost (another game took over its save, or the page closed as you left). They
+ * go back to the background, your seat checking and folding, so the event plays
+ * on and your finish is settled like any other. `seatIn`: the event you really
+ * are seated in.
+ */
+export function releaseLostSeats(w: World, seatIn: number | null): World {
+  const lost = Object.values(w.events).filter((ev) => ev.heroAlive && ev.number !== seatIn);
+  if (!lost.length) return w;
+  return { ...w, events: { ...w.events, ...Object.fromEntries(lost.map((ev) => [ev.number, { ...ev, heroAlive: false, hero: ev.hero ?? {} }])) } };
 }
 
 export function deleteWorld(careerKey: string): void {

@@ -201,6 +201,7 @@ export function Menu({
   onBlackjack,
   onBlackjackTournament,
   saved,
+  savedReady,
   onContinue,
   initialScreen = "title",
   pool,
@@ -225,6 +226,8 @@ export function Menu({
   onBlackjack?: (profile: Profile, setup: BlackjackSetup) => void;
   /** The Blackjack Tournament (Quick Tournament). */
   onBlackjackTournament?: (profile: Profile) => void;
+  /** The save has been read (`saved` is known, there or not). */
+  savedReady: boolean;
   /** An event in progress (saved at the end of your last hand). */
   saved?: SavedGame | null;
   onContinue?: (saved: SavedGame) => void;
@@ -507,6 +510,8 @@ export function Menu({
                   onCareer={() => setScreen("career")}
                 />
               );
+            // The saved seat is read before the series opens: it says which event is really yours to go back to.
+            if (!savedReady) return <div className="sched-loading">Checking your seat…</div>;
             if (!pool) return <div className="sched-loading">Loading the players…</div>;
             return (
               <SeriesScreen
@@ -518,7 +523,7 @@ export function Menu({
                 events={events}
                 calendar={calendar}
                 pool={pool}
-                alive={saved && saved.profile.id === chosen.id ? { eventNumber: saved.eventNumber, eventName: saved.eventName } : null}
+                alive={saved && saved.profile.id === chosen.id ? { eventNumber: saved.eventNumber, eventName: saved.eventName, quick: saved.quick } : null}
                 onPlay={(start) => onPlay?.(profileById(chosen.id) ?? chosen, start)}
                 onContinue={() => saved && onContinue?.(saved)}
                 onCareer={() => setScreen("career")}

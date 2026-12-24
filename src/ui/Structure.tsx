@@ -3,6 +3,7 @@
  * level, with the levels already played dimmed and the current one highlighted.
  */
 import type { BlindLevel } from "../game/session";
+import type { DayRow, StructureDays } from "../series/structureDays";
 import { blindsFor, type MixKind } from "../game/mixed";
 
 /** A mixed event's rotation as the Structure screen shows it. */
@@ -126,6 +127,54 @@ export function tiers(payouts: readonly number[]): [number, number][] {
   return out;
 }
 
+/** What a day's end says in the levels: with several Day 1s, that each of them ends here, and where the survivors go. */
+function dayEndText(d: { day: number; players?: number }, days?: StructureDays): string {
+  const at = d.players !== undefined ? ` (or at ${d.players} left)` : "";
+  if (days && d.day === 1) return `End of every Day 1 (${days.dayOnes})${at} · survivors go on to Day 2`;
+  if (days?.dayTwos && d.day === 2) return `End of every Day 2 (${days.dayTwos})${at} · survivors combine for Day 3`;
+  return `End of Day ${d.day}${at}`;
+}
+
+/** The levels' first row when there are several Day 1s: each of them starts here. */
+function dayOneRow(days: StructureDays | undefined, cols: number) {
+  if (!days) return null;
+  return (
+    <tr className="struct-day-end struct-day-start">
+      <td colSpan={cols}>Every Day 1 ({days.dayOnes}) starts here at level 1</td>
+    </tr>
+  );
+}
+
+/** Every day of an event with several Day 1s: the Day 1s side by side as one step, then the days everyone left plays. */
+function DaySchedule({ days }: { days: StructureDays }) {
+  const card = (r: DayRow) => (
+    <li key={r.name} className={`struct-sched-row struct-sched-${r.state}${r.yours ? " struct-sched-yours" : ""}`}>
+      <span className="struct-sched-name">
+        {r.name}
+        {r.yours && <span className="struct-sched-tag struct-sched-you">You</span>}
+        {r.state === "now" && <span className="struct-sched-tag">Now</span>}
+        {r.state === "done" && <span className="struct-sched-over">Done</span>}
+      </span>
+      {r.when && <span className="struct-sched-when">{r.when}</span>}
+      <span className="struct-sched-plays">{r.plays}</span>
+    </li>
+  );
+  return (
+    <section className="struct-sched">
+      <h3>
+        Schedule<small> · {days.starts.length} separate Day 1s</small>
+      </h3>
+      <p className="struct-sched-lead">
+        Day 1 is played {days.starts.length} times, with different players each time. You play <b>one</b> of them, and whoever has chips at the end goes on to Day 2.
+      </p>
+      <div className="struct-sched-label">Day 1: play one of these</div>
+      <ul className="struct-sched-list struct-sched-ones">{days.starts.map(card)}</ul>
+      <div className="struct-sched-label">{days.dayTwos ? "Then: Day 2 with your group, and everyone together from Day 3" : "Then: every Day 1's survivors together"}</div>
+      <ul className="struct-sched-list">{days.later.map(card)}</ul>
+    </section>
+  );
+}
+
 export function Structure({
   levels,
   current,
@@ -138,6 +187,7 @@ export function Structure({
   projected,
   winners,
   dayEnds = [],
+  days,
   registrationEnd,
   cashing,
   note,
@@ -170,6 +220,8 @@ export function Structure({
   winners: (string | null)[];
   /** Where each day ends (`dayEndsPlan`): marked under that level, and listed above the levels. */
   dayEnds?: readonly { day: number; afterLevel?: number; players?: number; done: boolean }[];
+  /** Several Day 1s: every day of the event and how they fit together, shown above everything else (in place of the list of day ends). */
+  days?: StructureDays;
   /** When late registration closes: marked under that level like the end of a day, and listed above the levels. */
   registrationEnd?: RegistrationEnd;
   /** When the money comes (guessed, or where it came): marked under its level, and listed above the levels. */
@@ -209,6 +261,7 @@ export function Structure({
           <button className="player-card-close" onClick={onClose} aria-label="Close">×</button>
         </header>
         <div className="player-card-body">
+          {days && <DaySchedule days={days} />}
           <section>
             <h3>
               {projected ? "Projected payouts" : "Payouts"}
@@ -239,12 +292,13 @@ export function Structure({
           <section>
             <h3>Blind levels</h3>
             {rotation && <RotationOrder rotation={rotation} />}
-            {(dayEnds.length > 0 || registrationEnd || cashing) && (
+            {((!days && dayEnds.length > 0) || registrationEnd || cashing) && (
               <ul className="dash-facts struct-days">
                 {registrationEnd && (
                   <li className={registrationEnd.done ? "lb-muted" : ""}>
                     Registration {registrationEnd.done ? "closed" : "closes"}{" "}
                     {registrationEnd.intoMin !== undefined ? `${registrationEnd.intoMin} minutes into level ${registrationEnd.afterLevel}` : `at the end of level ${registrationEnd.afterLevel}`}
+                    {days && !registrationEnd.done && (dayEnds[0]?.afterLevel === undefined || registrationEnd.afterLevel <= dayEnds[0].afterLevel) ? " of each Day 1" : ""}
                   </li>
                 )}
                 {cashing && (
@@ -252,7 +306,7 @@ export function Structure({
                     {cashing.done ? `The money came in level ${cashing.level}` : `The money should come around level ${cashing.level} (a guess from the structure)`}, {cashing.paid.toLocaleString("en-US")} paid
                   </li>
                 )}
-                {dayEnds.map((d) => (
+                {!days && dayEnds.map((d) => (
                   <li key={d.day} className={d.done ? "lb-muted" : ""}>
                     Day {d.day} {d.done ? "ended" : "ends"}
                     {d.afterLevel !== undefined ? ` after level ${d.afterLevel}` : ""}
@@ -260,11 +314,11 @@ export function Structure({
                     {d.afterLevel === undefined && d.players === undefined ? " (no plan)" : ""}
                   </li>
                 ))}
-                {dayEnds.length > 0 && <li>Day {dayEnds.length + 1} plays to a winner</li>}
+                {!days && dayEnds.length > 0 && <li>Day {dayEnds.length + 1} plays to a winner</li>}
               </ul>
             )}
             {levels.some((l) => l.mixed) ? (
-              <MixedLevels levels={levels} current={current} levelMinutes={levelMinutes} handsPerLevel={handsPerLevel} timeLeft={timeLeft} dayEnds={dayEnds} registrationEnd={registrationEnd} cashing={cashing} blinds={blinds} game={rotation?.games[rotation.current] ?? ""} kind={rotation?.kind ?? "limit"} potLimit={rotation?.potLimit ?? false} />
+              <MixedLevels levels={levels} current={current} levelMinutes={levelMinutes} handsPerLevel={handsPerLevel} timeLeft={timeLeft} dayEnds={dayEnds} days={days} registrationEnd={registrationEnd} cashing={cashing} blinds={blinds} game={rotation?.games[rotation.current] ?? ""} kind={rotation?.kind ?? "limit"} potLimit={rotation?.potLimit ?? false} />
             ) : (
             <table className="lb-table">
               <thead>
@@ -272,6 +326,7 @@ export function Structure({
                 <tr><th>Level</th><th className="lb-num">Small blind</th><th className="lb-num">Big blind</th><th className="lb-num">{limit ? "Limits" : "Ante"}</th><th className="lb-num">{levelMinutes ? "Length" : "Hands"}</th></tr>}
               </thead>
               <tbody>
+                {dayOneRow(days, 5)}
                 {levels.map((level, i) => {
                   const state = i < current ? " lvl-done" : i === current ? " lvl-now" : "";
                   const last = i === levels.length - 1;
@@ -294,10 +349,7 @@ export function Structure({
                     ...cashRow(cashing, i + 1, 5),
                     ...ends.map((d) => (
                       <tr key={`day${d.day}`} className="struct-day-end">
-                        <td colSpan={5}>
-                          End of Day {d.day}
-                          {d.players !== undefined ? ` (or at ${d.players} left)` : ""}
-                        </td>
+                        <td colSpan={5}>{dayEndText(d, days)}</td>
                       </tr>
                     )),
                   ];
@@ -325,6 +377,7 @@ function MixedLevels({
   handsPerLevel,
   timeLeft,
   dayEnds,
+  days,
   registrationEnd,
   cashing,
   blinds,
@@ -338,6 +391,7 @@ function MixedLevels({
   handsPerLevel: number;
   timeLeft: string | null;
   dayEnds: readonly { day: number; afterLevel?: number; players?: number }[];
+  days?: StructureDays;
   registrationEnd?: RegistrationEnd;
   cashing?: Cashing;
   blinds: (amount: number, bigBlind: number) => string;
@@ -370,6 +424,7 @@ function MixedLevels({
           </tr>
         </thead>
         <tbody>
+          {dayOneRow(days, heads.length + 2)}
           {levels.map((level, i) => {
             const state = i < current ? "lvl-done" : i === current ? "lvl-now" : "";
             const last = i === levels.length - 1;
@@ -393,10 +448,7 @@ function MixedLevels({
                 .filter((d) => d.afterLevel === i + 1)
                 .map((d) => (
                   <tr key={`day${d.day}`} className="struct-day-end">
-                    <td colSpan={heads.length + 2}>
-                      End of Day {d.day}
-                      {d.players !== undefined ? ` (or at ${d.players} left)` : ""}
-                    </td>
+                    <td colSpan={heads.length + 2}>{dayEndText(d, days)}</td>
                   </tr>
                 )),
             ];

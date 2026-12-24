@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pointOnTable, seatAngle, tableGeometry, tableInsets, type TableGeometry } from "./tableGeometry";
+import { buttonSpot, pointOnTable, seatAngle, tableGeometry, tableInsets, type TableGeometry } from "./tableGeometry";
 
 /** How far inside the table's outer edge a point is (negative when outside). */
 function insetOf(table: TableGeometry, x: number, y: number): number {
@@ -77,5 +77,32 @@ describe("tableInsets", () => {
     expect(insets.stack).toBeLessThan(table.rail + table.ring);
     expect(insets.insideLine).toBe(table.rail + table.ring + table.line);
     expect(insets.bet).toBeGreaterThan(insets.insideLine);
+  });
+});
+
+describe("buttonSpot", () => {
+  it("sets a player's buttons on the green, nearest their own plate and clear of every seat and stack", () => {
+    for (const [w, h] of [[1000, 600], [1218, 666], [1500, 850]] as const)
+      for (let seats = 2; seats <= 10; seats++) {
+        const table = tableGeometry(w, h, seats);
+        const insets = tableInsets(table);
+        const spots = Array.from({ length: seats }, (_, i) => {
+          const angle = seatAngle(i, seats);
+          const seat = pointOnTable(table, angle, insets.seat);
+          const halfHeight = i === 0 ? 84 : 67;
+          return { angle, plate: { x: seat.x, y: seat.y + halfHeight - 34 }, boxes: [{ ...seat, halfWidth: 75, halfHeight }, { ...pointOnTable(table, angle, insets.stack), halfWidth: 33, halfHeight: 13 }] };
+        });
+        const boxes = spots.flatMap((s) => s.boxes);
+        // One button, or two side by side (heads-up the dealer is the small blind).
+        const size = { halfWidth: seats === 2 ? 32 : 15, halfHeight: 15 };
+        spots.forEach((s, i) => {
+          const where = `${seats} seats, ${w}x${h}, seat ${i}`;
+          const others = spots.filter((o) => o !== s).map((o) => o.plate);
+          const p = buttonSpot(table, s.angle, size, s.plate, others, boxes);
+          const mine = Math.hypot(p.x - s.plate.x, p.y - s.plate.y);
+          for (const o of others) expect(Math.hypot(p.x - o.x, p.y - o.y), where).toBeGreaterThan(mine);
+          for (const b of boxes) expect(Math.abs(p.x - b.x) >= b.halfWidth + size.halfWidth || Math.abs(p.y - b.y) >= b.halfHeight + size.halfHeight, where).toBe(true);
+        });
+      }
   });
 });

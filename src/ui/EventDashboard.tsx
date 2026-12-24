@@ -19,7 +19,8 @@ import type { WorldEvent } from "../series/store";
 import { heroHighlight, type HandHighlight, type Highlights } from "../series/review";
 import { clockParts, type EventTimes } from "../series/timetable";
 import { HERO as HERO_PERSON, type LiveSummary } from "../series/world";
-import { dayEndsPlan, placeIn } from "../game/tournament";
+import { dayEndsPlan, latestEntry, placeIn } from "../game/tournament";
+import { structureDays } from "../series/structureDays";
 import { Structure } from "./Structure";
 import { estimatedCashLevel } from "../events/cashing";
 import { isStudGame } from "../engine/games";
@@ -675,7 +676,7 @@ export function LiveEventView({ e, ev, live, times, onClose }: { e: EventDef; ev
       )}
       {structure && (
         <div onClick={(x) => x.stopPropagation()}>
-          <LiveStructure e={e} t={t} live={live} onClose={() => setStructure(false)} />
+          <LiveStructure e={e} t={t} live={live} times={times} onClose={() => setStructure(false)} />
         </div>
       )}
     </div>,
@@ -684,7 +685,7 @@ export function LiveEventView({ e, ev, live, times, onClose }: { e: EventDef; ev
 }
 
 /** The live event's structure: the level being played, where each day ends, when registration closes and the money comes, and who has cashed. */
-function LiveStructure({ e, t, live, onClose }: { e: EventDef; t: NonNullable<WorldEvent["tour"]>; live: LiveSummary; onClose: () => void }) {
+function LiveStructure({ e, t, live, times, onClose }: { times: EventTimes; e: EventDef; t: NonNullable<WorldEvent["tour"]>; live: LiveSummary; onClose: () => void }) {
   const levels = t.options.levels;
   const paid = t.payouts.length;
   const cashing = (() => {
@@ -719,6 +720,7 @@ function LiveStructure({ e, t, live, onClose }: { e: EventDef; t: NonNullable<Wo
       lateStack={t.registrationOpen ? t.options.startingStack : undefined}
       winners={winners}
       dayEnds={dayEndsPlan(t)}
+      days={structureDays(t.options, t.bracket ? [] : dayEndsPlan(t), times, { tour: t, yours: t.players[latestEntry(t, HERO_PERSON)]?.flight ?? null })}
       registrationEnd={e.lateRegCloseLevel > 0 ? { afterLevel: e.lateRegCloseLevel, done: !t.registrationOpen } : undefined}
       cashing={cashing}
       limit={!!t.options.limit}

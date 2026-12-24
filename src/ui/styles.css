@@ -2694,3 +2694,20 @@ body {
 .bjt-modal { width: min(860px, 96vw); max-height: 90vh; overflow: auto; background: #0e1424; border-radius: 16px; padding: 18px; border: 1px solid rgba(255, 255, 255, 0.08); }
 .bjt-tie { background: rgba(224, 165, 38, 0.14); border: 1px solid rgba(224, 165, 38, 0.45); border-radius: 10px; padding: 8px 10px; font-size: 0.8rem; line-height: 1.35; }
 .bjt-tie-head { color: #ffd34d; font-weight: 800; font-size: 0.9rem; margin-bottom: 3px; }
+
+/* The structure of an event with several Day 1s: its schedule, the Day 1s side by side, then the days after. */
+.struct-sched-lead { margin: 4px 0 10px; font-size: 13px; line-height: 1.5; }
+.struct-sched-label { margin: 10px 0 6px; font-size: 12px; font-weight: 700; color: #ffd479; }
+.struct-sched-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.struct-sched-ones { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+.struct-sched-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; padding: 8px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.04); border: 1px solid var(--panel-edge); font-size: 13px; }
+.struct-sched-ones .struct-sched-row { flex-direction: column; align-items: flex-start; }
+.struct-sched-name { display: inline-flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 800; }
+.struct-sched-plays { color: var(--muted); }
+.struct-sched-now { border-color: #57d38c; }
+.struct-sched-yours { background: rgba(111, 166, 238, 0.16); }
+.struct-sched-done .struct-sched-when, .struct-sched-done .struct-sched-plays { opacity: 0.65; }
+.struct-sched-tag { padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; background: #57d38c; color: #06230f; }
+.struct-sched-you { background: #6fa6ee; color: #04122b; }
+.struct-sched-over { font-size: 11px; font-weight: 600; color: var(--muted); }
+.struct-day-start td { border-top: 0; }

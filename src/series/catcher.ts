@@ -58,11 +58,11 @@ export function patchWorld(careerKey: string, change: (w: World) => World, saveN
 export const patchEvent = (careerKey: string, ev: WorldEvent, saveNow = false) =>
   patchWorld(careerKey, (w) => ({ ...w, events: { ...w.events, [ev.number]: ev } }), saveNow);
 
-/** Saves the world in memory now. */
-export async function flushWorld(): Promise<void> {
+/** Saves the world in memory now. False if it couldn't be stored. */
+export async function flushWorld(): Promise<boolean> {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = null;
-  if (openKey && world) await saveWorld(openKey, world);
+  return openKey && world ? saveWorld(openKey, world) : false;
 }
 
 export function subscribeWorld(listener: Listener): () => void {

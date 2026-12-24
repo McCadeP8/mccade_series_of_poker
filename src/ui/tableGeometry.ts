@@ -110,6 +110,43 @@ export function pointOnTable(table: TableGeometry, angle: number, inset: number)
   return { x: table.cx + distance * ux, y: table.cy + distance * uy };
 }
 
+/** Something on the table: its centre and half its size. */
+export interface Box extends Point {
+  readonly halfWidth: number;
+  readonly halfHeight: number;
+}
+
+/**
+ * Where a player's dealer and blind buttons go on a big screen: on the player
+ * area in front of them, beside their chips and as near their name plate as
+ * fits, so it's plain whose they are. `plate` is their plate's centre, `others`
+ * the other players' plates, `obstacles` everything to keep clear of (seats,
+ * chips, bets, the board). Just inside the betting line only when the player
+ * area has no room.
+ */
+export function buttonSpot(table: TableGeometry, angle: number, size: { readonly halfWidth: number; readonly halfHeight: number }, plate: Point, others: readonly Point[], obstacles: readonly Box[]): Point {
+  const insets = tableInsets(table);
+  const GAP = 3;
+  let best: Point = pointOnTable(table, angle, insets.stack);
+  let bestCost = Infinity;
+  for (const [inset, extra] of [[insets.stack, 0], [insets.insideLine + size.halfHeight + GAP, 60]] as const) {
+    for (let turn = -45; turn <= 45; turn++) {
+      const p = pointOnTable(table, angle + turn, inset);
+      const mine = Math.hypot(p.x - plate.x, p.y - plate.y);
+      let covered = 0;
+      for (const b of obstacles)
+        covered += Math.max(0, b.halfWidth + size.halfWidth + GAP - Math.abs(p.x - b.x)) * Math.max(0, b.halfHeight + size.halfHeight + GAP - Math.abs(p.y - b.y));
+      const nearerAnother = others.some((o) => Math.hypot(p.x - o.x, p.y - o.y) < mine);
+      const cost = mine + extra + (covered > 0 ? 500 + covered : 0) + (nearerAnother ? 300 : 0);
+      if (cost < bestCost) {
+        bestCost = cost;
+        best = p;
+      }
+    }
+  }
+  return best;
+}
+
 /** Distances in from the outer edge for the things placed on the table. */
 export function tableInsets(table: TableGeometry) {
   return {

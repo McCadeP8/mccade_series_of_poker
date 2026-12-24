@@ -171,7 +171,7 @@ export function seriesTimeOf(t: Tournament, times: EventTimes): number {
 }
 
 /** A lane's day is over: every table of it has played its levels (or can't play), and no one is due to register before its end (one due after comes tomorrow). */
-function flightDone(t: Tournament, flight: number): boolean {
+export function flightDone(t: Tournament, flight: number): boolean {
   const mine = activeTables(t).filter((x) => x.flight === flight);
   return mine.length > 0 && mine.every((x) => x.clockMs >= dayEndFor(t, x)) && !t.arrivals.some((a) => laneOf(t, a.flight) === flight && a.atMs < dayEndFor(t, { flight }));
 }
@@ -199,7 +199,8 @@ export function clockAt(t: Tournament, times: EventTimes, seriesMs: number, perF
  */
 export function advanceEvent(t: Tournament, times: EventTimes, seriesMs: number, init: FieldInit, banks: number[], rng: () => number, onProgress?: (t: Tournament) => void): Tournament {
   let tour = t;
-  const decide = offscreenDecider(init, banks, rng);
+  // Only events you're not at the table of are played here: a seat of yours left in one checks and folds, or the event would wait on it forever.
+  const decide = offscreenDecider({ ...init, heroAway: true }, banks, rng);
   while (banks.length < tour.players.length + tour.arrivals.length) banks.push(TIME_BANK_MS);
   for (let guard = 0; guard < 10_000 && !isTournamentOver(tour); guard++) {
     const day = tour.day;

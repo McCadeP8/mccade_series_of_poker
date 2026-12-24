@@ -23,7 +23,7 @@ import { clockAt, fieldInit, HERO, heroFinishes, heroOutForGood, liveSummary, se
 import { isTagTeam } from "../events/library";
 import { overlap } from "../series/timetable";
 import { PartnerPicker } from "./PartnerPicker";
-import { loadWorld, newWorld, seriesOver, withNewEvents, worldEvents, type World, type WorldEvent } from "../series/store";
+import { loadWorld, newWorld, releaseLostSeats, seriesOver, withNewEvents, worldEvents, type World, type WorldEvent } from "../series/store";
 import { anyBehind, catchUpNow, currentWorld, drawForTable, flushWorld, kick, openWorld, patchEvent, patchWorld, setHeroClock, startCatcher, subscribeCatcher, subscribeWorld, type CatcherStatus } from "../series/catcher";
 import { isFree, standIn, tableHorizon } from "../series/draw";
 import { poyEligible, poyFromWorld, poySeason } from "../series/poy";
@@ -32,6 +32,7 @@ import { PoyCeremony } from "./PoyCeremony";
 import { clockParts, type EventTimes } from "../series/timetable";
 import type { BotStats } from "../bots/skillStats";
 import { EventDashboard, LiveEventView } from "./EventDashboard";
+import { structureDays } from "../series/structureDays";
 import { Structure } from "./Structure";
 import { estimatedCashLevel } from "../events/cashing";
 import { isStudGame } from "../engine/games";
@@ -62,6 +63,13 @@ export interface WorldStart {
   readonly hero?: Record<string, unknown>;
 }
 
+/** The saved event you're seated in. `quick`: a Quick Tournament, which is not the series' own event of that number. */
+interface Seat {
+  readonly eventNumber: number | null;
+  readonly eventName: string;
+  readonly quick?: boolean;
+}
+
 export function SeriesScreen({
   careerKey,
   careerSeed,
@@ -87,7 +95,7 @@ export function SeriesScreen({
   calendar: readonly CalendarEvent[];
   pool: readonly Player[];
   /** The event you're alive in (from its save), if any: the clock waits and you can't register elsewhere. */
-  alive: { eventNumber: number | null; eventName: string } | null;
+  alive: Seat | null;
   onPlay: (start: WorldStart) => void;
   onContinue: () => void;
   onCareer: () => void;
@@ -153,8 +161,11 @@ export function SeriesScreen({
   // Load (or start) this career's series; the catcher plays its events on from then on.
   useEffect(() => {
     let live = true;
-    const begin = (w: World) => {
+    const begin = (found: World) => {
+      // Events still marked as yours with no table to go back to play on without you.
+      const w = releaseLostSeats(found, alive && !alive.quick ? alive.eventNumber : null);
       openWorld(careerKey, w);
+      if (w !== found) void flushWorld();
       startCatcher({ careerKey, playable, pool, byId });
       // Back from a table (or just opened): everything is brought up to now before you carry on.
       if (!alive && anyBehind(careerKey, w.clock)) void runWithPopup(w.clock, `Catching the series up to ${dateOnly(w.clock)}, ${clockOnly(w.clock)}`);
@@ -308,7 +319,7 @@ export function SeriesScreen({
     patchEvent(careerKey, next);
     await flushWorld();
     setHeroClock(target);
-    onPlay({ event: e, tour: seated, banks: (ev.banks ?? []).slice(), opponents: field.map((id) => byId.get(id) ?? standIn(pool[0]!)), hero: ev.hero });
+    onPlay({ event: e, tour: seated, banks: (ev.banks ?? []).slice(), opponents: field.map((id) => byId.get(id) ?? standIn(pool[0]!)), hero: ev.hero?.feed ? ev.hero : undefined });
   };
 
   /** Moves the clock on (when you choose to let time pass) and catches every event up. */
@@ -561,6 +572,7 @@ function FutureStructure({ e, times, onClose }: { e: EventDef; times: EventTimes
       projected
       winners={[]}
       dayEnds={dayEnds}
+      days={structureDays(o, dayEnds, times)}
       registrationEnd={e.lateRegCloseLevel > 0 ? { afterLevel: e.lateRegCloseLevel, done: false } : undefined}
       cashing={cash !== null ? { level: cash, done: false, paid: payouts.length } : undefined}
       limit={!!o.limit}
@@ -587,7 +599,7 @@ function eventSeedFor(careerSeed: number, season: number, n: number) {
  * second of the clock was most of the schedule's work.
  */
 const EventTile = memo(EventTileView, (a, b) => {
-  if (a.e !== b.e || a.career !== b.career || a.alive?.eventNumber !== b.alive?.eventNumber || (a.alive === null) !== (b.alive === null)) return false;
+  if (a.e !== b.e || a.career !== b.career || a.alive?.eventNumber !== b.alive?.eventNumber || a.alive?.quick !== b.alive?.quick || (a.alive === null) !== (b.alive === null)) return false;
   if (a.times.from !== b.times.from) return false;
   if (a.picking !== b.picking || a.disabled !== b.disabled || a.simulating !== b.simulating) return false;
   const n = a.e.number;
@@ -630,7 +642,7 @@ function EventTileView({
   times: EventTimes;
   world: World;
   career: Career;
-  alive: { eventNumber: number | null } | null;
+  alive: Seat | null;
   picking: boolean;
   disabled: boolean;
   /** The background catcher is playing this event right now. */
@@ -660,6 +672,8 @@ function EventTileView({
     const id = latestEntry(tour, HERO);
     return (id >= 0 && tour.players[id]!.stack > 0) || pendingEntryMs(tour, HERO) !== null;
   })() : false;
+  // Your table is there to go back to (a seat left behind has none: it folds until it's out).
+  const hasTable = !!alive && !alive.quick && alive.eventNumber === e.number;
   const lateClose = tour?.options.lateRegistration?.closeMs ?? levelStartMs({ levels: e.levels }, e.lateRegCloseLevel);
   const flightsOpen = times.flightStarts ? openFlights(e, times, world.clock) : null;
   const regOpen = !final && (flightsOpen ? flightsOpen.length > 0 && (!tour || tour.registrationOpen) : !tour || (tour.registrationOpen && tournamentClock(tour) < lateClose));
@@ -815,7 +829,10 @@ function EventTileView({
                   const wait = due - tournamentClock(tour);
                   return <span>Entry {entriesOf(tour, HERO)}: {wait > 0 ? `sits down in ${untilText(wait)}` : "sitting down now"}</span>;
                 })()}
-              {heroSeated ? (
+              {heroSeated && !hasTable ? (
+                // (Just registered: your table is about to open.)
+                !ev?.heroAlive && <span className="series-away">You left this seat: it folds until the blinds take its chips.</span>
+              ) : heroSeated ? (
                 <button className="btn btn-raise series-return" onClick={onReturn}>
                   {tour && tour.players[latestEntry(tour, HERO)]?.stack ? "Back to your table →" : "Wait for your seat →"}
                 </button>
