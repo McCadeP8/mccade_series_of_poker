@@ -18,12 +18,12 @@ import { bracketLateMs, payoutsFor, totalEntries, canReEnter, canRegister, entri
 import { eventOptions } from "../events/library";
 import { cantAfford, finishEvent, isBusto, pendingEvent, pendingOf, resultKey, type CalendarEvent, type Career, type EntryOutcome, type ReEntryChoice } from "../career/career";
 import { gridOf, type HandRow } from "../career/handRows";
-import { saveEventHands } from "../career/handStore";
+import { loadEventHands, saveEventHands } from "../career/handStore";
 import { clockAt, fieldInit, HERO, heroFinishes, heroOutForGood, liveSummary, seriesTimeOf, startEvent, timesOf, withPartner, type FinalSummary, type LiveSummary } from "../series/world";
 import { isTagTeam } from "../events/library";
 import { overlap } from "../series/timetable";
 import { PartnerPicker } from "./PartnerPicker";
-import { loadWorld, newWorld, releaseLostSeats, seriesOver, withNewEvents, worldEvents, type World, type WorldEvent } from "../series/store";
+import { dropTableLeftovers, loadWorld, newWorld, releaseLostSeats, seriesOver, withNewEvents, worldEvents, type World, type WorldEvent } from "../series/store";
 import { anyBehind, catchUpNow, currentWorld, drawForTable, flushWorld, kick, openWorld, patchEvent, patchWorld, setHeroClock, startCatcher, subscribeCatcher, subscribeWorld, type CatcherStatus } from "../series/catcher";
 import { isFree, standIn, tableHorizon } from "../series/draw";
 import { poyEligible, poyFromWorld, poySeason } from "../series/poy";
@@ -167,6 +167,7 @@ export function SeriesScreen({
       openWorld(careerKey, w);
       if (w !== found) void flushWorld();
       startCatcher({ careerKey, playable, pool, byId });
+      void tidy();
       // Back from a table (or just opened): everything is brought up to now before you carry on.
       if (!alive && anyBehind(careerKey, w.clock)) void runWithPopup(w.clock, `Catching the series up to ${dateOnly(w.clock)}, ${clockOnly(w.clock)}`);
     };
@@ -209,12 +210,41 @@ export function SeriesScreen({
       if (!ev?.hero || ev.recorded) continue;
       const settled = ev.final ? ev.final.yours : ev.tour && !ev.heroAlive && heroOutForGood(ev.tour) ? heroFinishes(ev.tour) : null;
       if (settled) {
-        recordResults(e, ev, settled, ev.final?.entries ?? ev.tour!.players.length);
+        const stored = recordResults(e, ev, settled, ev.final?.entries ?? ev.tour!.players.length);
         patchEvent(careerKey, { ...ev, recorded: true }, true);
+        void stored.then((ok) => ok && letGo(e.number, true));
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [world]);
+
+  /** Your result in event `n` is in your career: what the event kept from your table can go. */
+  const letGo = (n: number, handsStored: boolean) =>
+    patchWorld(careerKey, (w) => {
+      const ev = w.events[n];
+      const lighter = ev && dropTableLeftovers(ev, handsStored);
+      return !ev || lighter === ev ? w : { ...w, events: { ...w.events, [n]: lighter! } };
+    });
+
+  /** Series saved before finished events let go of their table: done now, after making sure your hands are in your career's own storage. */
+  const tidy = async () => {
+    const w = currentWorld(careerKey);
+    if (!w) return;
+    const profileId = careerKey.split(":")[0]!;
+    for (const ev of Object.values(w.events)) {
+      if (!ev.hero || !ev.recorded || ev.heroAlive) continue;
+      const rows = (ev.hero.rows as HandRow[] | undefined) ?? [];
+      const results = career.results.filter((r) => r.season === w.season && r.eventNumber === ev.number);
+      // Every hand needs a result to be stored under.
+      let stored = rows.every((x) => results.some((r) => !r.entry || r.entry === x.entry));
+      for (const r of results) {
+        const mine = r.entry ? rows.filter((x) => x.entry === r.entry) : rows;
+        if (!mine.length || (await loadEventHands(profileId, resultKey(r))).length >= mine.length) continue;
+        stored = (await saveEventHands(profileId, resultKey(r), mine)) && stored;
+      }
+      letGo(ev.number, stored);
+    }
+  };
 
   /** A catch-up you asked for, with the popup. */
   const runWithPopup = async (until: number, label: string, only?: number[]) => {
@@ -237,8 +267,8 @@ export function SeriesScreen({
     }
   };
 
-  /** An event is over and you played it: each entry's result goes into your career. */
-  const recordResults = (e: EventDef, ev: WorldEvent, yours: FinalSummary["yours"], fieldSize: number) => {
+  /** An event is over and you played it: each entry's result goes into your career. True once its hands are stored there too. */
+  const recordResults = async (e: EventDef, ev: WorldEvent, yours: FinalSummary["yours"], fieldSize: number): Promise<boolean> => {
     const hero = ev.hero as { entries?: Map<number, BotStats>; rows?: HandRow[]; reEntryChoices?: ReEntryChoice[]; tourPlayers?: { id: number; entry: number }[] } | undefined;
     const rows = hero?.rows ?? [];
     const perEntry: EntryOutcome[] = yours.map((y, i) => {
@@ -254,12 +284,12 @@ export function SeriesScreen({
         reEntryChoices: i === yours.length - 1 ? hero?.reEntryChoices : undefined,
       };
     });
-    if (!pendingEvent(career, e.number)) return;
+    if (!pendingEvent(career, e.number)) return false;
     const updated = changeCareer((c) => finishEvent(c, { eventNumber: e.number, place: yours[yours.length - 1]?.place ?? null, prize: 0, fieldSize, tableMax: e.tableMax, perEntry }));
-    if (updated) {
-      const fresh = updated.results.slice(-perEntry.length);
-      fresh.forEach((r, i) => void saveEventHands(careerKey.split(":")[0]!, resultKey(r), perEntry[i]!.hands ?? []));
-    }
+    if (!updated) return false;
+    const fresh = updated.results.slice(-perEntry.length);
+    const saves = await Promise.all(fresh.map((r, i) => saveEventHands(careerKey.split(":")[0]!, resultKey(r), perEntry[i]!.hands ?? [])));
+    return saves.every(Boolean);
   };
 
   /**

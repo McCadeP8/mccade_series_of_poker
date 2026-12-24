@@ -77,6 +77,45 @@ export async function loadWorld(careerKey: string): Promise<World | null> {
   }
 }
 
+/** Each event as saved text, kept until the event changes: a series of 40 events re-packs only the few that moved on. */
+const packed = new WeakMap<WorldEvent, string>();
+const pause = () => new Promise<void>((r) => setTimeout(r));
+
+/**
+ * A series as text, the same as `encode(world)`. Events not packed since they last
+ * changed are done one at a time, with a breath between them so the page never
+ * freezes for the lot. Null if `stale` says a newer save has taken over.
+ */
+export async function encodeWorld(world: World, stale: () => boolean = () => false): Promise<string | null> {
+  const { events, ...rest } = world;
+  const parts: string[] = [];
+  for (const [n, ev] of Object.entries(events)) {
+    let text = packed.get(ev);
+    if (text === undefined) {
+      text = encode(ev);
+      packed.set(ev, text);
+      // (A hidden page's timers are slowed, and nobody sees it freeze.)
+      if (typeof document === "undefined" || !document.hidden) await pause();
+      if (stale()) return null;
+    }
+    parts.push(`${JSON.stringify(n)}:${text}`);
+  }
+  return `${encode(rest).slice(0, -1)},"events":{${parts.join(",")}}}`;
+}
+
+/**
+ * Lets go of what an event kept from your table (everyone's stats, the hand feed,
+ * your hands with their logs), once your result is in your career. `handsStored`:
+ * your hands are safely in your career's own storage; if not, they stay here.
+ */
+export function dropTableLeftovers(ev: WorldEvent, handsStored: boolean): WorldEvent {
+  if (!ev.hero || !ev.recorded || ev.heroAlive) return ev;
+  const { hero, ...rest } = ev;
+  if (handsStored) return rest;
+  if (Object.keys(hero).every((k) => k === "rows" || k === "tourPlayers")) return ev;
+  return { ...rest, hero: { rows: hero.rows, tourPlayers: hero.tourPlayers } };
+}
+
 /** Each career's latest save under way: one that a newer save overtakes waits for the newer one. */
 const writing = new Map<string, Promise<boolean>>();
 
@@ -84,9 +123,10 @@ const writing = new Map<string, Promise<boolean>>();
 export function saveWorld(careerKey: string, world: World): Promise<boolean> {
   const work = async (): Promise<boolean> => {
     try {
-      const text = typeof CompressionStream === "undefined" ? encode(world) : await gzip(encode(world));
-      const newest = writing.get(careerKey);
-      if (newest && newest !== save) return await newest;
+      const overtaken = () => writing.get(careerKey) !== save;
+      const plain = await encodeWorld(world, overtaken);
+      const text = plain === null || typeof CompressionStream === "undefined" ? plain : await gzip(plain);
+      if (text === null || overtaken()) return await writing.get(careerKey)!;
       if (await bigSet(keyOf(careerKey), text)) return true;
       console.warn("Couldn't save the series");
     } catch (e) {
